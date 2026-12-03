@@ -22,6 +22,7 @@
     "smoke:locks": "node scripts/smoke-locks.mjs",
     "smoke:promote": "node scripts/smoke-promote.mjs",
     "release:build": "node scripts/build-release.mjs",
+    "migrate": "node scripts/migrate.mjs",
     "import:jarvis": "node scripts/import-jarvis.mjs"
   }
 }

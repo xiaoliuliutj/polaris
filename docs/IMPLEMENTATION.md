@@ -15,7 +15,7 @@
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
-| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检、本地 socket 控制口 |
+| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检、本地 socket 控制口、drain 软排空 |
 | 认证与配对 | ✅ 可用 | setup/login/logout、邀请码注册、8 位配对码、设备令牌哈希、WS auth |
 | 会话存储 | ✅ 可用 | 每用户默认会话、JSONL 消息、seq、messageId 幂等 |
 | 长期记忆 | ✅ 可用 | JSONL、类型分组、`[MEMORY:...]` 提取、memory.add/list 工具 |
@@ -35,6 +35,9 @@
 | CLI 控制端 | ✅ 可用 | 登录/配对/聊天/历史/记忆/日程/任务/审批/定时任务 |
 | Android 天权 | 🧱 可编译骨架 | Compose 五页、设备配对、原生工具、前台服务托管 WS/DeviceClient；本机未编译 |
 | Jarvis 数据迁移 | ✅ 可用 | 会话/记忆/人设/日程/定时任务/文件/设置，支持 dry-run |
+| 数据 schema 迁移 | ✅ 可用 | `data/schema.json` + 顺序迁移 + 迁移前备份 |
+| Release 校验 | ✅ 可用 | `manifest.json` + treeHash，部署时校验 |
+| 协议兼容 | ✅ 可用 | 握手校验 minSupportedProtocol / 最高版本 |
 | 安全/观测/计费 | ⏸ 暂缓 | 仅保留最小基础（令牌、0600、traceId、用量记录） |
 
 ---
@@ -279,6 +282,32 @@ usageStore.record(userId, { runId, messageId, model, usage })
 usageStore.summary(userId, { month })
 ```
 
+### 3.11 Supervisor ↔ 服务控制（drain）
+
+服务启动时连接 supervisor 的本地 socket：
+
+```
+service → supervisor: { type:'svc.hello', pid, version, protocol }
+service → supervisor: { type:'svc.heartbeat', activeRuns, draining }
+supervisor → service: { type:'svc.request', id, method:'svc.drain', params:{deadlineMs} }
+service → supervisor: { type:'svc.response', id, ok, data:{drained, activeRuns, timeout?} }
+```
+
+- 服务收到 drain：`runtime.draining=true`，停止调度器/任务租约，拒绝新回合；等待 `activeRuns=0` 或超时
+- supervisor 在 `restart/deploy/stop` 前调用 drain，最多等 `deploy.drainTimeoutMs`（默认 60s），超时强制 SIGTERM
+- 没有服务控制连接时（旧版本/独立运行），跳过 drain，直接 SIGTERM
+
+### 3.12 数据迁移 / Release 校验
+
+```js
+runMigrations(dataDir)          // service/core/migrate.mjs
+computeTreeHash(releaseDir)     // packages/shared/release.mjs
+```
+
+- `data/schema.json` 记录 `schemaVersion` 与已应用迁移；升级前备份到 `data/backups/pre-migrate-*`
+- `build-release.mjs` 生成 `manifest.json`（含 `treeHash`）；supervisor 部署前校验，不一致拒绝
+- 手动迁移：`node scripts/migrate.mjs --data <data目录>`
+
 ---
 
 ## 4. 协议与事件
@@ -382,6 +411,7 @@ usageStore.summary(userId, { month })
 
 ```
 data/
+  schema.json               # { schemaVersion, applied[] }
   auth/
     users.json              # scrypt 密码哈希
     sessions.json           # 会话令牌哈希
@@ -501,7 +531,7 @@ node scripts/smoke-locks.mjs      # 工作区写锁
 node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
 ```
 
-当前冒烟结果：`smoke` 14/14、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12。
+当前冒烟结果：`smoke` 15/15、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12。
 
 ### 7.5 构建 release / 部署 / 回滚
 
@@ -511,7 +541,7 @@ node polaris.mjs deploy dist/polaris-<version>
 node polaris.mjs rollback
 ```
 
-`deploy` 会先跑预检；失败拒绝切换。当前 release 目录约定：包含 `service/index.mjs` 的目录。
+`deploy` 会先校验 `manifest.json` 的 `treeHash`、再跑预检；失败拒绝切换。当前 release 目录约定：包含 `service/index.mjs` 的目录。
 
 已实测：部署到 `releases/<id>` 后会话数据不丢；回滚到 `.` 后仍可继续聊天。
 注意：修改 `supervisor.mjs` 本身后，需要 `node polaris.mjs stop && start` 才会加载新代码；修改 `service/` 只需 `restart`。
@@ -581,6 +611,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
 9. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
 10. **微信渠道未接**：仅保留适配器设计。
+11. **部署来源**：目前用 `build-release` 目录 + `deploy`；`config.deploy.source=git/artifact` 的自动拉取/下载还没接入。
 
 ---
 
@@ -599,9 +630,13 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - 新增 PC Web 控制台 `web/`（会话/任务/日程/审批）
 - 扩展 Android：底部导航（会话/任务/日程/审批/设置）、设备配对、DeviceClient、原生工具（定位/短信/闹钟/通知）、前台服务托管 WS/DeviceClient
 - Supervisor 控制口新增本地 socket（NDJSON），CLI 优先 socket、HTTP 兼容
-- 新增 `scripts/build-release.mjs`、`scripts/import-jarvis.mjs`
+- Supervisor ↔ 服务新增 drain 软排空（60s，超时强制）
+- 新增数据 schema 迁移（`data/schema.json` + `service/migrations` + 迁移前备份）
+- Release manifest 增加 `treeHash`，部署前校验
+- WS 握手校验协议兼容窗口
+- 新增 `scripts/build-release.mjs`、`scripts/migrate.mjs`、`scripts/import-jarvis.mjs`
 - 新增冒烟：scheduler / approval / files / locks / promote；`smoke` 扩展到多用户与用量
-- 冒烟：14/14、7/7、11/11、6/6、6/6、6/6、12/12
+- 冒烟：15/15、7/7、11/11、6/6、6/6、6/6、12/12
 
 ### 2026-12-03 v0.2.0（F1 核心）
 

@@ -13,6 +13,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { computeTreeHash } from './packages/shared/release.mjs'
 
 const ROOT = import.meta.dirname
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
@@ -22,6 +23,7 @@ const CONTROL_PORT = Number(CONFIG.server.controlPort || 17781)
 const DATA = path.join(ROOT, CONFIG.paths.dataDir || 'data')
 const RELEASES = path.join(ROOT, CONFIG.paths.releasesDir || 'releases')
 const LOGS = path.join(ROOT, CONFIG.paths.logsDir || 'logs')
+const CONTROL_SOCKET = controlSocketPath()
 
 for (const dir of [DATA, RELEASES, LOGS]) fs.mkdirSync(dir, { recursive: true })
 
@@ -35,6 +37,10 @@ let child = null
 let stopping = false
 let halted = false
 let restartTimes = []
+let serviceSocket = null
+let serviceInfo = null
+let serviceSeq = 0
+const servicePending = new Map()
 
 function loadState() {
   try {
@@ -110,6 +116,7 @@ function startChild() {
       PORT: String(PORT),
       // 配置/数据固定在稳定根目录，不随 release 目录变化
       POLARIS_CONFIG: process.env.POLARIS_CONFIG || path.join(ROOT, 'polaris.config.json'),
+      POLARIS_CONTROL_SOCKET: CONTROL_SOCKET,
     },
     stdio: ['ignore', fd, fd],
     windowsHide: true,
@@ -149,8 +156,9 @@ function waitChildExit(timeoutMs) {
   })
 }
 
-async function stopChild() {
+async function stopChild({ drain = true } = {}) {
   if (!child) return
+  if (drain) await drainService()
   stopping = true
   try { child.kill('SIGTERM') } catch {}
   const exited = await waitChildExit(5000)
@@ -186,6 +194,21 @@ async function deploy(dir) {
   if (!fs.existsSync(path.join(src, 'service', 'index.mjs'))) {
     throw new Error('不是有效 release：缺少 service/index.mjs')
   }
+  const manifestFile = path.join(src, 'manifest.json')
+  if (fs.existsSync(manifestFile)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+    if (manifest.component && manifest.component !== 'service') {
+      throw new Error(`release component 不匹配：${manifest.component}`)
+    }
+    if (manifest.treeHash) {
+      const actual = computeTreeHash(src).hash
+      if (actual !== manifest.treeHash) {
+        event('deploy_manifest_mismatch', { dir, expected: manifest.treeHash, actual })
+        throw new Error('release 哈希与 manifest 不一致，拒绝部署')
+      }
+    }
+  }
+
   const check = runPreflight(src)
   if (!check.ok) {
     event('deploy_preflight_failed', { dir })
@@ -239,6 +262,9 @@ async function status() {
     halted,
     restartCount10m: restartTimes.length,
     health: h,
+    serviceControl: serviceInfo
+      ? { connected: true, pid: serviceInfo.pid, version: serviceInfo.version, activeRuns: serviceInfo.activeRuns ?? null }
+      : { connected: false },
   }
 }
 
@@ -272,6 +298,42 @@ async function handleControl(method, params = {}) {
       return { stopping: true }
     default:
       throw new Error('unknown_method')
+  }
+}
+
+function requestService(method, params = {}, timeoutMs = 65000) {
+  return new Promise((resolve, reject) => {
+    if (!serviceSocket) return reject(new Error('SERVICE_NOT_CONNECTED'))
+    const id = `svc_${++serviceSeq}`
+    const timer = setTimeout(() => {
+      servicePending.delete(id)
+      reject(new Error('SERVICE_TIMEOUT'))
+    }, timeoutMs)
+    timer.unref?.()
+    servicePending.set(id, { resolve, reject, timer })
+    try {
+      serviceSocket.write(JSON.stringify({ type: 'svc.request', id, method, params }) + '\n')
+    } catch (err) {
+      clearTimeout(timer)
+      servicePending.delete(id)
+      reject(err)
+    }
+  })
+}
+
+async function drainService() {
+  if (!serviceSocket) return { drained: false, reason: 'NO_SERVICE_CONNECTION' }
+  const deadlineMs = Number(CONFIG.deploy?.drainTimeoutMs || 60000)
+  log('[supervisor] draining service, deadline=' + deadlineMs + 'ms')
+  try {
+    const result = await requestService('svc.drain', { deadlineMs, reason: 'deploy' }, deadlineMs + 5000)
+    event('drain_result', result)
+    log('[supervisor] drain result', JSON.stringify(result))
+    return result
+  } catch (err) {
+    event('drain_failed', { error: err.message })
+    log('[supervisor] drain failed:', err.message)
+    return { drained: false, reason: err.message }
   }
 }
 
@@ -314,14 +376,17 @@ const control = http.createServer(async (req, res) => {
 fs.writeFileSync(path.join(DATA, 'supervisor.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2))
 log('[supervisor] boot pid=' + process.pid, 'release=' + state.current)
 event('supervisor_start', { pid: process.pid, release: state.current })
-startChild()
 
 control.listen(CONTROL_PORT, '127.0.0.1', () => log('[supervisor] control on 127.0.0.1:' + CONTROL_PORT))
 control.on('error', (err) => { log('[supervisor] control error:', err.message); process.exit(1) })
 
-const CONTROL_SOCKET = controlSocketPath()
 const controlSocket = net.createServer((socket) => {
   let buffer = ''
+  let role = null
+  const sendLine = (obj) => {
+    try { socket.write(JSON.stringify(obj) + '\n') } catch {}
+  }
+
   socket.on('data', async (chunk) => {
     buffer += chunk.toString('utf8')
     while (true) {
@@ -330,16 +395,63 @@ const controlSocket = net.createServer((socket) => {
       const line = buffer.slice(0, index).trim()
       buffer = buffer.slice(index + 1)
       if (!line) continue
-      let req
-      try { req = JSON.parse(line) } catch {
-        socket.write(JSON.stringify({ id: null, ok: false, error: 'bad_json' }) + '\n')
+      let msg
+      try { msg = JSON.parse(line) } catch {
+        sendLine({ id: null, ok: false, error: 'bad_json' })
         continue
       }
+
+      if (!role) {
+        if (msg.type === 'svc.hello') {
+          role = 'service'
+          serviceSocket = socket
+          serviceInfo = { ...msg, connectedAt: new Date().toISOString() }
+          log('[supervisor] service control connected pid=' + (msg.pid || '?') + ' version=' + (msg.version || '?'))
+          sendLine({ type: 'svc.hello_ack', protocol: 1 })
+          continue
+        }
+        role = 'cli'
+      }
+
+      if (role === 'service') {
+        if (msg.type === 'svc.response') {
+          const pending = servicePending.get(msg.id)
+          if (!pending) continue
+          clearTimeout(pending.timer)
+          servicePending.delete(msg.id)
+          if (msg.ok) pending.resolve(msg.data)
+          else pending.reject(new Error(msg.error || 'SERVICE_ERROR'))
+          continue
+        }
+        if (msg.type === 'svc.heartbeat') {
+          serviceInfo = { ...(serviceInfo || {}), ...msg }
+          continue
+        }
+        if (msg.type === 'svc.event') {
+          event('service_' + (msg.event || 'event'), msg.data || {})
+          continue
+        }
+        continue
+      }
+
       try {
-        const data = await handleControl(req.method, req.params || {})
-        socket.write(JSON.stringify({ id: req.id || null, ok: true, data }) + '\n')
+        const data = await handleControl(msg.method, msg.params || {})
+        sendLine({ id: msg.id || null, ok: true, data })
       } catch (err) {
-        socket.write(JSON.stringify({ id: req.id || null, ok: false, error: err.message }) + '\n')
+        sendLine({ id: msg.id || null, ok: false, error: err.message })
+      }
+    }
+  })
+
+  socket.on('close', () => {
+    if (serviceSocket === socket) {
+      serviceSocket = null
+      serviceInfo = null
+      log('[supervisor] service control disconnected')
+      for (const [id, pending] of servicePending) {
+        clearTimeout(pending.timer)
+        pending.reject(new Error('SERVICE_DISCONNECTED'))
+        servicePending.delete(id)
       }
     }
   })
@@ -349,8 +461,14 @@ const controlSocket = net.createServer((socket) => {
 if (process.platform !== 'win32') {
   try { fs.rmSync(CONTROL_SOCKET, { force: true }) } catch {}
 }
-controlSocket.listen(CONTROL_SOCKET, () => log('[supervisor] control socket:', CONTROL_SOCKET))
-controlSocket.on('error', (err) => log('[supervisor] control socket error:', err.message))
+controlSocket.listen(CONTROL_SOCKET, () => {
+  log('[supervisor] control socket:', CONTROL_SOCKET)
+  startChild()
+})
+controlSocket.on('error', (err) => {
+  log('[supervisor] control socket error:', err.message)
+  if (!child) startChild()
+})
 
 function cleanupSocket() {
   try { controlSocket.close() } catch {}

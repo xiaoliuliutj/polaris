@@ -10,7 +10,7 @@ import { PROTOCOL_VERSION, MSG } from '../../packages/shared/protocol.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachDeviceChannel({ conn, auth, devices, events }) {
+export function attachDeviceChannel({ conn, auth, devices, events, config }) {
   let authed = false
   let deviceId = null
   let userId = null
@@ -52,6 +52,19 @@ export function attachDeviceChannel({ conn, auth, devices, events }) {
         send(MSG.ERROR, { error: 'DEVICE_ID_MISMATCH' })
         return
       }
+      const version = Number(msg.protocol) || PROTOCOL_VERSION
+      const min = config.compat.minSupportedProtocol
+      if (version < min || version > PROTOCOL_VERSION) {
+        send(MSG.ERROR, {
+          error: {
+            code: 'PROTOCOL_UNSUPPORTED',
+            message: version < min ? '设备版本过旧，请升级 Tianji' : '服务端版本过旧，请先升级',
+            details: { deviceProtocol: version, serverMin: min, serverMax: PROTOCOL_VERSION },
+          },
+        })
+        conn.close()
+        return
+      }
       devices.register(conn, {
         userId,
         deviceId,
@@ -66,7 +79,7 @@ export function attachDeviceChannel({ conn, auth, devices, events }) {
         deviceId,
         server: 'tianshu',
         protocol: PROTOCOL_VERSION,
-        minSupportedProtocol: 1,
+        minSupportedProtocol: min,
       })
       events.emit(userId, MSG.DEVICE_LIST, { devices: devices.list(userId) })
       return

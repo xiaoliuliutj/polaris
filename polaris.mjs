@@ -158,6 +158,7 @@ async function cmdStatus() {
   console.log('  上一版本目录   :', s.previous ?? '（无）')
   console.log('  service pid    :', s.childPid ?? '（未运行）')
   console.log('  健康           :', s.health?.ok ? '正常 ' + JSON.stringify(s.health.body) : '异常')
+  console.log('  服务控制       :', s.serviceControl?.connected ? `已连接（pid ${s.serviceControl.pid}）` : '未连接')
   console.log('  熔断           :', s.halted ? '是（崩溃循环，已停止自动重启）' : '否')
   console.log('  近10分钟重启   :', s.restartCount10m)
 }

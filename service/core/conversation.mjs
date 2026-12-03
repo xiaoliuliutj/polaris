@@ -73,6 +73,10 @@ export class ConversationService {
     return true
   }
 
+  activeCount() {
+    return this.activeRuns.size
+  }
+
   getActiveRun(userId, runId) {
     const active = this.activeRuns.get(runId)
     if (!active || active.userId !== userId) return null

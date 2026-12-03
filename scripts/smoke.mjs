@@ -78,6 +78,10 @@ try {
   const me = await api('/api/me', { token })
   check('me 返回 owner', me.json.ok && me.json.data.user.role === 'owner')
 
+  const schemaFile = path.join(tmp, 'data', 'schema.json')
+  const schema = fs.existsSync(schemaFile) ? JSON.parse(fs.readFileSync(schemaFile, 'utf8')) : null
+  check('数据 schemaVersion 已写入', schema?.schemaVersion === 1, JSON.stringify(schema))
+
   const invite = await api('/api/invites', { method: 'POST', token, body: { role: 'user', ttlHours: 1 } })
   check('owner 创建邀请码', invite.json.ok && invite.json.data.invite.code)
   const registered = await api('/api/register', {

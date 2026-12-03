@@ -17,6 +17,7 @@ import { attachWebSocket } from './ws-server.mjs'
 import { createHttpHandler } from './http-api.mjs'
 import { attachClientChannel } from './channels/client.mjs'
 import { attachDeviceChannel } from './channels/device.mjs'
+import { connectControl } from './control-client.mjs'
 import { SessionStore } from './core/session-store.mjs'
 import { MemoryStore } from './core/memory-store.mjs'
 import { RunStore } from './core/run-store.mjs'
@@ -30,6 +31,7 @@ import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
 import { WorkspaceLockManager } from './core/locks.mjs'
+import { runMigrations } from './core/migrate.mjs'
 import { DeviceManager } from './core/devices.mjs'
 import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
@@ -40,6 +42,10 @@ const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
 const DATA = config._dataDir
 fs.mkdirSync(DATA, { recursive: true })
+const migration = await runMigrations(DATA)
+if (migration.applied?.length) {
+  console.log(`[tianshu] migrations applied: ${migration.applied.join(', ')} (schema ${migration.from} → ${migration.to})`)
+}
 
 let version = '0.0.0'
 try {
@@ -101,10 +107,34 @@ const taskService = new TaskService({
   events,
 })
 
+const runtime = { draining: false }
+
+async function drain(deadlineMs = 60000) {
+  runtime.draining = true
+  scheduler.stop()
+  taskService.stop()
+  const deadline = Date.now() + deadlineMs
+  while (Date.now() < deadline) {
+    const active = conversation.activeCount()
+    if (active === 0) return { drained: true, activeRuns: 0 }
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  return { drained: false, activeRuns: conversation.activeCount(), timeout: true }
+}
+
+const controlClient = connectControl({
+  config,
+  version,
+  startedAt,
+  getStatus: () => ({ activeRuns: conversation.activeCount(), draining: runtime.draining }),
+  onDrain: drain,
+})
+
 const handler = createHttpHandler({
   config,
   dataDir: DATA,
   webDir: path.join(ROOT, 'web'),
+  runtime,
   version,
   startedAt,
   auth,
@@ -125,11 +155,11 @@ const handler = createHttpHandler({
 const server = http.createServer(handler)
 
 attachWebSocket(server, { path: '/ws/client' }, (conn) => {
-  attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals })
+  attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals, runtime })
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
-  attachDeviceChannel({ conn, auth, devices, events })
+  attachDeviceChannel({ conn, auth, devices, events, config })
 })
 
 server.listen(config.server.port, config.server.host, () => {
@@ -146,6 +176,7 @@ function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
   scheduler.stop()
   taskService.stop()
+  controlClient.close()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
 }

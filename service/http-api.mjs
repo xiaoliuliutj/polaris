@@ -72,6 +72,7 @@ export function createHttpHandler({
   config,
   dataDir,
   webDir,
+  runtime,
   version,
   startedAt,
   auth,
@@ -259,6 +260,7 @@ export function createHttpHandler({
 
       if (route === 'POST /api/session/send') {
         const user = requireUser()
+        if (runtime?.draining) throw makeError(ERROR_CODES.SESSION_BUSY, '服务正在重启，请稍后再试')
         const body = await readBody(req)
         const sessionId = body.sessionId || DEFAULT_SESSION_ID
         if (!String(body.text || '').trim()) {

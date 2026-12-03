@@ -12,7 +12,7 @@ import { newId } from '../../packages/shared/ids.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals }) {
+export function attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals, runtime }) {
   let authed = false
   let user = null
   const clientId = newId('cli')
@@ -48,8 +48,19 @@ export function attachClientChannel({ conn, auth, events, sessions, devices, con
       authed = true
       clearTimeout(timer)
       events.add(user.id, conn)
-      send(MSG.AUTH_OK, { userId: user.id, username: user.username, role: user.role })
-      send('welcome', { server: 'tianshu', protocol: PROTOCOL_VERSION, clientId })
+      send(MSG.AUTH_OK, {
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        protocol: PROTOCOL_VERSION,
+        minSupportedProtocol: config.compat.minSupportedProtocol,
+      })
+      send('welcome', {
+        server: 'tianshu',
+        protocol: PROTOCOL_VERSION,
+        minSupportedProtocol: config.compat.minSupportedProtocol,
+        clientId,
+      })
       send(MSG.DEVICE_LIST, { devices: devices.list(user.id) })
       const meta = sessions.get(user.id, DEFAULT_SESSION_ID)
       const messages = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 80 })
@@ -60,13 +71,39 @@ export function attachClientChannel({ conn, auth, events, sessions, devices, con
 
     try {
       switch (msg.type) {
-        case 'client_hello':
-          return send(MSG.HELLO_ACK, { clientId, server: 'tianshu', protocol: PROTOCOL_VERSION })
+        case 'client_hello': {
+          const version = Number(msg.protocol) || PROTOCOL_VERSION
+          const min = config.compat.minSupportedProtocol
+          if (version < min || version > PROTOCOL_VERSION) {
+            send(MSG.ERROR, {
+              error: {
+                code: 'PROTOCOL_UNSUPPORTED',
+                message: version < min ? '客户端版本过旧，请升级' : '服务端版本过旧，请先升级服务端',
+                details: {
+                  clientProtocol: version,
+                  serverMin: min,
+                  serverMax: PROTOCOL_VERSION,
+                  reason: version < min ? 'CLIENT_TOO_OLD' : 'CLIENT_TOO_NEW',
+                },
+                retryable: false,
+              },
+            })
+            conn.close()
+            return
+          }
+          return send(MSG.HELLO_ACK, {
+            clientId,
+            server: 'tianshu',
+            protocol: PROTOCOL_VERSION,
+            minSupportedProtocol: min,
+          })
+        }
 
         case 'ping':
           return send('pong', { requestId: msg.requestId })
 
         case MSG.CHAT_SEND: {
+          if (runtime?.draining) throw makeError(ERROR_CODES.SESSION_BUSY, '服务正在重启，请稍后再试')
           const textValue = String(msg.text || '').trim()
           if (!textValue) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '消息不能为空')
           const sessionId = msg.sessionId || DEFAULT_SESSION_ID

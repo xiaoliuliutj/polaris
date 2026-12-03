@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { computeTreeHash } from '../packages/shared/release.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
@@ -59,12 +60,14 @@ try {
   process.exit(1)
 }
 
+const tree = computeTreeHash(out)
 const manifest = {
   component: 'service',
   version: pkg.version,
   releaseId: `service-${pkg.version}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
   builtAt: new Date().toISOString(),
   node: pkg.engines?.node || '>=22',
+  treeHash: tree.hash,
   files: COPY.filter((rel) => fs.existsSync(path.join(ROOT, rel))),
 }
 fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
