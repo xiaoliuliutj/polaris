@@ -12,6 +12,7 @@
 import { ERROR_CODES, AppError, makeError, toAppError } from '../../packages/shared/errors.mjs'
 import { newId, newTraceId } from '../../packages/shared/ids.mjs'
 import { buildSystemPrompt } from './prompt.mjs'
+import { runSdkAgent } from './agent-sdk.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -63,6 +64,7 @@ export class ConversationService {
     this.usageStore = usageStore || null
     this.emit = emit || (() => {})
     this.queues = new Map()
+    this.useSdk = config.agent.engine !== 'custom' && config.model.provider === 'anthropic'
     this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
   }
 
@@ -146,7 +148,12 @@ export class ConversationService {
     return current
   }
 
-  async _runTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
+  async _runTurn(input) {
+    if (this.useSdk) return this._runSdkTurn(input)
+    return this._runCustomTurn(input)
+  }
+
+  async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
         sessionId,
@@ -414,6 +421,154 @@ export class ConversationService {
         messageId: lastAssistant?.messageId || null,
         model: this.model.id || 'unknown',
         usage,
+      })
+      this._notifyRunFinished(runId, { ok: true, ...finished })
+      this.emit(userId, 'turn.finished', finished)
+      return { ok: true, ...finished }
+    } catch (err) {
+      const appErr = err instanceof AppError
+        ? err
+        : controller.signal.aborted
+          ? makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
+          : toAppError(err)
+      const error = appErr.toJSON(traceId)
+      const reason = controller.signal.reason?.message || ''
+      const runStatus = reason === 'USER_CANCELLED'
+        ? 'cancelled'
+        : reason === 'TURN_TIMEOUT'
+          ? 'interrupted'
+          : 'failed'
+      this.runStore?.finish(userId, runId, runStatus, { error })
+      this.sessions.append(userId, sessionId, {
+        type: 'system',
+        role: 'system',
+        text: `回合失败：${appErr.code} ${appErr.message}`,
+        meta: { runId, error },
+      })
+      this.emit(userId, 'turn.failed', {
+        runId,
+        sessionId,
+        error,
+        elapsedMs: Date.now() - startedAt,
+      })
+      this._notifyRunFinished(runId, {
+        ok: false,
+        runId,
+        sessionId,
+        error,
+        elapsedMs: Date.now() - startedAt,
+      })
+      return { ok: false, runId, sessionId, error }
+    } finally {
+      clearTimeout(turnTimer)
+      this.devices?.releaseRun?.(userId, runId)
+      this.activeRuns.delete(runId)
+    }
+  }
+
+  async _runSdkTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
+    const runRecord = this.runStore
+      ? this.runStore.create(userId, {
+        sessionId,
+        source: channel === 'scheduler' ? 'cron' : channel === 'task' ? 'task' : 'chat',
+        instruction: text,
+      })
+      : { runId: newId('run') }
+    const runId = runRecord.runId
+    const traceId = newTraceId()
+    const startedAt = Date.now()
+    const meta = this.sessions.get(userId, sessionId)
+
+    const userMessage = this.sessions.append(userId, sessionId, {
+      type: 'user',
+      role: 'user',
+      text: String(text || ''),
+      messageId: messageId || null,
+      sourceDevice: sourceDevice || null,
+    })
+
+    this.emit(userId, 'turn.started', { runId, traceId, sessionId, message: userMessage })
+
+    const controller = new AbortController()
+    this.activeRuns.set(runId, {
+      controller,
+      userId,
+      sessionId,
+      instruction: text,
+      startedAt,
+      onFinish: new Set(),
+      instructionQueue: [],
+    })
+    const turnTimer = setTimeout(() => controller.abort(new Error('TURN_TIMEOUT')), this.config.agent.turnTimeoutMs)
+    turnTimer.unref?.()
+
+    try {
+      const system = buildSystemPrompt({
+        root: this.root,
+        dataDir: this.dataDir,
+        userId,
+        memoryText: this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) }),
+        toolHints: this.tools.hints(userId),
+        devices: this.devices.snapshot(userId),
+        channel,
+      })
+
+      const result = await runSdkAgent({
+        config: this.config,
+        dataDir: this.dataDir,
+        userId,
+        sessionId,
+        runId,
+        sourceDevice,
+        defaultDeviceId: meta.defaultDeviceId || null,
+        meta,
+        text,
+        systemPrompt: system,
+        tools: this.tools,
+        approvals: this.approvals,
+        runStore: this.runStore,
+        sessions: this.sessions,
+        emit: this.emit,
+        abortController: controller,
+        drainInstructions: () => {
+          const active = this.activeRuns.get(runId)
+          if (!active?.instructionQueue.length) return []
+          const items = active.instructionQueue.splice(0)
+          for (const item of items) {
+            this.sessions.append(userId, sessionId, {
+              type: 'user',
+              role: 'user',
+              text: item,
+              meta: { steering: true, runId },
+            })
+            this.emit(userId, 'run.instructed', { runId, sessionId, text: item })
+          }
+          return items
+        },
+      })
+
+      const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
+      const lastAssistant = this.sessions.append(userId, sessionId, {
+        type: 'assistant',
+        role: 'assistant',
+        text: cleaned.text,
+        meta: { runId, usage: { ...result.usage }, engine: 'sdk' },
+      })
+
+      const finished = {
+        runId,
+        sessionId,
+        message: lastAssistant,
+        usage: result.usage,
+        elapsedMs: Date.now() - startedAt,
+        toolCalls: result.toolCalls,
+      }
+      this.runStore?.finish(userId, runId, 'completed')
+      this.usageStore?.record(userId, {
+        runId,
+        messageId: lastAssistant?.messageId || null,
+        model: this.config.model.model || 'sdk',
+        usage: result.usage,
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)

@@ -20,6 +20,7 @@
     "maxLoginAttempts": 5
   },
   "agent": {
+    "engine": "sdk",
     "turnTimeoutMs": 600000,
     "modelTimeoutMs": 120000,
     "maxToolCalls": 100,

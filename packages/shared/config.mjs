@@ -32,6 +32,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxLoginAttempts: 5,
   },
   agent: {
+    engine: 'sdk',
     turnTimeoutMs: 600000,
     modelTimeoutMs: 120000,
     maxToolCalls: 100,
@@ -157,6 +158,7 @@ export function validateConfig(config) {
   if (config.model.provider !== 'mock' && !config.model.baseUrl) {
     errors.push('非 mock 模式必须填写 model.baseUrl')
   }
+  if (!['sdk', 'custom'].includes(config.agent.engine)) errors.push('agent.engine 必须是 sdk | custom')
   if (!intInRange(config.agent.maxToolCalls, 1, 1000)) errors.push('agent.maxToolCalls 必须是 1~1000')
   if (!intInRange(config.agent.turnTimeoutMs, 1000, 3600000)) errors.push('agent.turnTimeoutMs 必须是 1s~1h')
   if (!['git', 'artifact'].includes(config.deploy.source)) errors.push('deploy.source 必须是 git | artifact')

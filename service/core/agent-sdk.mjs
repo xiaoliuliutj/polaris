@@ -1,0 +1,306 @@
+/**
+ * Claude Code SDK Agent（Polaris 版）
+ *
+ * 与 Jarvis 使用同一个 @anthropic-ai/claude-agent-sdk：
+ *   - SDK 负责模型/tool loop/流式/会话
+ *   - Polaris 通过 in-process MCP server 暴露自己的工具（memory/file/device）
+ *   - canUseTool 接到 Polaris 审批
+ *   - systemPrompt 每轮刷新（snapshot:false）
+ *
+ * 返回：{ text, usage, sessionId, toolCalls, sawDelta }
+ */
+import { query, createSdkMcpServer, tool, BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk'
+import { z } from 'zod'
+import { resolveModelKey } from '../../packages/shared/config.mjs'
+import { ERROR_CODES, makeError, toAppError } from '../../packages/shared/errors.mjs'
+import { newId } from '../../packages/shared/ids.mjs'
+
+const WRITE_TOOLS = new Set(['fs.write', 'exec.run'])
+const DEFAULT_SERVER = 'polaris'
+
+function safeText(value, max = 6000) {
+  let text
+  try { text = typeof value === 'string' ? value : JSON.stringify(value) } catch { text = String(value) }
+  return text.length > max ? text.slice(0, max) + `\n…[已截断，共 ${text.length} 字]` : text
+}
+
+function zodFor(prop = {}) {
+  let schema
+  if (prop.type === 'string') schema = z.string()
+  else if (prop.type === 'number') schema = z.number()
+  else if (prop.type === 'boolean') schema = z.boolean()
+  else if (prop.type === 'array') schema = z.array(z.any())
+  else if (prop.type === 'object') schema = z.object({}).passthrough()
+  else schema = z.any()
+  if (prop.description) schema = schema.describe(String(prop.description))
+  return schema.optional()
+}
+
+function zodShape(inputSchema = {}) {
+  const shape = {}
+  for (const [key, prop] of Object.entries(inputSchema.properties || {})) {
+    shape[key] = zodFor(prop)
+  }
+  return shape
+}
+
+function buildSdkEnv(config) {
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_')) delete env[key]
+  }
+  delete env.CLAUDECODE
+  const key = resolveModelKey(config)
+  if (!key) {
+    throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, '未配置模型 API Key（model.apiKeyEnv 指向的环境变量为空）')
+  }
+  env.ANTHROPIC_API_KEY = key
+  env.ANTHROPIC_AUTH_TOKEN = key
+  if (config.model.baseUrl) env.ANTHROPIC_BASE_URL = config.model.baseUrl
+  if (config.model.model) env.ANTHROPIC_MODEL = config.model.model
+  return env
+}
+
+function stripToolName(name) {
+  const prefix = `mcp__${DEFAULT_SERVER}__`
+  return name.startsWith(prefix) ? name.slice(prefix.length) : name
+}
+
+export async function runSdkAgent({
+  config,
+  dataDir,
+  userId,
+  sessionId,
+  runId,
+  sourceDevice,
+  defaultDeviceId,
+  meta,
+  text,
+  systemPrompt,
+  tools,
+  approvals,
+  runStore,
+  sessions,
+  emit,
+  abortController,
+  drainInstructions,
+}) {
+  if (config.model.provider !== 'anthropic') {
+    throw makeError(
+      ERROR_CODES.MODEL_PROVIDER_ERROR,
+      'Claude Code SDK 需要 Anthropic 兼容模型（model.provider=anthropic）。OpenAI 兼容请切回 agent.engine=custom。'
+    )
+  }
+
+  const ctx = { userId, sessionId, runId, sourceDevice, defaultDeviceId, messageId: null }
+  let toolCalls = 0
+  let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  let activeSessionId = meta?.agentSessionId || null
+  // 兼容旧数据：agent_* 是 Polaris 自己生成的占位 ID，不是 Claude Code session
+  if (String(activeSessionId || '').startsWith('agent_')) activeSessionId = null
+  let fullText = ''
+  let sawDelta = false
+
+  const schemas = tools.schemas() || []
+  const toolNameMap = new Map(
+    schemas.map((schema) => [String(schema.name).replace(/[^A-Za-z0-9_]/g, '_'), schema.name])
+  )
+  const mcpTools = schemas.map((schema) => tool(
+    schema.name,
+    schema.description || schema.name,
+    zodShape(schema.inputSchema),
+    async (args) => {
+      const callId = newId('call')
+      toolCalls += 1
+      emit(userId, 'tool.call', { runId, sessionId, callId, name: schema.name, args: args || {} })
+      const step = runStore?.addStep(userId, runId, { type: 'tool', name: schema.name, status: 'running' })
+      try {
+        const result = await tools.execute(schema.name, args || {}, ctx)
+        const content = safeText(result.data)
+        sessions?.append?.(userId, sessionId, {
+          type: 'tool',
+          role: 'tool',
+          text: content,
+          toolCallId: callId,
+          toolName: schema.name,
+          meta: { runId, engine: 'sdk' },
+        })
+        runStore?.finishStep(userId, runId, step?.stepId, { status: 'ok', resultSummary: content.slice(0, 1000) })
+        emit(userId, 'tool.result', {
+          runId,
+          sessionId,
+          callId,
+          name: schema.name,
+          ok: true,
+          summary: content.slice(0, 500),
+        })
+        return { content: [{ type: 'text', text: content }] }
+      } catch (err) {
+        const appErr = toAppError(err)
+        const content = `${appErr.code}: ${appErr.message}`
+        sessions?.append?.(userId, sessionId, {
+          type: 'tool',
+          role: 'tool',
+          text: content,
+          toolCallId: callId,
+          toolName: schema.name,
+          meta: { runId, engine: 'sdk', error: appErr.toJSON() },
+        })
+        runStore?.finishStep(userId, runId, step?.stepId, { status: 'failed', resultSummary: content })
+        emit(userId, 'tool.result', {
+          runId,
+          sessionId,
+          callId,
+          name: schema.name,
+          ok: false,
+          error: appErr.toJSON(),
+        })
+        return { content: [{ type: 'text', text: `${appErr.code}: ${appErr.message}` }], isError: true }
+      }
+    }
+  ))
+
+  const mcpServer = createSdkMcpServer({
+    name: DEFAULT_SERVER,
+    version: '1.0.0',
+    instructions: 'Polaris tools: memory, files, and device capabilities. Prefer device tools for file/command work.',
+    tools: mcpTools,
+  })
+
+  const approvalTools = new Set(config.agent.requireApprovalTools || [])
+  const canUseTool = async (toolName, input, options) => {
+    const rawName = stripToolName(toolName)
+    const name = toolNameMap.get(rawName) || rawName
+    if (!approvalTools.has(name) || !approvals) {
+      return { behavior: 'allow', updatedInput: input }
+    }
+    const { approval, wait } = approvals.create({ userId, runId, tool: name, args: input })
+    emit(userId, 'approval.request', { runId, sessionId, approval })
+    const decision = await wait
+    if (decision.approved) return { behavior: 'allow', updatedInput: input }
+    emit(userId, 'tool.result', {
+      runId,
+      sessionId,
+      callId: options?.toolUseID || null,
+      name,
+      ok: false,
+      error: { code: ERROR_CODES.TOOL_DENIED, message: `审批未通过：${decision.reason}` },
+    })
+    return { behavior: 'deny', message: `审批未通过：${decision.reason}` }
+  }
+
+  async function runOnce(prompt) {
+    let collected = ''
+    let runSawDelta = false
+    let lastResult = null
+    let runUsage = null
+    const q = query({
+      prompt,
+      options: {
+        cwd: dataDir,
+        model: config.model.model,
+        permissionMode: 'default',
+        systemPrompt: { type: 'custom', prompt: systemPrompt, snapshot: false },
+        mcpServers: { [DEFAULT_SERVER]: mcpServer },
+        canUseTool,
+        includePartialMessages: true,
+        settingSources: [],
+        tools: [],
+        disallowedTools: BUILTIN_TOOL_NAMES,
+        maxTurns: Math.max(1, Math.min(Number(config.agent.maxToolCalls) || 100, 100)),
+        ...(activeSessionId ? { resume: activeSessionId } : {}),
+        abortController,
+        env: buildSdkEnv(config),
+      },
+    })
+
+    for await (const msg of q) {
+      if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id) {
+        activeSessionId = msg.session_id
+        sessions?.setAgentSessionId?.(userId, sessionId, activeSessionId)
+        continue
+      }
+
+      if (msg.type === 'stream_event') {
+        const event = msg.event
+        if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
+          runSawDelta = true
+          sawDelta = true
+          collected += event.delta.text
+          emit(userId, 'text.delta', { runId, sessionId, text: event.delta.text })
+        }
+        continue
+      }
+
+      if (msg.type === 'assistant') {
+        const u = msg.message?.usage
+        if (u) {
+          runUsage = {
+            input: Number(u.input_tokens) || 0,
+            output: Number(u.output_tokens) || 0,
+            cacheRead: Number(u.cache_read_input_tokens) || 0,
+            cacheWrite: Number(u.cache_creation_input_tokens) || 0,
+          }
+        }
+        // 没有流式事件时，用完整 assistant 消息兜底
+        if (!runSawDelta) {
+          for (const block of (msg.message?.content || [])) {
+            if (block.type === 'text' && block.text) {
+              collected += block.text
+              for (let i = 0; i < block.text.length; i += 120) {
+                emit(userId, 'text.delta', { runId, sessionId, text: block.text.slice(i, i + 120) })
+              }
+            }
+          }
+        }
+        continue
+      }
+
+      if (msg.type === 'result') {
+        lastResult = msg
+        if (msg.usage) {
+          runUsage = {
+            input: Number(msg.usage.input_tokens) || 0,
+            output: Number(msg.usage.output_tokens) || 0,
+            cacheRead: Number(msg.usage.cache_read_input_tokens) || 0,
+            cacheWrite: Number(msg.usage.cache_creation_input_tokens) || 0,
+          }
+        }
+        break
+      }
+    }
+
+    if (!lastResult) {
+      throw makeError(ERROR_CODES.RUN_INTERRUPTED, 'Agent SDK 未返回结果')
+    }
+    if (lastResult.is_error) {
+      throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, String(lastResult.result || lastResult.subtype || 'Agent SDK 执行失败'))
+    }
+
+    const finalText = String(lastResult.result || collected || '')
+    if (finalText) fullText += (fullText ? '\n' : '') + finalText
+    if (runUsage) {
+      usage.input += runUsage.input
+      usage.output += runUsage.output
+      usage.cacheRead += runUsage.cacheRead
+      usage.cacheWrite += runUsage.cacheWrite
+    }
+    return { text: finalText, sawDelta: runSawDelta }
+  }
+
+  let prompt = String(text || '')
+  while (true) {
+    await runOnce(prompt)
+    const next = drainInstructions?.() || []
+    if (!next.length) break
+    prompt = next.join('\n')
+  }
+
+  return {
+    text: fullText,
+    usage,
+    sessionId: activeSessionId,
+    toolCalls,
+    sawDelta,
+  }
+}

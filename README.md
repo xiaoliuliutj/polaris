@@ -10,7 +10,7 @@
 | 组件 | 位置 | 职责 |
 |---|---|---|
 | **Supervisor** | `supervisor.mjs` | 不可变核心：守护、崩溃重启、deploy/rollback/restart、健康检查、部署前预检 |
-| **Tianshu**（天枢） | `service/` | 云端服务：HTTP + WebSocket，认证、配对、会话、记忆、模型、工具路由、执行会话 |
+| **Tianshu**（天枢） | `service/` | 云端服务：HTTP + WebSocket，认证、配对、会话、记忆、Claude Code SDK Agent、工具路由、执行会话 |
 | **Tianji**（天玑） | `packages/tianji/` | Windows 执行器：配对、出站长连、fs/exec 工具、执行会话（流式） |
 | **Tianquan**（天权） | `packages/tianquan/` | 控制端：CLI 调试端 + Android 原生 App（Kotlin + Compose，会话/任务/日程/审批/设置/设备） |
 | **PC Web** | `web/` | 浏览器控制台：会话、任务、日程、文件、审批 |
@@ -54,18 +54,22 @@ node packages/tianquan/cli.mjs exec 'node -e "console.log(1)"'
 
 ## 配置真实模型
 
-`polaris.config.json` 默认 `model.provider = "mock"`。改用真实模型：
+默认 `agent.engine = "sdk"`，使用 Claude Code SDK，需要 Anthropic 兼容模型：
 
 ```json
+"agent": { "engine": "sdk" },
 "model": {
-  "provider": "openai",
-  "baseUrl": "https://api.example.com/v1",
+  "provider": "anthropic",
+  "baseUrl": "https://api.example.com/anthropic",
   "model": "your-model",
   "apiKeyEnv": "POLARIS_MODEL_KEY"
 }
 ```
 
 然后设置环境变量 `POLARIS_MODEL_KEY`；密钥不写进配置文件。
+
+- 离线 / OpenAI 兼容：设 `agent.engine = "custom"`，`model.provider = "openai"`。
+- 当前默认配置仍是 `model.provider = "mock"`，用于无 Key 冒烟。
 
 ## 检查
 
@@ -78,6 +82,7 @@ node scripts/smoke-approval.mjs   # 工具审批
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
 node scripts/smoke-locks.mjs      # 工作区写锁
 node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
+node scripts/smoke-sdk.mjs        # Claude Code SDK 真实链路（有模型环境才跑）
 ```
 
 ## 认证与配对

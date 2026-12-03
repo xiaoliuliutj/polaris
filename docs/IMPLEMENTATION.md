@@ -4,8 +4,8 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.0（2026-12-03）
-- 代码版本：`package.json` 0.3.0
+- 文档版本：v0.3.1（2026-12-04）
+- 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
 
@@ -20,8 +20,8 @@
 | 会话存储 | ✅ 可用 | 每用户默认会话、JSONL 消息、seq、messageId 幂等 |
 | 长期记忆 | ✅ 可用 | JSONL、类型分组、`[MEMORY:...]` 提取、memory.add/list 工具 |
 | Prompt/人设/设置 | ✅ 可用 | 规则/人设/记忆/设备/工具分段；persona 与 settings API |
-| 模型适配 | ✅ 可用 | mock / OpenAI 兼容 / Anthropic；统一 complete 接口 |
-| Agent 循环 | ✅ 可用 | 模型 → 工具 → 结果 → 再模型；回合串行、超时、错误落盘 |
+| Agent 引擎 | ✅ 可用 | **默认 Claude Code SDK**（`agent.engine=sdk`，需 Anthropic 兼容模型）；`custom` 为离线/OpenAI 兼容回退 |
+| 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
 | 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发 |
@@ -72,7 +72,8 @@ polaris/
 │     ├─ files.mjs             # 文件收发
 │     ├─ usage-store.mjs       # 用量记账
 │     ├─ prompt.mjs            # 系统提示组装
-│     ├─ model.mjs             # 模型适配层
+│     ├─ agent-sdk.mjs         # Claude Code SDK Agent（默认引擎）
+│     ├─ model.mjs             # custom 引擎的模型适配层
 │     ├─ tools.mjs             # 工具注册表 + 设备工具 schema
 │     ├─ devices.mjs           # 设备注册表 + 路由 + 执行会话转发
 │     ├─ events.mjs            # 客户端事件广播
@@ -128,21 +129,28 @@ android → 协议（HTTP/WS），不 import Node 代码
 
 ## 3. 关键接口
 
-### 3.1 模型适配（service/core/model.mjs）
+### 3.1 Agent 引擎（默认 Claude Code SDK）
+
+`agent.engine = sdk`（默认）时使用 `@anthropic-ai/claude-agent-sdk`：
+
+- `service/core/agent-sdk.mjs`：调用 `query()`，`includePartialMessages=true` 真流式
+- Polaris 工具通过 **进程内 MCP server** 暴露：`createSdkMcpServer` + `tool()` + zod
+- `canUseTool` 接到 Polaris 审批（`agent.requireApprovalTools`）
+- `systemPrompt` 每轮自定义且 `snapshot:false`；会话用 SDK `session_id` 续接
+- 内置 Claude Code 工具被关闭（`tools: []` + `disallowedTools: BUILTIN_TOOL_NAMES`），所有执行走 Polaris 设备工具
+- SDK 模式要求 `model.provider=anthropic`、`model.baseUrl` 为 Anthropic 兼容端点、`apiKeyEnv` 有值
+- 工具执行会写 Step、发 `tool.call/tool.result`、落盘 tool 消息
+
+`agent.engine = custom`（或 `model.provider != anthropic` 时自动回退）：
+
+- `service/core/model.mjs`：`complete({ system, messages, tools, signal })`
+- `service/core/conversation.mjs` 的自定义 tool loop
+- 支持 mock / OpenAI 兼容 / Anthropic；mock 用于离线冒烟
 
 ```js
-client.complete({
-  system,        // 系统提示
-  messages,      // 内部消息数组
-  tools,         // [{ name, description, inputSchema }]
-  signal,        // AbortSignal
-})
+client.complete({ system, messages, tools, signal })
 // → { text, toolCalls: [{ id, name, args }], usage: { input, output, cacheRead, cacheWrite } }
 ```
-
-- 新增 provider：实现一个 adapter，加入 `createModelClient` 分支
-- 内部消息：`user` / `assistant`（可带 toolCalls）/ `tool`（toolCallId + content）
-- 错误统一映射到 `MODEL_*`
 
 ### 3.2 工具注册（service/core/tools.mjs）
 
@@ -452,17 +460,21 @@ logs/
 - 主配置：`polaris.config.json`（模板 `polaris.config.example.json`）
 - 环境变量：`POLARIS_CONFIG` 指定配置路径；模型 Key 用 `model.apiKeyEnv` 指向的环境变量
 - 校验：`packages/shared/config.mjs`；启动失败抛 `DEPLOY_CONFIG_INVALID`
-- 当前模型默认 `mock`，无需 Key 即可跑通全链路
-- 真实模型示例：
+- 默认 `agent.engine=sdk`；如果 `model.provider != anthropic` 会自动回退到 custom 引擎
+- SDK（Claude Code）示例：
 
 ```json
+"agent": { "engine": "sdk" },
 "model": {
-  "provider": "openai",
-  "baseUrl": "https://api.example.com/v1",
+  "provider": "anthropic",
+  "baseUrl": "https://api.example.com/anthropic",
   "model": "your-model",
   "apiKeyEnv": "POLARIS_MODEL_KEY"
 }
 ```
+
+- 离线/OpenAI 兼容：`agent.engine=custom`，`model.provider=mock|openai|anthropic`
+- `model.provider=mock` 时不调用外部模型，用于冒烟
 
 ---
 
@@ -529,9 +541,10 @@ node scripts/smoke-approval.mjs   # 工具审批
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
 node scripts/smoke-locks.mjs      # 工作区写锁
 node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
+node scripts/smoke-sdk.mjs        # Claude Code SDK 真实链路（有 Anthropic 兼容环境才跑）
 ```
 
-当前冒烟结果：`smoke` 15/15、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12。
+当前冒烟结果：`smoke` 15/15、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12、`smoke-sdk` 8/8（有模型环境时）。
 
 ### 7.5 构建 release / 部署 / 回滚
 
@@ -601,7 +614,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 9. 已知限制（按优先级）
 
-1. **模型不是真流式**：当前 provider 调用是完整响应，`text.delta` 按 120 字切块发送；后续在 adapter 内加 SSE。
+1. **custom 引擎不是真流式**：`model.mjs` 仍是一次完整响应后按 120 字切块；SDK 引擎已用 `includePartialMessages` 真流式。
 2. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有。
 3. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
 4. **审批是内存态**：服务重启后未决审批丢失，对应 Run 会标中断。
@@ -616,6 +629,16 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-04 v0.3.1（Claude Code SDK Agent）
+
+- 新增 `service/core/agent-sdk.mjs`：默认 Agent 引擎切换为 `@anthropic-ai/claude-agent-sdk`
+- Polaris 工具通过进程内 MCP server 暴露，SDK 工具调用走设备路由/Run Step/审批/落盘
+- `includePartialMessages=true`，SDK 模式真流式
+- `systemPrompt` 每轮刷新（snapshot:false）；会话用 SDK `session_id` 续接
+- 新增 `agent.engine=sdk|custom`；mock/OpenAI 兼容自动回退 custom
+- 新增 `scripts/smoke-sdk.mjs`（真实 Anthropic 兼容环境 + Tianji 工具链路）
+- 修复新会话预生成假 `agentSessionId` 导致 SDK resume 失败
 
 ### 2026-12-03 v0.3.0（全量功能框架）
 

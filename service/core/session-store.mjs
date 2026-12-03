@@ -53,7 +53,8 @@ export class SessionStore {
       meta = {
         id: sessionId,
         name: sessionId === DEFAULT_SESSION_ID ? '默认会话' : sessionId,
-        agentSessionId: newId('agent'),
+        // SDK 的会话 ID 在首次 query init 后才有；不要预生成假 ID，否则 resume 会失败
+        agentSessionId: null,
         seq: 0,
         createdAt: nowIso(),
         lastActiveAt: nowIso(),

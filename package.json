@@ -1,11 +1,15 @@
 {
   "name": "polaris",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Polaris — 云端常驻的个人 AI 核心",
-  "bin": { "polaris": "./polaris.mjs" },
-  "engines": { "node": ">=22" },
+  "bin": {
+    "polaris": "./polaris.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node polaris.mjs start",
     "stop": "node polaris.mjs stop",
@@ -21,8 +25,13 @@
     "smoke:files": "node scripts/smoke-files.mjs",
     "smoke:locks": "node scripts/smoke-locks.mjs",
     "smoke:promote": "node scripts/smoke-promote.mjs",
+    "smoke:sdk": "node scripts/smoke-sdk.mjs",
     "release:build": "node scripts/build-release.mjs",
     "migrate": "node scripts/migrate.mjs",
     "import:jarvis": "node scripts/import-jarvis.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.335",
+    "zod": "^4.6.7"
   }
 }

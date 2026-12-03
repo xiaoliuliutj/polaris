@@ -217,6 +217,17 @@ async function deploy(dir) {
   const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const dest = path.join(RELEASES, id)
   fs.cpSync(src, dest, { recursive: true })
+
+  // 依赖目录不随 release 复制（SDK 体积大），用共享 node_modules 链接。
+  const sharedModules = path.join(ROOT, 'node_modules')
+  const linkPath = path.join(dest, 'node_modules')
+  if (!fs.existsSync(linkPath) && fs.existsSync(sharedModules)) {
+    try {
+      fs.symlinkSync(sharedModules, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (err) {
+      throw new Error('无法链接共享 node_modules：' + err.message)
+    }
+  }
   const prev = state.current
   state.previous = prev
   state.current = path.relative(ROOT, dest)
