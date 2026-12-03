@@ -3,7 +3,10 @@
  *
  * 路由集中在这里，业务细节在 core/*。
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { ERROR_CODES, errorEnvelope, okEnvelope, makeError } from '../packages/shared/errors.mjs'
+import { personaFile, appDir, ensureUserDirs } from './core/paths.mjs'
 import { PROTOCOL_VERSION } from '../packages/shared/protocol.mjs'
 import { DEFAULT_SESSION_ID } from './core/session-store.mjs'
 
@@ -36,18 +39,53 @@ function bearerToken(req) {
   return m ? m[1].trim() : null
 }
 
+function readRawBody(req, maxBytes = 60 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > maxBytes) {
+        reject(makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '文件超过大小上限'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
 function isLocal(req) {
   const ip = req.socket.remoteAddress || ''
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
 }
 
+const STATIC_FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+}
+
 export function createHttpHandler({
   config,
+  dataDir,
+  webDir,
   version,
   startedAt,
   auth,
   sessions,
   memory,
+  runStore,
+  scheduleStore,
+  cronStore,
+  deliveryStore,
+  scheduler,
+  taskService,
+  approvals,
+  files,
+  usageStore,
   conversation,
   devices,
 }) {
@@ -62,7 +100,28 @@ export function createHttpHandler({
       return user
     }
 
+    const requireOwner = () => {
+      const user = requireUser()
+      if (user.role !== 'owner') throw makeError(ERROR_CODES.AUTH_FORBIDDEN, '需要 owner 权限')
+      return user
+    }
+
     try {
+      if (req.method === 'GET' && STATIC_FILES[url.pathname]) {
+        const [name, type] = STATIC_FILES[url.pathname]
+        const file = path.join(webDir, name)
+        if (!fs.existsSync(file)) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '页面不存在')
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' })
+        fs.createReadStream(file).pipe(res)
+        return
+      }
+
+      if (route === 'GET /favicon.ico') {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+
       if (route === 'GET /health') {
         return sendJson(res, 200, {
           ok: true,
@@ -95,6 +154,27 @@ export function createHttpHandler({
           token,
           user: { id: user.id, username: user.username, role: user.role },
         }))
+      }
+
+      if (route === 'POST /api/register') {
+        const body = await readBody(req)
+        const user = auth.registerWithInvite({
+          code: body.code,
+          username: body.username,
+          password: body.password,
+        })
+        const token = auth.createSession(user.id)
+        return sendJson(res, 200, okEnvelope({
+          token,
+          user: { id: user.id, username: user.username, role: user.role },
+        }))
+      }
+
+      if (route === 'POST /api/invites') {
+        const user = requireOwner()
+        const body = await readBody(req)
+        const invite = auth.createInvite(user.id, body)
+        return sendJson(res, 200, okEnvelope({ invite }))
       }
 
       if (route === 'POST /api/login') {
@@ -150,6 +230,16 @@ export function createHttpHandler({
         return sendJson(res, 200, okEnvelope({ devices: [...map.values()] }))
       }
 
+      if (route === 'PATCH /api/session') {
+        const user = requireUser()
+        const body = await readBody(req)
+        const sessionId = body.sessionId || DEFAULT_SESSION_ID
+        const meta = sessions.updateMeta(user.id, sessionId, {
+          defaultDeviceId: body.defaultDeviceId || null,
+        })
+        return sendJson(res, 200, okEnvelope({ session: meta }))
+      }
+
       if (route === 'GET /api/session/current') {
         const user = requireUser()
         const sessionId = url.searchParams.get('sessionId') || DEFAULT_SESSION_ID
@@ -183,6 +273,264 @@ export function createHttpHandler({
           channel: 'http',
         })
         return sendJson(res, 200, result)
+      }
+
+      if (route === 'GET /api/runs') {
+        const user = requireUser()
+        const status = url.searchParams.get('status')
+        const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200)
+        return sendJson(res, 200, okEnvelope({ runs: runStore.list(user.id, { status, limit }) }))
+      }
+
+      if (req.method === 'GET' && /^\/api\/runs\/[^/]+$/.test(url.pathname)) {
+        const user = requireUser()
+        const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length))
+        const run = runStore.get(user.id, runId)
+        if (!run) throw makeError(ERROR_CODES.RUN_NOT_FOUND, 'Run 不存在')
+        return sendJson(res, 200, okEnvelope({ run, events: runStore.events(user.id, runId, 200) }))
+      }
+
+      if (req.method === 'GET' && url.pathname.endsWith('/events') && url.pathname.startsWith('/api/runs/')) {
+        const user = requireUser()
+        const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length, -'/events'.length))
+        const run = runStore.get(user.id, runId)
+        if (!run) throw makeError(ERROR_CODES.RUN_NOT_FOUND, 'Run 不存在')
+        return sendJson(res, 200, okEnvelope({ events: runStore.events(user.id, runId, 500) }))
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/cancel') && url.pathname.startsWith('/api/runs/')) {
+        const user = requireUser()
+        const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length, -'/cancel'.length))
+        const run = runStore.get(user.id, runId)
+        if (!run) throw makeError(ERROR_CODES.RUN_NOT_FOUND, 'Run 不存在')
+        const cancelled = conversation.cancelRun(user.id, runId)
+        if (!cancelled && run.status === 'running') {
+          runStore.finish(user.id, runId, 'cancelled', { error: { code: 'USER_CANCELLED', message: '用户取消' } })
+        }
+        return sendJson(res, 200, okEnvelope({ cancelled: cancelled || run.status === 'running' }))
+      }
+
+      // ---- 用量 ----
+      if (route === 'GET /api/usage') {
+        const user = requireUser()
+        const month = url.searchParams.get('month') || undefined
+        return sendJson(res, 200, okEnvelope(usageStore.summary(user.id, { month })))
+      }
+
+      // ---- 文件 ----
+      if (route === 'GET /api/files') {
+        const user = requireUser()
+        const box = url.searchParams.get('box')
+        return sendJson(res, 200, okEnvelope({ files: files.list(user.id, { box }) }))
+      }
+
+      if (route === 'POST /api/files') {
+        const user = requireUser()
+        const maxBytes = config.storage.maxUploadMb * 1024 * 1024
+        const buffer = await readRawBody(req, maxBytes)
+        const rawName = req.headers['x-file-name'] ? decodeURIComponent(req.headers['x-file-name']) : `upload-${Date.now()}.bin`
+        const kind = req.headers['x-file-kind'] || 'inbox'
+        const entry = files.saveInbound(user.id, { name: rawName, buffer, kind })
+        return sendJson(res, 200, okEnvelope({ file: entry }))
+      }
+
+      if (req.method === 'GET' && /^\/api\/files\/[^/]+\/download$/.test(url.pathname)) {
+        const token = bearerToken(req) || url.searchParams.get('token')
+        const user = token ? auth.getUserByToken(token) : null
+        if (!user) throw makeError(ERROR_CODES.AUTH_UNAUTHENTICATED, '未登录或令牌失效')
+        const fileId = decodeURIComponent(url.pathname.slice('/api/files/'.length, -'/download'.length))
+        const entry = files.get(user.id, fileId)
+        if (!entry) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '文件不存在')
+        res.writeHead(200, {
+          'content-type': entry.mime,
+          'content-length': entry.size,
+          'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(entry.name)}`,
+        })
+        fs.createReadStream(entry.path).pipe(res)
+        return
+      }
+
+      if (req.method === 'POST' && /^\/api\/files\/[^/]+\/archive$/.test(url.pathname)) {
+        const user = requireUser()
+        const fileId = decodeURIComponent(url.pathname.slice('/api/files/'.length, -'/archive'.length))
+        const ok = files.archiveOutbound(user.id, fileId)
+        if (!ok) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '文件不存在或不在 outbox')
+        return sendJson(res, 200, okEnvelope())
+      }
+
+      // ---- 审批 ----
+      if (route === 'GET /api/approvals') {
+        const user = requireUser()
+        return sendJson(res, 200, okEnvelope({ approvals: approvals.list(user.id) }))
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/decision') && url.pathname.startsWith('/api/approvals/')) {
+        const user = requireUser()
+        const approvalId = decodeURIComponent(url.pathname.slice('/api/approvals/'.length, -'/decision'.length))
+        const body = await readBody(req)
+        const record = approvals.decide(user.id, approvalId, !!body.approve)
+        if (!record) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '审批不存在或已处理')
+        return sendJson(res, 200, okEnvelope({ approval: record }))
+      }
+
+      // ---- 后台任务 ----
+      if (route === 'GET /api/tasks') {
+        const user = requireUser()
+        const status = url.searchParams.get('status')
+        const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200)
+        return sendJson(res, 200, okEnvelope({ tasks: taskService.list(user.id, { status, limit }) }))
+      }
+
+      if (route === 'POST /api/tasks') {
+        const user = requireUser()
+        const body = await readBody(req)
+        const task = taskService.create(user.id, body)
+        return sendJson(res, 200, okEnvelope({ task }))
+      }
+
+      if (req.method === 'GET' && /^\/api\/tasks\/[^/]+$/.test(url.pathname)) {
+        const user = requireUser()
+        const taskId = decodeURIComponent(url.pathname.slice('/api/tasks/'.length))
+        const task = taskService.get(user.id, taskId)
+        if (!task) throw makeError(ERROR_CODES.TASK_NOT_FOUND, '任务不存在')
+        return sendJson(res, 200, okEnvelope({ task }))
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/cancel') && url.pathname.startsWith('/api/tasks/')) {
+        const user = requireUser()
+        const taskId = decodeURIComponent(url.pathname.slice('/api/tasks/'.length, -'/cancel'.length))
+        const result = taskService.cancel(user.id, taskId)
+        if (!result.ok) throw makeError(result.error === 'TASK_NOT_FOUND' ? ERROR_CODES.TASK_NOT_FOUND : ERROR_CODES.RUN_ALREADY_FINISHED, '任务无法取消')
+        return sendJson(res, 200, okEnvelope(result))
+      }
+
+      // ---- 日程 ----
+      if (route === 'GET /api/schedules') {
+        const user = requireUser()
+        const includeDone = url.searchParams.get('includeDone') === '1'
+        return sendJson(res, 200, okEnvelope({ schedules: scheduleStore.list(user.id, { includeDone }) }))
+      }
+
+      if (route === 'POST /api/schedules') {
+        const user = requireUser()
+        const body = await readBody(req)
+        const item = scheduleStore.create(user.id, body)
+        return sendJson(res, 200, okEnvelope({ schedule: item }))
+      }
+
+      if (req.method === 'POST' && url.pathname.startsWith('/api/schedules/')) {
+        const user = requireUser()
+        const parts = url.pathname.split('/').filter(Boolean) // api,schedules,id,action
+        const id = decodeURIComponent(parts[2] || '')
+        const action = parts[3] || ''
+        if (!id) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '缺少日程 id')
+        if (action === 'done') {
+          const body = await readBody(req)
+          const item = scheduleStore.markDone(user.id, id, body.outcome || '')
+          if (!item) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '日程不存在')
+          return sendJson(res, 200, okEnvelope({ schedule: item }))
+        }
+        if (action === 'cancel') {
+          const item = scheduleStore.cancel(user.id, id)
+          if (!item) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '日程不存在')
+          return sendJson(res, 200, okEnvelope({ schedule: item }))
+        }
+        throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '未知日程操作')
+      }
+
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/schedules/')) {
+        const user = requireUser()
+        const id = decodeURIComponent(url.pathname.slice('/api/schedules/'.length))
+        if (!scheduleStore.delete(user.id, id)) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '日程不存在')
+        return sendJson(res, 200, okEnvelope())
+      }
+
+      // ---- 定时任务 ----
+      if (route === 'GET /api/cron') {
+        const user = requireUser()
+        return sendJson(res, 200, okEnvelope({ jobs: cronStore.list(user.id) }))
+      }
+
+      if (route === 'POST /api/cron') {
+        const user = requireUser()
+        const body = await readBody(req)
+        const job = cronStore.create(user.id, body)
+        return sendJson(res, 200, okEnvelope({ job }))
+      }
+
+      if (req.method === 'PATCH' && url.pathname.startsWith('/api/cron/')) {
+        const user = requireUser()
+        const id = decodeURIComponent(url.pathname.slice('/api/cron/'.length))
+        const body = await readBody(req)
+        const job = cronStore.update(user.id, id, body)
+        if (!job) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '定时任务不存在')
+        return sendJson(res, 200, okEnvelope({ job }))
+      }
+
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/cron/')) {
+        const user = requireUser()
+        const id = decodeURIComponent(url.pathname.slice('/api/cron/'.length))
+        if (!cronStore.remove(user.id, id)) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '定时任务不存在')
+        return sendJson(res, 200, okEnvelope())
+      }
+
+      // ---- 投递 ----
+      if (route === 'GET /api/delivery') {
+        const user = requireUser()
+        return sendJson(res, 200, okEnvelope({ items: deliveryStore.list(user.id, 200) }))
+      }
+
+      if (route === 'POST /api/delivery/flush') {
+        const user = requireUser()
+        const count = scheduler ? scheduler.flush(user.id) : 0
+        return sendJson(res, 200, okEnvelope({ flushed: count }))
+      }
+
+      if (req.method === 'PATCH' && url.pathname.startsWith('/api/schedules/')) {
+        const user = requireUser()
+        const id = decodeURIComponent(url.pathname.slice('/api/schedules/'.length))
+        const body = await readBody(req)
+        const item = scheduleStore.update(user.id, id, body)
+        if (!item) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '日程不存在')
+        return sendJson(res, 200, okEnvelope({ schedule: item }))
+      }
+
+      // ---- 人设 / 设置 ----
+      if (route === 'GET /api/persona') {
+        const user = requireUser()
+        const file = personaFile(dataDir, user.id)
+        const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+        return sendJson(res, 200, okEnvelope({ content }))
+      }
+
+      if (route === 'PUT /api/persona') {
+        const user = requireUser()
+        const body = await readBody(req)
+        const content = String(body.content || '')
+        if (content.length > 20000) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '人设内容过长')
+        ensureUserDirs(dataDir, user.id)
+        fs.writeFileSync(personaFile(dataDir, user.id), content, 'utf8')
+        return sendJson(res, 200, okEnvelope({ content }))
+      }
+
+      if (route === 'GET /api/settings') {
+        const user = requireUser()
+        const file = path.join(appDir(dataDir, user.id), 'settings.json')
+        const settings = fs.existsSync(file)
+          ? JSON.parse(fs.readFileSync(file, 'utf8'))
+          : { notifications: { enabled: true, doNotDisturb: false }, appearance: { theme: 'system' } }
+        return sendJson(res, 200, okEnvelope({ settings }))
+      }
+
+      if (route === 'PUT /api/settings') {
+        const user = requireUser()
+        const body = await readBody(req)
+        ensureUserDirs(dataDir, user.id)
+        const file = path.join(appDir(dataDir, user.id), 'settings.json')
+        const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+        const settings = { ...current, ...(body.settings || body), updatedAt: new Date().toISOString() }
+        fs.writeFileSync(file, JSON.stringify(settings, null, 2), 'utf8')
+        return sendJson(res, 200, okEnvelope({ settings }))
       }
 
       if (route === 'GET /api/memory') {

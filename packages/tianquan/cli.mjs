@@ -110,6 +110,33 @@ async function cmdLogin(username, password) {
   console.log('登录成功喵。')
 }
 
+async function cmdInvite(role = 'user', ttlHours = 24) {
+  const { json } = await api('/api/invites', { method: 'POST', body: { role, ttlHours } })
+  if (!json.ok) {
+    console.error('创建邀请失败：', errText(json))
+    process.exit(2)
+  }
+  console.log(`邀请码：${json.data.invite.code}（${json.data.invite.role}，${json.data.invite.maxUses} 次，到期 ${json.data.invite.expiresAt}）`)
+}
+
+async function cmdRegister(code, username, password) {
+  if (!code || !username || !password) {
+    console.error('用法: cli.mjs register <邀请码> <账号> <密码>')
+    process.exit(1)
+  }
+  const { json } = await api('/api/register', {
+    method: 'POST',
+    auth: false,
+    body: { code: code.toUpperCase(), username, password },
+  })
+  if (!json.ok) {
+    console.error('注册失败：', errText(json))
+    process.exit(2)
+  }
+  saveUser({ token: json.data.token, user: json.data.user })
+  console.log('注册成功，已登录：', json.data.user.username, '(' + json.data.user.role + ')')
+}
+
 async function cmdLogout() {
   try { await api('/api/logout', { method: 'POST' }) } catch {}
   clearUser()
@@ -136,6 +163,18 @@ async function cmdPair(code) {
     process.exit(2)
   }
   console.log('配对成功喵！设备：', json.data.deviceName, 'ID：', json.data.deviceId)
+}
+
+async function cmdDefaultDevice(deviceId) {
+  const { json } = await api('/api/session', {
+    method: 'PATCH',
+    body: { defaultDeviceId: deviceId || null },
+  })
+  if (!json.ok) {
+    console.error('设置默认设备失败：', errText(json))
+    process.exit(2)
+  }
+  console.log(deviceId ? `默认设备已设为 ${deviceId}` : '已清除默认设备')
 }
 
 async function cmdDevices() {
@@ -352,15 +391,190 @@ async function memoryMain(sub, rest) {
   for (const m of json.data.items || []) console.log(`- [${m.type}] ${m.content}`)
 }
 
+async function taskMain(sub, rest) {
+  if (sub === 'create') {
+    const prompt = rest.join(' ')
+    if (!prompt) {
+      console.error('用法: cli.mjs task create "<prompt>"')
+      process.exit(1)
+    }
+    const { json } = await api('/api/tasks', { method: 'POST', body: { prompt } })
+    if (!json.ok) {
+      console.error('创建任务失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`任务已创建：${json.data.task.taskId}`)
+    return
+  }
+  if (sub === 'cancel') {
+    if (!rest[0]) process.exit(1)
+    const { json } = await api(`/api/tasks/${encodeURIComponent(rest[0])}/cancel`, { method: 'POST', body: {} })
+    if (!json.ok) {
+      console.error('取消失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('任务已取消。')
+    return
+  }
+  const { json } = await api('/api/tasks')
+  if (!json.ok) {
+    console.error('读取任务失败：', errText(json))
+    process.exit(2)
+  }
+  for (const t of json.data.tasks || []) {
+    console.log(`- ${t.taskId} [${t.status}] ${t.prompt.slice(0, 80)}`)
+  }
+}
+
+async function scheduleMain(sub, rest) {
+  if (sub === 'add') {
+    const [title, startAt, remind] = rest
+    if (!title || !startAt) {
+      console.error('用法: cli.mjs schedule add "<标题>" "YYYY-MM-DD HH:mm" [提前分钟]')
+      process.exit(1)
+    }
+    const { json } = await api('/api/schedules', {
+      method: 'POST',
+      body: { title, startAt, remindBeforeMinutes: Number(remind) || 0 },
+    })
+    if (!json.ok) {
+      console.error('创建日程失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`日程已创建：${json.data.schedule.id}  ${json.data.schedule.startAt}`)
+    return
+  }
+  if (sub === 'done') {
+    if (!rest[0]) process.exit(1)
+    const { json } = await api(`/api/schedules/${encodeURIComponent(rest[0])}/done`, {
+      method: 'POST',
+      body: { outcome: rest.slice(1).join(' ') },
+    })
+    if (!json.ok) {
+      console.error('完成日程失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('日程已完成。')
+    return
+  }
+  if (sub === 'cancel') {
+    if (!rest[0]) process.exit(1)
+    const { json } = await api(`/api/schedules/${encodeURIComponent(rest[0])}/cancel`, { method: 'POST', body: {} })
+    if (!json.ok) {
+      console.error('取消日程失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('日程已取消。')
+    return
+  }
+  const { json } = await api('/api/schedules')
+  if (!json.ok) {
+    console.error('读取日程失败：', errText(json))
+    process.exit(2)
+  }
+  for (const s of json.data.schedules || []) {
+    console.log(`- ${s.id} [${s.status}] ${s.startAt} ${s.title}${s.notes ? ' — ' + s.notes : ''}`)
+  }
+}
+
+async function cronMain(sub, rest) {
+  if (sub === 'add') {
+    const [id, type, a, b, ...promptParts] = rest
+    if (!id || !type) {
+      console.error('用法: cli.mjs cron add <id> daily <hour> <minute> "<prompt>"')
+      console.error('      cli.mjs cron add <id> every <minutes> "<prompt>"')
+      process.exit(1)
+    }
+    let schedule
+    let prompt
+    if (type === 'daily') {
+      schedule = { type: 'daily', hour: Number(a), minute: Number(b) }
+      prompt = promptParts.join(' ')
+    } else if (type === 'every') {
+      schedule = { type: 'every', minutes: Number(a) }
+      prompt = [b, ...promptParts].join(' ')
+    } else {
+      console.error('type 只支持 daily / every')
+      process.exit(1)
+    }
+    const { json } = await api('/api/cron', { method: 'POST', body: { id, schedule, prompt } })
+    if (!json.ok) {
+      console.error('创建定时任务失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`定时任务已创建：${json.data.job.id} next=${json.data.job.nextRunAt}`)
+    return
+  }
+  if (sub === 'remove') {
+    if (!rest[0]) process.exit(1)
+    const { json } = await api(`/api/cron/${encodeURIComponent(rest[0])}`, { method: 'DELETE' })
+    if (!json.ok) {
+      console.error('删除失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('定时任务已删除。')
+    return
+  }
+  const { json } = await api('/api/cron')
+  if (!json.ok) {
+    console.error('读取定时任务失败：', errText(json))
+    process.exit(2)
+  }
+  for (const job of json.data.jobs || []) {
+    console.log(`- ${job.id} [${job.enabled ? 'on' : 'off'}] ${JSON.stringify(job.schedule)} next=${job.nextRunAt} prompt=${job.prompt.slice(0, 60)}`)
+  }
+}
+
+async function approvalsMain(sub, rest) {
+  if (sub === 'approve' || sub === 'deny') {
+    if (!rest[0]) {
+      console.error('用法: cli.mjs approvals approve|deny <approvalId>')
+      process.exit(1)
+    }
+    const { json } = await api(`/api/approvals/${encodeURIComponent(rest[0])}/decision`, {
+      method: 'POST',
+      body: { approve: sub === 'approve' },
+    })
+    if (!json.ok) {
+      console.error('审批失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`审批已处理：${json.data.approval.status}`)
+    return
+  }
+  const { json } = await api('/api/approvals')
+  if (!json.ok) {
+    console.error('读取审批失败：', errText(json))
+    process.exit(2)
+  }
+  for (const item of json.data.approvals || []) {
+    console.log(`- ${item.approvalId} [${item.status}] ${item.tool} ${JSON.stringify(item.args).slice(0, 200)}`)
+  }
+}
+
+async function deliveryMain() {
+  const { json } = await api('/api/delivery')
+  if (!json.ok) {
+    console.error('读取投递失败：', errText(json))
+    process.exit(2)
+  }
+  for (const item of json.data.items || []) {
+    console.log(`- ${item.id} [${item.status}] ${item.kind} ${item.content}`)
+  }
+}
+
 // ---- 分发 ----
 const [cmd, ...rest] = argv
 switch (cmd) {
   case 'setup': await cmdSetup(rest[0], rest[1]); break
   case 'login': await cmdLogin(rest[0], rest[1]); break
+  case 'invite': await cmdInvite(rest[0] || 'user', Number(rest[1]) || 24); break
+  case 'register': await cmdRegister(rest[0], rest[1], rest[2]); break
   case 'logout': await cmdLogout(); break
   case 'me': await cmdMe(); break
   case 'pair': await cmdPair(rest[0]); break
   case 'devices': await cmdDevices(); break
+  case 'default-device': await cmdDefaultDevice(rest[0]); break
   case 'chat': {
     const text = rest.join(' ')
     if (!text) {
@@ -372,6 +586,11 @@ switch (cmd) {
   }
   case 'history': await historyMain(Number(rest[0]) || 20); break
   case 'memory': await memoryMain(rest[0], rest.slice(1)); break
+  case 'task': await taskMain(rest[0], rest.slice(1)); break
+  case 'schedule': await scheduleMain(rest[0], rest.slice(1)); break
+  case 'cron': await cronMain(rest[0], rest.slice(1)); break
+  case 'delivery': await deliveryMain(); break
+  case 'approvals': await approvalsMain(rest[0], rest.slice(1)); break
   case 'exec': {
     let cancelAfter = 0
     let timeoutMs = 120000

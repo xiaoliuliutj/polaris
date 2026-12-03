@@ -4,8 +4,8 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.2.0（2026-12-03）
-- 代码版本：`package.json` 0.2.0
+- 文档版本：v0.3.0（2026-12-03）
+- 代码版本：`package.json` 0.3.0
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
 
@@ -16,21 +16,25 @@
 | 模块 | 状态 | 说明 |
 |---|---|---|
 | Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检 |
-| 认证与配对 | ✅ 可用 | setup/login/logout、8 位配对码、设备令牌哈希、WS auth |
+| 认证与配对 | ✅ 可用 | setup/login/logout、邀请码注册、8 位配对码、设备令牌哈希、WS auth |
 | 会话存储 | ✅ 可用 | 每用户默认会话、JSONL 消息、seq、messageId 幂等 |
 | 长期记忆 | ✅ 可用 | JSONL、类型分组、`[MEMORY:...]` 提取、memory.add/list 工具 |
-| Prompt | ✅ 可用 | 规则/人设/记忆/设备/工具分段组装 |
+| Prompt/人设/设置 | ✅ 可用 | 规则/人设/记忆/设备/工具分段；persona 与 settings API |
 | 模型适配 | ✅ 可用 | mock / OpenAI 兼容 / Anthropic；统一 complete 接口 |
 | Agent 循环 | ✅ 可用 | 模型 → 工具 → 结果 → 再模型；回合串行、超时、错误落盘 |
-| 工具路由 | ✅ 可用 | local 工具 + 设备工具；显式/来源/唯一设备路由 |
+| 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
-| CLI 控制端 | ✅ 可用 | setup/login/pair/chat/history/memory/tools/exec |
-| Android 原生骨架 | 🧱 骨架 | Compose 登录/会话、OkHttp WS、前台服务；未在本机编译 |
-| 调度/投递 | ⏳ 未做 | 设计已定，代码未落地 |
-| 文件通道 | ⏳ 未做 | 目录/工具可复用，HTTP 上传下载未接 |
-| Run/Task 持久化 | ⏳ 未做 | 设计已定，代码未落地 |
-| 审批/推送 | ⏳ 未做 | 设计已定，代码未落地 |
-| 安全/观测/计费 | ⏸ 暂缓 | 仅保留最小基础 |
+| 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发 |
+| Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
+| Task | ✅ 可用 | 显式后台任务、状态查询、取消、结果投递 |
+| 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝 |
+| 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent |
+| 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
+| PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
+| CLI 控制端 | ✅ 可用 | 登录/配对/聊天/历史/记忆/日程/任务/审批/定时任务 |
+| Android 天权 | 🧱 可编译骨架 | Compose 登录/会话/任务/日程/审批/设置、设备配对与原生工具；本机未编译 |
+| Jarvis 数据迁移 | ✅ 可用 | 会话/记忆/人设/日程/定时任务/文件/设置，支持 dry-run |
+| 安全/观测/计费 | ⏸ 暂缓 | 仅保留最小基础（令牌、0600、traceId、用量记录） |
 
 ---
 
@@ -42,8 +46,8 @@ polaris/
 ├─ supervisor.mjs              # 不可变核心：守护 + 部署（控制口 127.0.0.1）
 ├─ service/                    # Tianshu
 │  ├─ index.mjs                # 组合根：装配 HTTP/WS/存储/模型/工具
-│  ├─ http-api.mjs             # REST 路由（auth/pair/session/memory/devices）
-│  ├─ auth.mjs                 # 用户、会话令牌、设备配对、设备令牌
+│  ├─ http-api.mjs             # REST 路由（auth/pair/session/run/task/schedule/cron/approval/file/usage）
+│  ├─ auth.mjs                 # 用户、邀请码、会话令牌、设备配对、设备令牌
 │  ├─ ws-server.mjs            # 零依赖 WebSocket 服务端
 │  ├─ channels/
 │  │  ├─ client.mjs            # /ws/client 控制器通道
@@ -53,6 +57,16 @@ polaris/
 │     ├─ json-store.mjs        # 原子 JSON / JSONL 工具
 │     ├─ session-store.mjs     # 会话与消息
 │     ├─ memory-store.mjs      # 长期记忆
+│     ├─ run-store.mjs         # Run/Step
+│     ├─ task-store.mjs        # Task
+│     ├─ tasks.mjs             # 后台任务执行
+│     ├─ schedule-store.mjs    # 日程
+│     ├─ cron-store.mjs        # 定时任务
+│     ├─ delivery-store.mjs    # 投递队列
+│     ├─ scheduler.mjs         # 调度 tick
+│     ├─ approvals.mjs         # 工具审批
+│     ├─ files.mjs             # 文件收发
+│     ├─ usage-store.mjs       # 用量记账
 │     ├─ prompt.mjs            # 系统提示组装
 │     ├─ model.mjs             # 模型适配层
 │     ├─ tools.mjs             # 工具注册表 + 设备工具 schema
@@ -71,11 +85,20 @@ polaris/
 │  │  └─ exec.mjs              # 长时执行会话（stdin/取消/超时/流式）
 │  └─ tianquan/
 │     ├─ cli.mjs               # 控制端 CLI（调试/验收用）
-│     └─ android/              # Kotlin + Compose 原生 App 骨架
+│     └─ android/              # Kotlin + Compose 原生 App（会话/任务/日程/审批/设置/设备）
+├─ web/                        # PC Web 控制台（零依赖）
+│  ├─ index.html
+│  ├─ app.js
+│  └─ style.css
 ├─ scripts/
 │  ├─ preflight.mjs            # 语法/配置/入口预检
 │  ├─ smoke.mjs                # service + mock 模型冒烟
-│  └─ smoke-device.mjs         # service + Tianji 配对/工具冒烟
+│  ├─ smoke-device.mjs         # service + Tianji 配对/工具冒烟
+│  ├─ smoke-scheduler.mjs      # 日程/定时任务/Run/Task 冒烟
+│  ├─ smoke-approval.mjs       # 工具审批冒烟
+│  ├─ smoke-files.mjs          # 文件通道冒烟
+│  ├─ build-release.mjs        # 组装可部署 release
+│  └─ import-jarvis.mjs        # Jarvis 存量数据迁移
 ├─ config/                     # 示例规则；真实凭证不入库
 ├─ docs/IMPLEMENTATION.md      # 本文
 └─ polaris.config.json         # 本地配置（示例见 .example.json）
@@ -188,6 +211,64 @@ conversation.runTurn({
 6. 任何异常 → 落盘 system 错误消息 → emit `turn.failed`
 
 同一 `userId:sessionId` 串行执行；回合超时由 `agent.turnTimeoutMs` 控制。
+回合会创建 Run；每个模型调用/工具/审批写 Step；取消通过 `conversation.cancelRun(userId, runId)`。
+
+### 3.6 Run / Step（service/core/run-store.mjs）
+
+```js
+runStore.create(userId, { sessionId, source, instruction })
+runStore.addStep(userId, runId, { type, name })
+runStore.finishStep(userId, runId, stepId, { status, resultSummary })
+runStore.finish(userId, runId, status, { error })
+runStore.list(userId, { status, limit })
+runStore.events(userId, runId)
+runStore.scanInterrupted()   // 服务启动时 running → interrupted
+```
+
+### 3.7 调度与投递
+
+```js
+scheduleStore.create/list/update/markDone/cancel/dueReminders/markReminded
+cronStore.create/list/update/remove/due/markRun
+deliveryStore.enqueue/pending/markSent/list
+scheduler.start/stop/tick/flush(userId)
+```
+
+- `scheduler.tick()` 每 `scheduler.tickMs`（最少 5s）扫描所有用户
+- 日程到点 → 对话回合 `[日程提醒] …` + 投递
+- 定时任务到点 → 对话回合，结果写回 `lastResult` + 投递
+- 客户端连上时 `scheduler.flush(userId)` 补发离线投递
+
+### 3.8 Task（service/core/task-store + tasks.mjs）
+
+```js
+taskService.create(userId, { prompt, brief, notify })
+taskService.cancel(userId, taskId)
+taskService.list/get
+```
+
+当前 Task 与 Run 1:1，单进程后台执行；promote（前台转后台）与跨设备租约恢复尚未实现。
+
+### 3.9 审批（service/core/approvals.mjs）
+
+```js
+const { approval, wait } = approvals.create({ userId, runId, tool, args })
+const decision = await wait       // { approved, reason }
+approvals.decide(userId, approvalId, approve)
+approvals.list(userId)
+```
+
+`agent.requireApprovalTools` 里列出的工具执行前会挂起；超时按拒绝处理。
+
+### 3.10 文件 / 用量
+
+```js
+files.saveInbound(userId, { name, buffer })
+files.saveOutbound(userId, { name, buffer })
+files.get/list/archiveOutbound/cleanup
+usageStore.record(userId, { runId, messageId, model, usage })
+usageStore.summary(userId, { month })
+```
 
 ---
 
@@ -205,7 +286,9 @@ conversation.runTurn({
 | `chat.send` | `requestId`, `messageId`, `text`, `sourceDevice?`, `sessionId?` | 发消息 |
 | `message.since` | `lastSeq`, `sessionId?` | 增量补拉 |
 | `session.current` | `sessionId?` | 当前会话 + 最近 80 条 |
+| `session.set_default_device` | `sessionId?`, `deviceId` | 设置默认执行设备 |
 | `device.list` | — | 设备列表 |
+| `approval.decision` | `approvalId`, `approve` | 审批决策 |
 | `command` | `callId`, `tool`, `args`, `target?` | 直接调设备工具（CLI 兼容） |
 | `exec.start/write/cancel/status` | 见协议 | 长时执行 |
 
@@ -225,6 +308,10 @@ conversation.runTurn({
 | `turn.failed` | `runId`, `error` | 回合失败 |
 | `message.page` | `messages`, `lastSeq` | 增量补拉结果 |
 | `device_list` | `devices` | 设备变化 |
+| `approval.request` | `runId`, `approval` | 工具等待审批 |
+| `approval.decision` | `approval` | 审批结果 |
+| `delivery` | `delivery` | 离线/在线通知 |
+| `task.created/running/finished/failed/cancelled` | `task` | 后台任务状态 |
 | `error` | `error` | 统一错误信封 |
 
 ### 4.2 WS `/ws/device`
@@ -240,7 +327,10 @@ conversation.runTurn({
 |---|---|---|
 | GET | `/health` | 健康检查（无敏感信息） |
 | GET | `/api/version` | 协议/服务版本 |
+| GET | `/` `/app.js` `/style.css` | PC Web 控制台 |
 | POST | `/api/setup` | 初始化 owner（仅本机） |
+| POST | `/api/register` | 邀请码注册 |
+| POST | `/api/invites` | owner 创建邀请码 |
 | POST | `/api/login` / `/api/logout` | 登录/登出 |
 | GET | `/api/me` | 当前用户 |
 | POST | `/api/pair/init` | 设备发起配对 |
@@ -248,8 +338,30 @@ conversation.runTurn({
 | POST | `/api/pair/claim` | 用户批准配对 |
 | GET | `/api/devices` | 设备列表（在线 + 已配对） |
 | GET | `/api/session/current` | 会话快照 |
+| PATCH | `/api/session` | 设置默认设备 |
 | GET | `/api/session/history` | 历史消息（afterSeq/limit） |
 | POST | `/api/session/send` | 同步发消息（调试/CLI） |
+| GET | `/api/runs` | Run 列表 |
+| GET | `/api/runs/:id` | Run 详情 + 事件 |
+| POST | `/api/runs/:id/cancel` | 取消 Run |
+| GET/POST | `/api/tasks` | 任务列表/创建 |
+| GET | `/api/tasks/:id` | 任务详情 |
+| POST | `/api/tasks/:id/cancel` | 取消任务 |
+| GET/POST | `/api/schedules` | 日程列表/创建 |
+| PATCH/DELETE | `/api/schedules/:id` | 修改/删除日程 |
+| POST | `/api/schedules/:id/done` `/cancel` | 完成/取消日程 |
+| GET/POST | `/api/cron` | 定时任务列表/创建 |
+| PATCH/DELETE | `/api/cron/:id` | 修改/删除定时任务 |
+| GET | `/api/approvals` | 待审批列表 |
+| POST | `/api/approvals/:id/decision` | 审批决策 |
+| GET | `/api/delivery` | 投递记录 |
+| POST | `/api/delivery/flush` | 主动补发 |
+| GET | `/api/usage?month=` | 用量汇总 |
+| GET/POST | `/api/files` | 文件列表/上传 |
+| GET | `/api/files/:id/download` | 下载 |
+| POST | `/api/files/:id/archive` | 归档出站文件 |
+| GET/PUT | `/api/persona` | 人设读取/保存 |
+| GET/PUT | `/api/settings` | 设置读取/保存 |
 | GET/POST | `/api/memory` | 记忆读取/写入 |
 | DELETE | `/api/memory/:id` | 删除记忆 |
 
@@ -269,12 +381,17 @@ data/
   users/<uid>/
     sessions/
       index.json
-      default.json          # 会话 meta（seq/agentSessionId）
+      default.json          # 会话 meta（seq/agentSessionId/defaultDeviceId）
       default.messages.jsonl
     memory/long-term.jsonl
     persona.md
     devices.json
-    files/{inbox,outbox,sent,screenshots}/
+    runs/<runId>.json / <runId>.events.jsonl
+    tasks/<taskId>.json
+    schedules.json
+    cron.json
+    delivery.json
+    files/{index.json,inbox,outbox,sent,screenshots}/
     app/{settings.json,models.json,usage/}
   state.json                # supervisor 当前 release
   events.jsonl              # supervisor 事件
@@ -328,6 +445,21 @@ node packages/tianquan/cli.mjs setup owner <密码>
 node packages/tianquan/cli.mjs chat "你好"
 node packages/tianquan/cli.mjs history 20
 node packages/tianquan/cli.mjs memory add fact "用户在测试 Polaris"
+
+# 多用户
+node packages/tianquan/cli.mjs invite user 24
+node packages/tianquan/cli.mjs register <邀请码> member1 <密码>
+
+# 日程 / 定时任务 / 任务 / 审批
+node packages/tianquan/cli.mjs schedule add "开会" "2026-12-04 10:00" 10
+node packages/tianquan/cli.mjs schedule
+node packages/tianquan/cli.mjs cron add daily-check daily 9 0 "检查今日安排"
+node packages/tianquan/cli.mjs cron
+node packages/tianquan/cli.mjs task create "整理今天的待办"
+node packages/tianquan/cli.mjs task
+node packages/tianquan/cli.mjs delivery
+node packages/tianquan/cli.mjs approvals
+node packages/tianquan/cli.mjs approvals approve <approvalId>
 ```
 
 ### 7.3 配对 Tianji
@@ -350,17 +482,21 @@ node packages/tianquan/cli.mjs exec "node -e \"console.log(1)\""
 ### 7.4 检查
 
 ```bash
-node scripts/preflight.mjs       # 语法/配置/入口
-node scripts/smoke.mjs           # service + mock 模型 + 会话/记忆
-node scripts/smoke-device.mjs    # service + Tianji 配对 + 工具调用
+node scripts/preflight.mjs        # 语法/配置/入口
+node scripts/smoke.mjs            # 会话/记忆/多用户/用量/Web
+node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
+node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
+node scripts/smoke-approval.mjs   # 工具审批
+node scripts/smoke-files.mjs      # 文件上传/下载/生成
 ```
 
-当前冒烟结果：`smoke` 8/8，`smoke-device` 7/7。
+当前冒烟结果：`smoke` 14/14、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6。
 
-### 7.5 部署 / 回滚
+### 7.5 构建 release / 部署 / 回滚
 
 ```bash
-node polaris.mjs deploy <release目录>
+node scripts/build-release.mjs            # 输出 dist/polaris-<version>
+node polaris.mjs deploy dist/polaris-<version>
 node polaris.mjs rollback
 ```
 
@@ -368,6 +504,18 @@ node polaris.mjs rollback
 
 已实测：部署到 `releases/<id>` 后会话数据不丢；回滚到 `.` 后仍可继续聊天。
 注意：修改 `supervisor.mjs` 本身后，需要 `node polaris.mjs stop && start` 才会加载新代码；修改 `service/` 只需 `restart`。
+
+### 7.6 Jarvis 数据迁移
+
+```bash
+# 先 dry-run 看数量
+node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data "E:/polaris/data" --user owner --dry-run
+
+# 确认后执行（默认拒绝覆盖已有会话，--force 覆盖；会先备份目标）
+node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data "E:/polaris/data" --user owner
+```
+
+不迁移：模型 Key/凭证（避免密钥进新库）、微信渠道状态、临时日志。
 
 ---
 
@@ -413,18 +561,34 @@ node polaris.mjs rollback
 ## 9. 已知限制（按优先级）
 
 1. **模型不是真流式**：当前 provider 调用是完整响应，`text.delta` 按 120 字切块发送；后续在 adapter 内加 SSE。
-2. **没有 Run/Task 持久化**：回合只存在消息里；`runId` 仅用于事件关联。
-3. **没有审批**：工具调用直接执行；高风险工具未拦截。
-4. **没有调度/投递**：cron/日程未接。
-5. **没有文件上传下载**：目录与工具未接 HTTP。
-6. **Android 未编译**：本机无 Android SDK；代码按标准工程编写。
-7. **Android 前台服务未接管 WS**：当前 WS 在 App 进程，服务只占位。
-8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、错误 traceId。
+2. **Task 不是完整租约模型**：单进程后台执行，没有跨设备续跑、promote、pause/resume；Run 取消与重启扫描已实现。
+3. **工作区写锁未实现**：同一工作区并发写没有硬锁，只有设备侧路径校验。
+4. **审批是内存态**：服务重启后未决审批丢失，对应 Run 会标中断。
+5. **调度使用进程本地时区**：`scheduler.timezone` 配置尚未真正生效（当前按服务器本地时区）。
+6. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
+7. **Android 前台服务未接管 WS**：UI/设备连接仍在 App 进程；服务只占位（通知渠道 + 前台生命周期）。
+8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
 9. **Supervisor 控制口是 HTTP 127.0.0.1**：设计目标为本地 socket，后续可替换传输层，接口不变。
+10. **微信渠道未接**：仅保留适配器设计。
 
 ---
 
 ## 10. 变更记录
+
+### 2026-12-03 v0.3.0（全量功能框架）
+
+- 新增 `run-store`：Run/Step、取消、重启扫描 interrupted
+- 新增 `task-store` / `tasks`：显式后台任务、状态、取消、结果投递
+- 新增 `schedule-store` / `cron-store` / `delivery-store` / `scheduler`：日程、定时任务、离线投递、在线补发
+- 新增 `approvals`：高风险工具审批（HTTP + WS）
+- 新增 `files`：上传/下载/列表/归档 + `file.write` 工具
+- 新增 `usage-store`：逐轮用量记账与月度汇总
+- 新增 `auth` 邀请码注册；`persona` / `settings` API
+- 新增 PC Web 控制台 `web/`（会话/任务/日程/审批）
+- 扩展 Android：底部导航（会话/任务/日程/审批/设置）、设备配对、DeviceClient、原生工具（定位/短信/闹钟/通知）
+- 新增 `scripts/build-release.mjs`、`scripts/import-jarvis.mjs`
+- 新增冒烟：scheduler / approval / files；`smoke` 扩展到多用户与用量
+- 冒烟：14/14、7/7、11/11、6/6、6/6
 
 ### 2026-12-03 v0.2.0（F1 核心）
 
@@ -437,7 +601,6 @@ node polaris.mjs rollback
 - Supervisor 部署前增加 `scripts/preflight.mjs`
 - 新增 `scripts/smoke.mjs`、`scripts/smoke-device.mjs`
 - 新增 Android 原生骨架 `packages/tianquan/android`
-- 冒烟：8/8、7/7
 
 ---
 
@@ -448,10 +611,10 @@ node polaris.mjs rollback
 | 主文档 §5 会话/记忆 | §3.4、§5 |
 | 主文档 §6 工具系统 | §3.2、§3.3 |
 | 主文档 §7 执行通道 | §4.2、Tianji `exec.mjs` |
-| 主文档 §8 调度/投递 | 未实现 |
+| 主文档 §8 调度/投递 | §3.7 |
 | 主文档 §9 消息协议 | §4.1 |
 | 主文档 §10 认证/配对 | §3、§5 |
 | 主文档 §12 自进化 | Supervisor + preflight（部分） |
 | 主文档 §19 P0 契约 | errors/config/model/tools 已按契约落地 |
-| 功能文档 §1/§8 Android | `packages/tianquan/android` 骨架 |
-| 任务系统方案 | 未实现（Run 仅内存 runId） |
+| 功能文档 §1/§8 Android | `packages/tianquan/android`（会话/任务/日程/审批/设置/设备） |
+| 任务系统方案 | Run/Step + Task 基础已实现；租约/promote 未实现 |

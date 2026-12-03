@@ -58,17 +58,20 @@ export class AuthStore {
     this.sessionsFile = path.join(this.authDir, 'sessions.json')
     this.deviceTokensFile = path.join(this.authDir, 'device-tokens.json')
     this.pairingsFile = path.join(this.authDir, 'pairings.json')
+    this.invitesFile = path.join(this.authDir, 'invites.json')
     fs.mkdirSync(this.authDir, { recursive: true })
     this.users = readJson(this.usersFile, [])
     this.sessions = readJson(this.sessionsFile, {})
     this.deviceTokens = readJson(this.deviceTokensFile, {})
     this.pairings = readJson(this.pairingsFile, {})
+    this.invites = readJson(this.invitesFile, {})
   }
 
   saveUsers() { writeJson(this.usersFile, this.users) }
   saveSessions() { writeJson(this.sessionsFile, this.sessions) }
   saveDeviceTokens() { writeJson(this.deviceTokensFile, this.deviceTokens) }
   savePairings() { writeJson(this.pairingsFile, this.pairings) }
+  saveInvites() { writeJson(this.invitesFile, this.invites) }
 
   hasUsers() {
     return this.users.length > 0
@@ -100,6 +103,46 @@ export class AuthStore {
     const a = Buffer.from(hash, 'hex')
     const b = Buffer.from(user.passwordHash, 'hex')
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+    return user
+  }
+
+  createInvite(createdBy, { role = 'user', ttlHours = 24, maxUses = 1 } = {}) {
+    this.cleanupInvites()
+    const code = randomCode(8)
+    const record = {
+      codeHash: sha256(code),
+      createdBy,
+      role: role === 'owner' ? 'owner' : 'user',
+      maxUses: Math.max(1, Math.min(Number(maxUses) || 1, 100)),
+      used: 0,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + Math.max(1, Math.min(Number(ttlHours) || 24, 24 * 30)) * 3600 * 1000,
+    }
+    this.invites[record.codeHash] = record
+    this.saveInvites()
+    return { code, role: record.role, maxUses: record.maxUses, expiresAt: new Date(record.expiresAt).toISOString() }
+  }
+
+  cleanupInvites() {
+    let changed = false
+    for (const [hash, invite] of Object.entries(this.invites)) {
+      if (invite.expiresAt < Date.now() || invite.used >= invite.maxUses) {
+        delete this.invites[hash]
+        changed = true
+      }
+    }
+    if (changed) this.saveInvites()
+  }
+
+  registerWithInvite({ code, username, password }) {
+    this.cleanupInvites()
+    const hash = sha256(String(code || '').trim().toUpperCase())
+    const invite = this.invites[hash]
+    if (!invite) throw new Error('邀请码无效或已过期')
+    const user = this.createUser(username, password, invite.role)
+    invite.used += 1
+    if (invite.used >= invite.maxUses) delete this.invites[hash]
+    this.saveInvites()
     return user
   }
 

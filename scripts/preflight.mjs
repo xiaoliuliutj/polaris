@@ -17,7 +17,7 @@ const rootArgIndex = process.argv.indexOf('--root')
 const ROOT = rootArgIndex >= 0
   ? path.resolve(process.argv[rootArgIndex + 1])
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const CHECK_DIRS = ['service', 'packages', 'scripts']
+const CHECK_DIRS = ['service', 'packages', 'scripts', 'web']
 const ROOT_FILES = ['polaris.mjs', 'supervisor.mjs']
 const SKIP_DIRS = new Set(['node_modules', 'data', 'releases', 'logs', '.git', 'android', 'build', '.gradle'])
 const CONFIG_FILES = ['polaris.config.json']

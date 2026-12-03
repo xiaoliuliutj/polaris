@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Polaris</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="login" class="login-shell hidden">
+    <div class="login-card">
+      <div class="brand-mark">P</div>
+      <h1>Polaris</h1>
+      <p class="muted">连接你的天枢</p>
+      <label>天枢地址<input id="login-server" placeholder="http://127.0.0.1:17780" /></label>
+      <label>账号<input id="login-username" autocomplete="username" /></label>
+      <label>密码<input id="login-password" type="password" autocomplete="current-password" /></label>
+      <button id="login-btn" class="primary">登录</button>
+      <button id="setup-btn" class="link">首次使用？初始化 owner</button>
+      <p id="login-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark small">P</div>
+        <div>
+          <div class="brand-name">Polaris</div>
+          <div id="conn-state" class="conn">连接中…</div>
+        </div>
+      </div>
+      <nav>
+        <button class="nav active" data-view="chat">会话</button>
+        <button class="nav" data-view="tasks">任务</button>
+        <button class="nav" data-view="schedules">日程</button>
+        <button class="nav" data-view="files">文件</button>
+        <button class="nav" data-view="approvals">审批<span id="approval-badge" class="badge hidden">0</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="device-count" class="muted small">设备：0</div>
+        <button id="logout-btn" class="link light">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <section id="view-chat" class="view active">
+        <header class="view-head">
+          <div>
+            <h2>会话</h2>
+            <span id="session-hint" class="muted small">默认会话</span>
+          </div>
+        </header>
+        <div id="messages" class="messages"></div>
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" placeholder="给 Polaris 发消息…"></textarea>
+          <button class="primary" type="submit">发送</button>
+        </form>
+      </section>
+
+      <section id="view-tasks" class="view">
+        <header class="view-head"><h2>任务</h2></header>
+        <div class="pane">
+          <form id="task-form" class="inline-form">
+            <input id="task-prompt" placeholder="后台任务：要 Polaris 做什么？" />
+            <button class="primary" type="submit">创建</button>
+          </form>
+          <div id="task-list" class="list"></div>
+        </div>
+      </section>
+
+      <section id="view-schedules" class="view">
+        <header class="view-head"><h2>日程</h2></header>
+        <div class="pane">
+          <form id="schedule-form" class="inline-form">
+            <input id="schedule-title" placeholder="标题" />
+            <input id="schedule-start" type="datetime-local" />
+            <input id="schedule-remind" type="number" min="0" placeholder="提前分钟" class="narrow" />
+            <button class="primary" type="submit">添加</button>
+          </form>
+          <div id="schedule-list" class="list"></div>
+        </div>
+      </section>
+
+      <section id="view-files" class="view">
+        <header class="view-head"><h2>文件</h2></header>
+        <div class="pane">
+          <div class="inline-form">
+            <input id="file-input" type="file" multiple />
+            <button id="file-upload" class="primary">上传</button>
+          </div>
+          <div id="file-list" class="list"></div>
+        </div>
+      </section>
+
+      <section id="view-approvals" class="view">
+        <header class="view-head"><h2>审批</h2></header>
+        <div class="pane">
+          <div id="approval-list" class="list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

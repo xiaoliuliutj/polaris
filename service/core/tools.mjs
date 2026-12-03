@@ -51,9 +51,10 @@ export const DEVICE_TOOLS = Object.freeze([
 ])
 
 export class ToolRegistry {
-  constructor({ devices, memory, config }) {
+  constructor({ devices, memory, files, config }) {
     this.devices = devices
     this.memory = memory
+    this.files = files
     this.config = config
     this.local = new Map()
     this._registerLocalTools()
@@ -87,6 +88,27 @@ export class ToolRegistry {
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       exec: 'local',
       handler: async (_args, ctx) => ({ items: this.memory.list(ctx.userId) }),
+    })
+    this.local.set('file.write', {
+      name: 'file.write',
+      description: '生成一个文本文件并发回给用户（写入 outbox）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '文件名，例如 note.md' },
+          content: { type: 'string', description: '文件内容' },
+        },
+        required: ['name', 'content'],
+      },
+      exec: 'local',
+      handler: async (args, ctx) => {
+        if (!this.files) throw makeError(ERROR_CODES.TOOL_NOT_FOUND, '文件通道未启用')
+        const entry = this.files.saveOutbound(ctx.userId, {
+          name: args.name || 'note.txt',
+          buffer: Buffer.from(String(args.content ?? ''), 'utf8'),
+        })
+        return { fileId: entry.id, name: entry.name, size: entry.size, mime: entry.mime }
+      },
     })
   }
 
@@ -131,7 +153,7 @@ export class ToolRegistry {
     return {
       ok: true,
       data: await this.devices.call(ctx.userId, name, rest, {
-        target: device || null,
+        target: device || ctx.defaultDeviceId || null,
         sourceDevice: ctx.sourceDevice || null,
         timeoutMs,
       }),

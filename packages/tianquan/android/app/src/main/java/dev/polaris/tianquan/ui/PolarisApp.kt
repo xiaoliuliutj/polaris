@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.native.NativeTools
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.UUID
@@ -19,6 +20,7 @@ fun PolarisApp() {
     val app = LocalContext.current.applicationContext as PolarisApplication
     val prefs = app.prefs
     val client = app.client
+    val native = remember { NativeTools(app) }
 
     var loggedIn by remember { mutableStateOf(prefs.token.isNotBlank()) }
     var connected by remember { mutableStateOf(false) }
@@ -108,6 +110,18 @@ fun PolarisApp() {
                     connected = true
                 }
 
+                "delivery" -> {
+                    val content = event.json.optJSONObject("delivery")?.optString("content").orEmpty()
+                    if (content.isNotBlank()) runCatching { native.notify("Polaris", content) }
+                }
+
+                "task.finished", "task.failed" -> {
+                    val task = event.json.optJSONObject("task")
+                    val prompt = task?.optString("prompt").orEmpty()
+                    val status = if (event.type == "task.finished") "完成" else "失败"
+                    if (prompt.isNotBlank()) runCatching { native.notify("任务$status", prompt.take(120)) }
+                }
+
                 "turn.failed" -> {
                     val index = messages.indexOfLast { it.role == "assistant" && it.pending }
                     if (index >= 0) messages[index] = messages[index].copy(pending = false)
@@ -143,7 +157,9 @@ fun PolarisApp() {
             },
         )
     } else {
-        ChatScreen(
+        MainScreen(
+            client = client,
+            prefs = prefs,
             messages = messages,
             connected = connected,
             onSend = { text ->

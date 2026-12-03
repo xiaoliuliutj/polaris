@@ -65,12 +65,32 @@ async function waitHealth() {
 try {
   check('service 启动', await waitHealth(), logs.slice(-500))
 
+  const home = await fetch(base + '/')
+  const homeText = await home.text()
+  check('Web 控制台可访问', home.status === 200 && homeText.includes('Polaris'))
+  const webJs = await fetch(base + '/app.js')
+  check('Web 脚本可访问', webJs.status === 200)
+
   const setup = await api('/api/setup', { method: 'POST', body: { username: 'owner', password: 'test1234' } })
   check('setup 创建 owner', setup.json.ok && setup.json.data?.token, JSON.stringify(setup.json))
   const token = setup.json.data.token
 
   const me = await api('/api/me', { token })
   check('me 返回 owner', me.json.ok && me.json.data.user.role === 'owner')
+
+  const invite = await api('/api/invites', { method: 'POST', token, body: { role: 'user', ttlHours: 1 } })
+  check('owner 创建邀请码', invite.json.ok && invite.json.data.invite.code)
+  const registered = await api('/api/register', {
+    method: 'POST',
+    body: { code: invite.json.data.invite.code, username: 'member1', password: 'test1234' },
+  })
+  check('邀请码注册普通用户', registered.json.ok && registered.json.data.user.role === 'user')
+  const forbiddenInvite = await api('/api/invites', {
+    method: 'POST',
+    token: registered.json.data.token,
+    body: { role: 'user' },
+  })
+  check('普通用户不能创建邀请', !forbiddenInvite.json.ok && forbiddenInvite.status === 403)
 
   const chat = await api('/api/session/send', {
     method: 'POST',
@@ -82,6 +102,9 @@ try {
   const history = await api('/api/session/history?limit=20', { token })
   const msgs = history.json.data?.messages || []
   check('历史包含用户与助手', msgs.some((m) => m.type === 'user') && msgs.some((m) => m.type === 'assistant'))
+
+  const usage = await api('/api/usage', { token })
+  check('用量已记账', (usage.json.data?.total?.turns || 0) >= 1, JSON.stringify(usage.json).slice(0, 300))
 
   const memAdd = await api('/api/memory', { method: 'POST', token, body: { type: 'fact', content: '冒烟测试写入' } })
   check('写入记忆', memAdd.json.ok && memAdd.json.data?.id)

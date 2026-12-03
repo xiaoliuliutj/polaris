@@ -1,6 +1,6 @@
 {
   "name": "polaris",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Polaris — 云端常驻的个人 AI 核心",
@@ -15,6 +15,11 @@
     "rollback": "node polaris.mjs rollback",
     "preflight": "node scripts/preflight.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "smoke:device": "node scripts/smoke-device.mjs",
+    "smoke:scheduler": "node scripts/smoke-scheduler.mjs",
+    "smoke:approval": "node scripts/smoke-approval.mjs",
+    "smoke:files": "node scripts/smoke-files.mjs",
+    "release:build": "node scripts/build-release.mjs",
     "import:jarvis": "node scripts/import-jarvis.mjs"
   }
 }

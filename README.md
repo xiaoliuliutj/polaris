@@ -1,6 +1,6 @@
 # Polaris（北极星）
 
-云端常驻的个人 AI 核心。当前进度：**F1 核心链路已跑通**——会话/记忆/模型/工具/设备/执行，外加 Android 原生骨架。
+云端常驻的个人 AI 核心。当前进度：**功能框架已全量落地**——会话/记忆/模型/工具/设备/执行/调度/任务/审批/文件/用量，PC Web 控制台 + Android 原生 App 骨架。
 
 > 实现细节、模块接口、扩展指南、变更记录见 [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md)。
 > 设计文档见 `E:/Jarvis/userdata/user_1efb13a1ec/workspace/Polaris-*.md`。
@@ -12,7 +12,8 @@
 | **Supervisor** | `supervisor.mjs` | 不可变核心：守护、崩溃重启、deploy/rollback/restart、健康检查、部署前预检 |
 | **Tianshu**（天枢） | `service/` | 云端服务：HTTP + WebSocket，认证、配对、会话、记忆、模型、工具路由、执行会话 |
 | **Tianji**（天玑） | `packages/tianji/` | Windows 执行器：配对、出站长连、fs/exec 工具、执行会话（流式） |
-| **Tianquan**（天权） | `packages/tianquan/` | 控制端：CLI 调试端 + Android 原生 App 骨架（Kotlin + Compose） |
+| **Tianquan**（天权） | `packages/tianquan/` | 控制端：CLI 调试端 + Android 原生 App（Kotlin + Compose，会话/任务/日程/审批/设置/设备） |
+| **PC Web** | `web/` | 浏览器控制台：会话、任务、日程、文件、审批 |
 | 共享协议 | `packages/shared/` | 协议、错误模型、配置、ID |
 
 ## 快速开始
@@ -25,9 +26,17 @@ node polaris.mjs status
 # 2. 首次初始化 owner（仅本机）
 node packages/tianquan/cli.mjs setup owner <密码>
 
-# 3. 聊天
+# 3. 聊天（也可以用浏览器打开 http://127.0.0.1:17780）
 node packages/tianquan/cli.mjs chat "你好，Polaris"
 node packages/tianquan/cli.mjs history 20
+
+# 日程 / 定时任务 / 后台任务 / 审批 / 投递
+node packages/tianquan/cli.mjs schedule add "开会" "2026-12-04 10:00" 10
+node packages/tianquan/cli.mjs cron add daily-check daily 9 0 "检查今日安排"
+node packages/tianquan/cli.mjs task create "整理今天的待办"
+node packages/tianquan/cli.mjs task
+node packages/tianquan/cli.mjs approvals
+node packages/tianquan/cli.mjs delivery
 
 # 4. 启动 PC 执行器（会打印配对码）
 TIANJI_WORKSPACE="E:/polaris/test-workspace" node packages/tianji/index.mjs
@@ -61,9 +70,12 @@ node packages/tianquan/cli.mjs exec 'node -e "console.log(1)"'
 ## 检查
 
 ```bash
-node scripts/preflight.mjs       # 语法/配置/入口
-node scripts/smoke.mjs           # service + mock 模型 + 会话/记忆（8 项）
-node scripts/smoke-device.mjs    # service + Tianji 配对 + 工具调用（7 项）
+node scripts/preflight.mjs        # 语法/配置/入口
+node scripts/smoke.mjs            # 会话/记忆/多用户/用量/Web
+node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
+node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
+node scripts/smoke-approval.mjs   # 工具审批
+node scripts/smoke-files.mjs      # 文件上传/下载/生成
 ```
 
 ## 认证与配对
@@ -90,33 +102,47 @@ node scripts/smoke-device.mjs    # service + Tianji 配对 + 工具调用（7 �
 
 `packages/tianquan/android/` 是 Kotlin + Jetpack Compose 原生工程（不是 WebView 套壳）：
 
-- 登录页 + 会话页 + 流式回复
+- 底部导航：会话 / 任务 / 日程 / 审批 / 设置
 - OkHttp WebSocket：认证、chat.send、会话同步、断线重连
+- 设备配对：设置页生成配对码 → 控制端批准 → 本机作为执行设备
+- 原生工具：定位 / 短信 / 闹钟 / 通知（DeviceClient）
 - 前台服务骨架（通知渠道、常驻通知、开机拉起）
 - 构建说明见该目录的 `README.md`
 
-## 部署与回滚
+## 构建 release / 部署 / 回滚
 
 ```bash
-node polaris.mjs deploy <release目录>   # 需包含 service/index.mjs；部署前自动预检
+node scripts/build-release.mjs           # 输出 dist/polaris-<version>
+node polaris.mjs deploy dist/polaris-<version>
 node polaris.mjs rollback
 ```
 
+## Jarvis 数据迁移
+
+```bash
+node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data "E:/polaris/data" --user owner --dry-run
+```
+
+确认后去掉 `--dry-run`；会先备份目标，不迁移模型 Key/凭证。
+
 ## 已验证行为
 
-- 初始化 owner、登录/登出、令牌校验（未登录/坏令牌被拒绝）
+- 初始化 owner、登录/登出、邀请码注册、令牌校验
 - 设备配对：发起 → 批准 → 设备拿令牌 → 上线
 - 设备与用户隔离（只能操作自己的设备）
-- 工具路由：`command → device → result`
+- 工具路由：`command → device → result`，支持默认设备
 - 执行会话：stdout/stderr/退出码、取消、超时
 - 会话/记忆/模型/Agent 工具循环（mock 模型可离线跑）
+- Run/Step 落盘、取消、重启后 interrupted
+- 日程提醒、定时任务、后台任务、离线投递
+- 工具审批（挂起 → 决策 → 继续/拒绝）
+- 文件上传/下载/生成、用量汇总
+- PC Web 控制台
 - 服务重启 / 部署 / 回滚后设备自动重连
 
 ## 下一步
 
-- 调度/投递（cron/日程）
-- Run/Task 持久化 + 租约
-- 审批 + 推送
-- 文件上传下载
-- Android 常驻服务接管 WS、Room 缓存、原生工具
+- Android 在真机/Android Studio 编译验证
+- Android 前台服务接管 WS、Room 缓存
+- Task 租约/promote、工作区写锁
 - 安全/观测/计费（按设计暂缓）

@@ -2,6 +2,7 @@ node_modules/
 data/
 logs/
 releases/
+dist/
 test-release/
 bad-release/
 test-workspace/

@@ -49,7 +49,7 @@ function chunkText(text, size = 120) {
 }
 
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, emit }) {
+  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, runStore, approvals, usageStore, emit }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
@@ -58,8 +58,19 @@ export class ConversationService {
     this.model = model
     this.tools = tools
     this.devices = devices
+    this.runStore = runStore || null
+    this.approvals = approvals || null
+    this.usageStore = usageStore || null
     this.emit = emit || (() => {})
     this.queues = new Map()
+    this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
+  }
+
+  cancelRun(userId, runId) {
+    const active = this.activeRuns.get(runId)
+    if (!active || active.userId !== userId) return false
+    active.controller.abort(new Error('USER_CANCELLED'))
+    return true
   }
 
   runTurn(input) {
@@ -77,7 +88,14 @@ export class ConversationService {
   }
 
   async _runTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
-    const runId = newId('run')
+    const runRecord = this.runStore
+      ? this.runStore.create(userId, {
+        sessionId,
+        source: channel === 'scheduler' ? 'cron' : channel === 'task' ? 'task' : 'chat',
+        instruction: text,
+      })
+      : { runId: newId('run') }
+    const runId = runRecord.runId
     const traceId = newTraceId()
     const startedAt = Date.now()
     const meta = this.sessions.get(userId, sessionId)
@@ -98,6 +116,7 @@ export class ConversationService {
     })
 
     const controller = new AbortController()
+    this.activeRuns.set(runId, { controller, userId, sessionId })
     const turnTimer = setTimeout(() => controller.abort(new Error('TURN_TIMEOUT')), this.config.agent.turnTimeoutMs)
     turnTimer.unref?.()
 
@@ -125,12 +144,30 @@ export class ConversationService {
           channel,
         })
 
-        const result = await this.model.complete({
-          system,
-          messages: modelMessages,
-          tools: this.tools.schemas(),
-          signal: controller.signal,
+        const llmStep = this.runStore?.addStep(userId, runId, {
+          type: 'llm',
+          name: this.model.id || 'model',
+          status: 'running',
         })
+        let result
+        try {
+          result = await this.model.complete({
+            system,
+            messages: modelMessages,
+            tools: this.tools.schemas(),
+            signal: controller.signal,
+          })
+          this.runStore?.finishStep(userId, runId, llmStep?.stepId, {
+            status: 'ok',
+            resultSummary: `in=${result.usage?.input || 0} out=${result.usage?.output || 0} tools=${result.toolCalls?.length || 0}`,
+          })
+        } catch (err) {
+          this.runStore?.finishStep(userId, runId, llmStep?.stepId, {
+            status: 'failed',
+            resultSummary: err?.message || 'model failed',
+          })
+          throw err
+        }
         usage.input += result.usage?.input || 0
         usage.output += result.usage?.output || 0
         usage.cacheRead += result.usage?.cacheRead || 0
@@ -177,14 +214,56 @@ export class ConversationService {
               args: call.args || {},
             })
 
+            const toolStep = this.runStore?.addStep(userId, runId, {
+              type: 'tool',
+              name: call.name,
+              status: 'running',
+              idempotent: false,
+            })
             let toolResult
             try {
+              const approvalTools = this.config.agent.requireApprovalTools || []
+              if (this.approvals && approvalTools.includes(call.name)) {
+                const approvalStep = this.runStore?.addStep(userId, runId, {
+                  type: 'approval',
+                  name: call.name,
+                  status: 'running',
+                })
+                const { approval, wait } = this.approvals.create({
+                  userId,
+                  runId,
+                  tool: call.name,
+                  args: call.args || {},
+                })
+                this.emit(userId, 'approval.request', {
+                  runId,
+                  sessionId,
+                  callId: call.id,
+                  approval,
+                })
+                const decision = await wait
+                this.runStore?.finishStep(userId, runId, approvalStep?.stepId, {
+                  status: decision.approved ? 'ok' : 'failed',
+                  resultSummary: decision.reason,
+                })
+                if (!decision.approved) {
+                  throw makeError(ERROR_CODES.TOOL_DENIED, `工具审批未通过：${decision.reason}`, {
+                    details: { tool: call.name, approvalId: approval.approvalId },
+                  })
+                }
+              }
+
               toolResult = await this.tools.execute(call.name, call.args || {}, {
                 userId,
                 sessionId,
                 sourceDevice,
+                defaultDeviceId: meta.defaultDeviceId || null,
                 messageId,
                 runId,
+              })
+              this.runStore?.finishStep(userId, runId, toolStep?.stepId, {
+                status: 'ok',
+                resultSummary: safeJson(toolResult.data).slice(0, 1000),
               })
               const summary = safeJson(toolResult.data)
               this.sessions.append(userId, sessionId, {
@@ -206,6 +285,10 @@ export class ConversationService {
               })
             } catch (err) {
               const appErr = toAppError(err)
+              this.runStore?.finishStep(userId, runId, toolStep?.stepId, {
+                status: 'failed',
+                resultSummary: `${appErr.code}: ${appErr.message}`,
+              })
               const summary = `${appErr.code}: ${appErr.message}`
               this.sessions.append(userId, sessionId, {
                 type: 'tool',
@@ -253,6 +336,13 @@ export class ConversationService {
         elapsedMs: Date.now() - startedAt,
         toolCalls: toolCallCount,
       }
+      this.runStore?.finish(userId, runId, 'completed')
+      this.usageStore?.record(userId, {
+        runId,
+        messageId: lastAssistant?.messageId || null,
+        model: this.model.id || 'unknown',
+        usage,
+      })
       this.emit(userId, 'turn.finished', finished)
       return { ok: true, ...finished }
     } catch (err) {
@@ -262,6 +352,13 @@ export class ConversationService {
           ? makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
           : toAppError(err)
       const error = appErr.toJSON(traceId)
+      const reason = controller.signal.reason?.message || ''
+      const runStatus = reason === 'USER_CANCELLED'
+        ? 'cancelled'
+        : reason === 'TURN_TIMEOUT'
+          ? 'interrupted'
+          : 'failed'
+      this.runStore?.finish(userId, runId, runStatus, { error })
       this.sessions.append(userId, sessionId, {
         type: 'system',
         role: 'system',
@@ -277,6 +374,7 @@ export class ConversationService {
       return { ok: false, runId, sessionId, error }
     } finally {
       clearTimeout(turnTimer)
+      this.activeRuns.delete(runId)
     }
   }
 }

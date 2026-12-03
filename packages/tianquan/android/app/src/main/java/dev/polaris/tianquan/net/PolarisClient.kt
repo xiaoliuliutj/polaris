@@ -74,6 +74,65 @@ class PolarisClient(private val prefs: AppPrefs) {
             }
         }
 
+    suspend fun getJson(path: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url(prefs.serverUrl.trimEnd('/') + path)
+                .header("authorization", "Bearer ${prefs.token}")
+                .build()
+            http.newCall(request).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                val json = JSONObject(text)
+                if (!res.isSuccessful || !json.optBoolean("ok")) {
+                    error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
+                }
+                json.optJSONObject("data") ?: JSONObject()
+            }
+        }
+    }
+
+    suspend fun postJson(path: String, body: JSONObject = JSONObject()): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(prefs.serverUrl.trimEnd('/') + path)
+                    .header("authorization", "Bearer ${prefs.token}")
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                http.newCall(request).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    val json = JSONObject(text)
+                    if (!res.isSuccessful || !json.optBoolean("ok")) {
+                        error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
+                    }
+                    json.optJSONObject("data") ?: JSONObject()
+                }
+            }
+        }
+
+    suspend fun requestPairing(): Result<JSONObject> = postJson(
+        "/api/pair/init",
+        JSONObject()
+            .put("name", "Tianquan (Android)")
+            .put("platform", "android"),
+    )
+
+    suspend fun pairingStatus(pairId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(pairId, "UTF-8")
+            val request = Request.Builder()
+                .url(prefs.serverUrl.trimEnd('/') + "/api/pair/status?pairId=$encoded")
+                .build()
+            http.newCall(request).execute().use { res ->
+                val json = JSONObject(res.body?.string().orEmpty())
+                if (!res.isSuccessful || !json.optBoolean("ok")) {
+                    error(json.optJSONObject("error")?.optString("message") ?: "配对状态查询失败")
+                }
+                json.optJSONObject("data") ?: JSONObject()
+            }
+        }
+    }
+
     fun connect() {
         if (ws != null) return
         val base = prefs.serverUrl

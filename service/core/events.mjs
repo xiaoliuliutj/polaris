@@ -39,4 +39,8 @@ export class EventHub {
     for (const set of this.clients.values()) n += set.size
     return n
   }
+
+  hasClients(userId) {
+    return (this.clients.get(userId)?.size || 0) > 0
+  }
 }

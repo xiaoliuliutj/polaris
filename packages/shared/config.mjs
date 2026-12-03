@@ -37,6 +37,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxToolCalls: 100,
     maxHistoryMessages: 80,
     maxContextChars: 120000,
+    requireApprovalTools: ['exec.run'],
+    approvalTimeoutMs: 300000,
   },
   model: {
     provider: 'mock',

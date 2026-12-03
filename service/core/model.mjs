@@ -68,7 +68,14 @@ function createMockAdapter(config) {
       const text = lastUser?.content || ''
       if (!hasToolResult && /\[tool:([a-z0-9._-]+)\]/i.test(text)) {
         const name = text.match(/\[tool:([a-z0-9._-]+)\]/i)[1]
-        const args = name === 'sys.info' ? {} : { text: text.replace(/\[tool:[^\]]+\]/gi, '').trim() }
+        const value = text.replace(/\[tool:[^\]]+\]/gi, '').trim()
+        const args = name === 'sys.info'
+          ? {}
+          : name === 'memory.add'
+            ? { type: 'fact', content: value }
+            : name === 'file.write'
+              ? { name: 'note.md', content: value }
+              : { text: value }
         return {
           text: '',
           toolCalls: [{ id: newId('call'), name, args }],

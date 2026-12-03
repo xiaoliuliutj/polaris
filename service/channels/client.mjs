@@ -12,7 +12,7 @@ import { newId } from '../../packages/shared/ids.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachClientChannel({ conn, auth, events, sessions, devices, conversation, config }) {
+export function attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals }) {
   let authed = false
   let user = null
   const clientId = newId('cli')
@@ -54,6 +54,7 @@ export function attachClientChannel({ conn, auth, events, sessions, devices, con
       const meta = sessions.get(user.id, DEFAULT_SESSION_ID)
       const messages = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 80 })
       send(MSG.SESSION_CURRENT, { session: meta, messages })
+      scheduler?.flush(user.id)
       return
     }
 
@@ -106,8 +107,20 @@ export function attachClientChannel({ conn, auth, events, sessions, devices, con
           return send(MSG.SESSION_STATE, { requestId: msg.requestId || null, session: meta, messages })
         }
 
+        case 'session.set_default_device': {
+          const sessionId = msg.sessionId || DEFAULT_SESSION_ID
+          const meta = sessions.updateMeta(user.id, sessionId, { defaultDeviceId: msg.deviceId || null })
+          return send(MSG.SESSION_STATE, { requestId: msg.requestId || null, session: meta })
+        }
+
         case MSG.DEVICE_LIST:
           return send(MSG.DEVICE_LIST, { requestId: msg.requestId || null, devices: devices.list(user.id) })
+
+        case MSG.APPROVAL_DECISION: {
+          const record = approvals?.decide(user.id, msg.approvalId, !!msg.approve)
+          if (!record) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '审批不存在或已处理')
+          return send(MSG.APPROVAL_DECISION, { requestId: msg.requestId || null, approval: record })
+        }
 
         // 兼容旧 CLI：直接调用设备工具
         case 'command': {

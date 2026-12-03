@@ -19,6 +19,16 @@ import { attachClientChannel } from './channels/client.mjs'
 import { attachDeviceChannel } from './channels/device.mjs'
 import { SessionStore } from './core/session-store.mjs'
 import { MemoryStore } from './core/memory-store.mjs'
+import { RunStore } from './core/run-store.mjs'
+import { ScheduleStore } from './core/schedule-store.mjs'
+import { CronStore } from './core/cron-store.mjs'
+import { DeliveryStore } from './core/delivery-store.mjs'
+import { Scheduler } from './core/scheduler.mjs'
+import { TaskStore } from './core/task-store.mjs'
+import { TaskService } from './core/tasks.mjs'
+import { ApprovalManager } from './core/approvals.mjs'
+import { FileStore } from './core/files.mjs'
+import { UsageStore } from './core/usage-store.mjs'
 import { DeviceManager } from './core/devices.mjs'
 import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
@@ -39,12 +49,22 @@ const startedAt = Date.now()
 const auth = new AuthStore(DATA)
 const sessions = new SessionStore(DATA)
 const memory = new MemoryStore(DATA)
+const runStore = new RunStore(DATA)
+const scheduleStore = new ScheduleStore(DATA)
+const cronStore = new CronStore(DATA)
+const deliveryStore = new DeliveryStore(DATA, { queueMax: config.delivery.queueMax })
+const taskStore = new TaskStore(DATA)
+const approvals = new ApprovalManager({ timeoutMs: config.agent.approvalTimeoutMs })
+const files = new FileStore(DATA, { maxUploadMb: config.storage.maxUploadMb })
+const usageStore = new UsageStore(DATA)
+const interrupted = runStore.scanInterrupted()
+if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} running run(s) interrupted`)
 const events = new EventHub()
 const devices = new DeviceManager({
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
 const model = createModelClient(config)
-const tools = new ToolRegistry({ devices, memory, config })
+const tools = new ToolRegistry({ devices, memory, files, config })
 const conversation = new ConversationService({
   config,
   root: config._root,
@@ -54,23 +74,52 @@ const conversation = new ConversationService({
   model,
   tools,
   devices,
+  runStore,
+  approvals,
+  usageStore,
   emit: (userId, type, data) => events.emit(userId, type, data),
+})
+const scheduler = new Scheduler({
+  config,
+  auth,
+  scheduleStore,
+  cronStore,
+  deliveryStore,
+  conversation,
+  events,
+})
+const taskService = new TaskService({
+  taskStore,
+  conversation,
+  deliveryStore,
+  events,
 })
 
 const handler = createHttpHandler({
   config,
+  dataDir: DATA,
+  webDir: path.join(ROOT, 'web'),
   version,
   startedAt,
   auth,
   sessions,
   memory,
+  runStore,
+  scheduleStore,
+  cronStore,
+  deliveryStore,
+  scheduler,
+  taskService,
+  approvals,
+  files,
+  usageStore,
   conversation,
   devices,
 })
 const server = http.createServer(handler)
 
 attachWebSocket(server, { path: '/ws/client' }, (conn) => {
-  attachClientChannel({ conn, auth, events, sessions, devices, conversation, config })
+  attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals })
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
@@ -83,10 +132,12 @@ server.listen(config.server.port, config.server.host, () => {
   if (!auth.hasUsers()) {
     console.log('[tianshu] 尚未初始化：请先 POST /api/setup（仅本机）创建 owner')
   }
+  scheduler.start()
 })
 
 function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
+  scheduler.stop()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
 }
