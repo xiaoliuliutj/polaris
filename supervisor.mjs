@@ -1,0 +1,271 @@
+/**
+ * Polaris 不可变核心（原型）
+ *
+ * 职责只有两件事：
+ *   1. 保命：拉起 service 子进程，崩溃重启（退避 + 崩溃循环熔断）
+ *   2. 变更：deploy / rollback / restart，带健康检查与自动回滚
+ *
+ * 不包含任何业务逻辑。业务在 service/ 里，可被自进化修改。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const ROOT = import.meta.dirname
+const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
+const HOST = CONFIG.server.host || '127.0.0.1'
+const PORT = Number(CONFIG.server.port || 17780)
+const CONTROL_PORT = Number(CONFIG.server.controlPort || 17781)
+const DATA = path.join(ROOT, CONFIG.paths.dataDir || 'data')
+const RELEASES = path.join(ROOT, CONFIG.paths.releasesDir || 'releases')
+const LOGS = path.join(ROOT, CONFIG.paths.logsDir || 'logs')
+
+for (const dir of [DATA, RELEASES, LOGS]) fs.mkdirSync(dir, { recursive: true })
+
+const STATE_FILE = path.join(DATA, 'state.json')
+const EVENTS_FILE = path.join(DATA, 'events.jsonl')
+const SUPERVISOR_LOG = path.join(LOGS, 'supervisor.log')
+const SERVICE_LOG = path.join(LOGS, 'service.log')
+
+let state = loadState()
+let child = null
+let stopping = false
+let halted = false
+let restartTimes = []
+
+function loadState() {
+  try {
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+  } catch {
+    return { current: '.', previous: null }
+  }
+}
+function saveState() {
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2))
+}
+function log(...args) {
+  const line = `[${new Date().toISOString()}] ${args.join(' ')}\n`
+  fs.appendFileSync(SUPERVISOR_LOG, line)
+  process.stdout.write(line)
+}
+function event(type, detail = {}) {
+  fs.appendFileSync(EVENTS_FILE, JSON.stringify({ ts: new Date().toISOString(), type, ...detail }) + '\n')
+}
+
+function releasePath(rel) {
+  return path.resolve(ROOT, rel || '.')
+}
+
+function healthCheck(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: HOST, port: PORT, path: '/health', timeout: timeoutMs }, (res) => {
+      let body = ''
+      res.on('data', (c) => (body += c))
+      res.on('end', () => {
+        try {
+          resolve({ ok: res.statusCode === 200, body: JSON.parse(body) })
+        } catch {
+          resolve({ ok: false, body })
+        }
+      })
+    })
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false }) })
+    req.on('error', () => resolve({ ok: false }))
+  })
+}
+
+function startChild() {
+  const cwd = releasePath(state.current)
+  const entry = path.join(cwd, 'service', 'index.mjs')
+  if (!fs.existsSync(entry)) {
+    log('[supervisor] service entry missing:', entry)
+    event('child_missing', { release: state.current })
+    halted = true
+    return
+  }
+  const fd = fs.openSync(SERVICE_LOG, 'a')
+  child = spawn(process.execPath, [entry], {
+    cwd,
+    env: { ...process.env, HOST, PORT: String(PORT) },
+    stdio: ['ignore', fd, fd],
+    windowsHide: true,
+  })
+  event('child_start', { release: state.current, pid: child.pid })
+  log('[supervisor] started child pid=' + child.pid, 'release=' + state.current)
+
+  child.on('exit', (code, signal) => {
+    log('[supervisor] child exited', `code=${code}`, `signal=${signal}`)
+    event('child_exit', { code, signal, pid: child?.pid })
+    child = null
+    if (stopping || halted) return
+    const now = Date.now()
+    restartTimes = restartTimes.filter((t) => now - t < 10 * 60 * 1000)
+    restartTimes.push(now)
+    if (restartTimes.length >= 5) {
+      halted = true
+      event('halted', { reason: 'crash_loop' })
+      log('[supervisor] crash loop detected, auto-restart halted')
+      return
+    }
+    const delay = [1000, 2000, 5000, 10000, 30000, 60000][Math.min(restartTimes.length - 1, 5)]
+    log('[supervisor] restarting in', delay, 'ms')
+    setTimeout(() => {
+      if (!stopping && !halted) startChild()
+    }, delay).unref()
+  })
+}
+
+function waitChildExit(timeoutMs) {
+  return new Promise((resolve) => {
+    if (!child) return resolve(true)
+    let done = false
+    const finish = (v) => { if (!done) { done = true; resolve(v) } }
+    child.once('exit', () => finish(true))
+    setTimeout(() => finish(false), timeoutMs).unref()
+  })
+}
+
+async function stopChild() {
+  if (!child) return
+  stopping = true
+  try { child.kill('SIGTERM') } catch {}
+  const exited = await waitChildExit(5000)
+  if (!exited && child) {
+    try { child.kill('SIGKILL') } catch {}
+    await waitChildExit(1500)
+  }
+  stopping = false
+}
+
+async function waitHealthy(ms = 30000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    const h = await healthCheck()
+    if (h.ok) return h
+    await sleep(500)
+  }
+  return { ok: false }
+}
+
+async function restart() {
+  halted = false
+  restartTimes = []
+  await stopChild()
+  startChild()
+  const h = await waitHealthy()
+  event('restart', { healthy: h.ok, release: state.current })
+  return h
+}
+
+async function deploy(dir) {
+  const src = path.resolve(ROOT, dir)
+  if (!fs.existsSync(path.join(src, 'service', 'index.mjs'))) {
+    throw new Error('不是有效 release：缺少 service/index.mjs')
+  }
+  const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const dest = path.join(RELEASES, id)
+  fs.cpSync(src, dest, { recursive: true })
+  const prev = state.current
+  state.previous = prev
+  state.current = path.relative(ROOT, dest)
+  saveState()
+  event('deploy_begin', { from: prev, to: state.current })
+  log('[supervisor] deploy', prev, '->', state.current)
+
+  const h = await restart()
+  if (!h.ok) {
+    state.current = prev
+    state.previous = null
+    saveState()
+    const h2 = await restart()
+    event('deploy_rollback', { restored: prev, healthy: h2.ok })
+    log('[supervisor] deploy failed, rolled back to', prev, 'healthy=' + h2.ok)
+    throw new Error('健康检查失败，已回滚到 ' + prev)
+  }
+  event('deploy_ok', { release: state.current })
+  return { current: state.current, health: h }
+}
+
+async function rollback() {
+  const prev = state.previous
+  if (!prev) throw new Error('没有可回滚的版本')
+  const cur = state.current
+  state.current = prev
+  state.previous = cur
+  saveState()
+  const h = await restart()
+  event('rollback', { to: prev, healthy: h.ok })
+  log('[supervisor] rollback to', prev, 'healthy=' + h.ok)
+  return { current: state.current, health: h }
+}
+
+async function status() {
+  const h = await healthCheck()
+  return {
+    supervisorPid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    current: state.current,
+    previous: state.previous,
+    childPid: child?.pid ?? null,
+    halted,
+    restartCount10m: restartTimes.length,
+    health: h,
+  }
+}
+
+// ---- 控制接口（仅绑定 127.0.0.1） ----
+function readBody(req) {
+  return new Promise((resolve) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      try { resolve(body ? JSON.parse(body) : {}) } catch { resolve({}) }
+    })
+  })
+}
+
+const control = http.createServer(async (req, res) => {
+  const send = (code, obj) => {
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify(obj))
+  }
+  const url = req.url || '/'
+  try {
+    if (req.method === 'GET' && url === '/status') return send(200, { ok: true, ...(await status()) })
+    if (req.method === 'POST' && url === '/restart') return send(200, { ok: true, health: await restart() })
+    if (req.method === 'POST' && url === '/rollback') return send(200, { ok: true, ...(await rollback()) })
+    if (req.method === 'POST' && url === '/deploy') {
+      const { dir } = await readBody(req)
+      if (!dir) return send(400, { ok: false, error: '缺少 dir' })
+      return send(200, { ok: true, ...(await deploy(dir)) })
+    }
+    if (req.method === 'POST' && url === '/stop') {
+      send(200, { ok: true, stopping: true })
+      setTimeout(async () => { await stopChild(); event('supervisor_stop'); process.exit(0) }, 100).unref()
+      return
+    }
+    send(404, { ok: false, error: 'not_found' })
+  } catch (err) {
+    send(500, { ok: false, error: err.message })
+  }
+})
+
+// ---- 启动 ----
+fs.writeFileSync(path.join(DATA, 'supervisor.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }, null, 2))
+log('[supervisor] boot pid=' + process.pid, 'release=' + state.current)
+event('supervisor_start', { pid: process.pid, release: state.current })
+startChild()
+
+control.listen(CONTROL_PORT, '127.0.0.1', () => log('[supervisor] control on 127.0.0.1:' + CONTROL_PORT))
+control.on('error', (err) => { log('[supervisor] control error:', err.message); process.exit(1) })
+
+async function shutdown(signal) {
+  log('[supervisor] received', signal, 'shutting down')
+  await stopChild()
+  event('supervisor_exit', { signal })
+  process.exit(0)
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))

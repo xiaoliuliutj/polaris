@@ -1,0 +1,12 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 17780,
+    "controlPort": 17781
+  },
+  "paths": {
+    "dataDir": "data",
+    "releasesDir": "releases",
+    "logsDir": "logs"
+  }
+}

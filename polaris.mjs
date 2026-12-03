@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+/**
+ * polaris CLI（原型）
+ * 用法：
+ *   node polaris.mjs start
+ *   node polaris.mjs stop
+ *   node polaris.mjs status
+ *   node polaris.mjs restart
+ *   node polaris.mjs deploy <release目录>
+ *   node polaris.mjs rollback
+ *   node polaris.mjs logs [行数]
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const ROOT = import.meta.dirname
+const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
+const CONTROL_PORT = Number(CONFIG.server.controlPort || 17781)
+const LOGS = path.join(ROOT, CONFIG.paths.logsDir || 'logs')
+
+function request(method, urlPath, body) {
+  return new Promise((resolve) => {
+    const data = body ? JSON.stringify(body) : ''
+    const req = http.request({
+      host: '127.0.0.1',
+      port: CONTROL_PORT,
+      path: urlPath,
+      method,
+      timeout: 60000,
+      headers: data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {},
+    }, (res) => {
+      let buf = ''
+      res.on('data', (c) => (buf += c))
+      res.on('end', () => {
+        try { resolve({ ok: true, status: res.statusCode, body: JSON.parse(buf) }) }
+        catch { resolve({ ok: false, status: res.statusCode, body: buf }) }
+      })
+    })
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }) })
+    req.on('error', (e) => resolve({ ok: false, error: e.code || e.message }))
+    if (data) req.write(data)
+    req.end()
+  })
+}
+
+async function isRunning() {
+  const r = await request('GET', '/status')
+  return r.ok && r.status === 200 && r.body?.ok
+}
+
+async function cmdStart() {
+  if (await isRunning()) {
+    console.log('Polaris 已在运行喵。用 `node polaris.mjs status` 查看。')
+    return
+  }
+  const sup = path.join(ROOT, 'supervisor.mjs')
+  const child = spawn(process.execPath, [sup], {
+    cwd: ROOT,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  child.unref()
+  const t0 = Date.now()
+  while (Date.now() - t0 < 15000) {
+    await sleep(300)
+    if (await isRunning()) {
+      console.log('Polaris 已启动喵。（supervisor 后台运行）')
+      return
+    }
+  }
+  console.error('启动超时：请检查 logs/supervisor.log')
+  process.exit(1)
+}
+
+async function cmdStop() {
+  const r = await request('POST', '/stop')
+  if (!r.ok || r.status !== 200) {
+    console.log('Polaris 似乎没有在运行喵。')
+    return
+  }
+  const t0 = Date.now()
+  while (Date.now() - t0 < 10000) {
+    await sleep(300)
+    if (!(await isRunning())) {
+      console.log('Polaris 已停止喵。')
+      return
+    }
+  }
+  console.log('已发出停止指令，但控制端口仍有响应，请稍后确认喵。')
+}
+
+async function cmdStatus() {
+  const r = await request('GET', '/status')
+  if (!r.ok || r.status !== 200) {
+    console.log('Polaris 未运行喵。')
+    return
+  }
+  const s = r.body
+  console.log('Polaris 状态')
+  console.log('  supervisor pid :', s.supervisorPid)
+  console.log('  运行时长       :', s.uptimeSec + 's')
+  console.log('  当前版本目录   :', s.current)
+  console.log('  上一版本目录   :', s.previous ?? '（无）')
+  console.log('  service pid    :', s.childPid ?? '（未运行）')
+  console.log('  健康           :', s.health?.ok ? '正常 ' + JSON.stringify(s.health.body) : '异常')
+  console.log('  熔断           :', s.halted ? '是（崩溃循环，已停止自动重启）' : '否')
+  console.log('  近10分钟重启   :', s.restartCount10m)
+}
+
+async function cmdRestart() {
+  const r = await request('POST', '/restart')
+  if (!r.ok || r.status !== 200) return console.error('重启失败：', r.error || r.body)
+  console.log(r.body.health?.ok ? '重启完成，健康检查通过喵。' : '重启后健康检查未通过喵！')
+}
+
+async function cmdDeploy(dir) {
+  if (!dir) return console.error('用法: node polaris.mjs deploy <release目录>')
+  const r = await request('POST', '/deploy', { dir })
+  if (!r.ok || r.status !== 200) {
+    console.error('部署失败：', r.body?.error || r.error || JSON.stringify(r.body))
+    process.exit(1)
+  }
+  console.log('部署成功喵。当前版本：', r.body.current, '健康：', r.body.health?.ok ? '正常' : '异常')
+}
+
+async function cmdRollback() {
+  const r = await request('POST', '/rollback')
+  if (!r.ok || r.status !== 200) {
+    console.error('回滚失败：', r.body?.error || r.error || JSON.stringify(r.body))
+    process.exit(1)
+  }
+  console.log('回滚完成喵。当前版本：', r.body.current, '健康：', r.body.health?.ok ? '正常' : '异常')
+}
+
+function cmdLogs(n = 60) {
+  const file = path.join(LOGS, 'service.log')
+  if (!fs.existsSync(file)) return console.log('还没有日志喵。')
+  const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n')
+  console.log(lines.slice(-n).join('\n'))
+}
+
+const [cmd, arg] = process.argv.slice(2)
+switch (cmd) {
+  case 'start': await cmdStart(); break
+  case 'stop': await cmdStop(); break
+  case 'status': await cmdStatus(); break
+  case 'restart': await cmdRestart(); break
+  case 'deploy': await cmdDeploy(arg); break
+  case 'rollback': await cmdRollback(); break
+  case 'logs': cmdLogs(arg ? Number(arg) : 60); break
+  default:
+    console.log(`Polaris CLI（原型）
+
+用法：
+  node polaris.mjs start            启动（后台 supervisor）
+  node polaris.mjs stop             停止
+  node polaris.mjs status           查看状态
+  node polaris.mjs restart          重启服务
+  node polaris.mjs deploy <目录>    部署新版本（健康检查+自动回滚）
+  node polaris.mjs rollback         回滚上一版
+  node polaris.mjs logs [行数]      查看服务日志`)
+}

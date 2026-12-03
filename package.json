@@ -1,0 +1,13 @@
+{
+  "name": "polaris",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Polaris — 云端常驻的个人 AI 核心（原型）",
+  "bin": { "polaris": "./polaris.mjs" },
+  "scripts": {
+    "start": "node polaris.mjs start",
+    "status": "node polaris.mjs status",
+    "deploy": "node polaris.mjs deploy"
+  }
+}
