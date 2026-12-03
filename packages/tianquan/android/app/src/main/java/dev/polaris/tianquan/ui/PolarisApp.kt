@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.native.NativeTools
+import dev.polaris.tianquan.notify.NotifyService
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.UUID
@@ -32,7 +33,13 @@ fun PolarisApp() {
     }
 
     LaunchedEffect(loggedIn) {
-        if (loggedIn) client.connect() else client.disconnect()
+        if (loggedIn) {
+            client.connect()
+            runCatching { NotifyService.start(app) }
+        } else {
+            client.disconnect()
+            runCatching { NotifyService.stop(app) }
+        }
     }
 
     LaunchedEffect(Unit) {

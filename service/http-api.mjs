@@ -298,6 +298,22 @@ export function createHttpHandler({
         return sendJson(res, 200, okEnvelope({ events: runStore.events(user.id, runId, 500) }))
       }
 
+      if (req.method === 'POST' && url.pathname.endsWith('/instruct') && url.pathname.startsWith('/api/runs/')) {
+        const user = requireUser()
+        const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length, -'/instruct'.length))
+        const body = await readBody(req)
+        const ok = conversation.instructRun(user.id, runId, body.text)
+        if (!ok) throw makeError(ERROR_CODES.RUN_NOT_FOUND, 'Run 不在执行或插话队列已满')
+        return sendJson(res, 200, okEnvelope({ accepted: true }))
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/promote') && url.pathname.startsWith('/api/runs/')) {
+        const user = requireUser()
+        const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length, -'/promote'.length))
+        const task = taskService.promote(user.id, runId)
+        return sendJson(res, 200, okEnvelope({ task }))
+      }
+
       if (req.method === 'POST' && url.pathname.endsWith('/cancel') && url.pathname.startsWith('/api/runs/')) {
         const user = requireUser()
         const runId = decodeURIComponent(url.pathname.slice('/api/runs/'.length, -'/cancel'.length))
@@ -308,6 +324,18 @@ export function createHttpHandler({
           runStore.finish(user.id, runId, 'cancelled', { error: { code: 'USER_CANCELLED', message: '用户取消' } })
         }
         return sendJson(res, 200, okEnvelope({ cancelled: cancelled || run.status === 'running' }))
+      }
+
+      if (route === 'POST /api/device/call') {
+        const user = requireUser()
+        const body = await readBody(req)
+        if (!body.tool) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '缺少 tool')
+        const data = await devices.call(user.id, body.tool, body.args || {}, {
+          target: body.target || null,
+          sourceDevice: body.sourceDevice || null,
+          timeoutMs: body.timeoutMs,
+        })
+        return sendJson(res, 200, okEnvelope({ data }))
       }
 
       // ---- 用量 ----
@@ -402,6 +430,13 @@ export function createHttpHandler({
         const result = taskService.cancel(user.id, taskId)
         if (!result.ok) throw makeError(result.error === 'TASK_NOT_FOUND' ? ERROR_CODES.TASK_NOT_FOUND : ERROR_CODES.RUN_ALREADY_FINISHED, '任务无法取消')
         return sendJson(res, 200, okEnvelope(result))
+      }
+
+      if (req.method === 'POST' && url.pathname.endsWith('/resume') && url.pathname.startsWith('/api/tasks/')) {
+        const user = requireUser()
+        const taskId = decodeURIComponent(url.pathname.slice('/api/tasks/'.length, -'/resume'.length))
+        const task = taskService.resume(user.id, taskId)
+        return sendJson(res, 200, okEnvelope({ task }))
       }
 
       // ---- 日程 ----

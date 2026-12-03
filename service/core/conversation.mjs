@@ -73,6 +73,61 @@ export class ConversationService {
     return true
   }
 
+  getActiveRun(userId, runId) {
+    const active = this.activeRuns.get(runId)
+    if (!active || active.userId !== userId) return null
+    return {
+      runId,
+      userId,
+      sessionId: active.sessionId,
+      instruction: active.instruction,
+      startedAt: active.startedAt,
+    }
+  }
+
+  onRunFinished(runId, callback) {
+    const active = this.activeRuns.get(runId)
+    if (!active) return false
+    active.onFinish.add(callback)
+    return true
+  }
+
+  /** 插话：在下一个步骤边界注入，不打断当前模型/工具调用。 */
+  instructRun(userId, runId, text) {
+    const active = this.activeRuns.get(runId)
+    if (!active || active.userId !== userId) return false
+    const value = String(text || '').trim()
+    if (!value) return false
+    if (active.instructionQueue.length >= 2) return false
+    active.instructionQueue.push(value)
+    return true
+  }
+
+  _drainInstructions(userId, runId, sessionId, modelMessages) {
+    const active = this.activeRuns.get(runId)
+    if (!active?.instructionQueue.length) return 0
+    const items = active.instructionQueue.splice(0)
+    for (const text of items) {
+      this.sessions.append(userId, sessionId, {
+        type: 'user',
+        role: 'user',
+        text,
+        meta: { steering: true, runId },
+      })
+      modelMessages.push({ role: 'user', content: text })
+      this.emit(userId, 'run.instructed', { runId, sessionId, text })
+    }
+    return items.length
+  }
+
+  _notifyRunFinished(runId, payload) {
+    const active = this.activeRuns.get(runId)
+    if (!active) return
+    for (const callback of active.onFinish) {
+      try { callback(payload) } catch {}
+    }
+  }
+
   runTurn(input) {
     const sessionId = input.sessionId || 'default'
     const key = `${input.userId}:${sessionId}`
@@ -116,7 +171,15 @@ export class ConversationService {
     })
 
     const controller = new AbortController()
-    this.activeRuns.set(runId, { controller, userId, sessionId })
+    this.activeRuns.set(runId, {
+      controller,
+      userId,
+      sessionId,
+      instruction: text,
+      startedAt,
+      onFinish: new Set(),
+      instructionQueue: [],
+    })
     const turnTimer = setTimeout(() => controller.abort(new Error('TURN_TIMEOUT')), this.config.agent.turnTimeoutMs)
     turnTimer.unref?.()
 
@@ -133,6 +196,7 @@ export class ConversationService {
 
       while (toolCallCount <= this.config.agent.maxToolCalls) {
         if (controller.signal.aborted) throw makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
+        this._drainInstructions(userId, runId, sessionId, modelMessages)
 
         const system = buildSystemPrompt({
           root: this.root,
@@ -312,7 +376,7 @@ export class ConversationService {
           continue
         }
 
-        // 无工具调用：落盘最终回复并结束
+        // 无工具调用：落盘回复；若期间收到插话，继续下一轮
         if (!lastAssistant || textOut) {
           lastAssistant = this.sessions.append(userId, sessionId, {
             type: 'assistant',
@@ -320,6 +384,10 @@ export class ConversationService {
             text: textOut,
             meta: { runId, usage: { ...usage } },
           })
+          modelMessages.push({ role: 'assistant', content: textOut })
+        }
+        if (this._drainInstructions(userId, runId, sessionId, modelMessages) > 0) {
+          continue
         }
         break
       }
@@ -343,6 +411,7 @@ export class ConversationService {
         model: this.model.id || 'unknown',
         usage,
       })
+      this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
       return { ok: true, ...finished }
     } catch (err) {
@@ -366,6 +435,13 @@ export class ConversationService {
         meta: { runId, error },
       })
       this.emit(userId, 'turn.failed', {
+        runId,
+        sessionId,
+        error,
+        elapsedMs: Date.now() - startedAt,
+      })
+      this._notifyRunFinished(runId, {
+        ok: false,
         runId,
         sessionId,
         error,

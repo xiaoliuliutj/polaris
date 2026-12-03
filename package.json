@@ -19,6 +19,8 @@
     "smoke:scheduler": "node scripts/smoke-scheduler.mjs",
     "smoke:approval": "node scripts/smoke-approval.mjs",
     "smoke:files": "node scripts/smoke-files.mjs",
+    "smoke:locks": "node scripts/smoke-locks.mjs",
+    "smoke:promote": "node scripts/smoke-promote.mjs",
     "release:build": "node scripts/build-release.mjs",
     "import:jarvis": "node scripts/import-jarvis.mjs"
   }

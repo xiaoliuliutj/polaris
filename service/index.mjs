@@ -29,6 +29,7 @@ import { TaskService } from './core/tasks.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
+import { WorkspaceLockManager } from './core/locks.mjs'
 import { DeviceManager } from './core/devices.mjs'
 import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
@@ -59,8 +60,12 @@ const files = new FileStore(DATA, { maxUploadMb: config.storage.maxUploadMb })
 const usageStore = new UsageStore(DATA)
 const interrupted = runStore.scanInterrupted()
 if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} running run(s) interrupted`)
+const interruptedTasks = taskStore.scanInterrupted()
+if (interruptedTasks.length) console.log(`[tianshu] marked ${interruptedTasks.length} task(s) interrupted`)
 const events = new EventHub()
+const locks = new WorkspaceLockManager({ ttlMs: 60000 })
 const devices = new DeviceManager({
+  locks,
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
 const model = createModelClient(config)
@@ -90,6 +95,7 @@ const scheduler = new Scheduler({
 })
 const taskService = new TaskService({
   taskStore,
+  runStore,
   conversation,
   deliveryStore,
   events,
@@ -133,11 +139,13 @@ server.listen(config.server.port, config.server.host, () => {
     console.log('[tianshu] 尚未初始化：请先 POST /api/setup（仅本机）创建 owner')
   }
   scheduler.start()
+  taskService.start()
 })
 
 function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
   scheduler.stop()
+  taskService.stop()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
 }

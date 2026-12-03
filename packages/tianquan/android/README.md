@@ -14,7 +14,7 @@ Kotlin + Jetpack Compose 原生 App，不是 WebView 套壳。
   - `android.sms.list/search/read`（只读短信）
   - `android.alarm.set`（系统闹钟）
   - `android.notify`（本地通知）
-- `NotifyService`：前台服务骨架（通知渠道、常驻通知、开机拉起）
+- `NotifyService`：前台服务（常驻通知、DeviceClient、客户端 WS、delivery/task 通知、开机拉起）
 - 本地缓存：SharedPreferences（令牌 + 最近消息 JSON）；后续可换 Room，UI 不感知
 
 ## 构建
@@ -41,14 +41,14 @@ cd packages/tianquan/android
 
 ## 已知限制
 
-- WS 常驻在 App 进程，进程被杀后依赖启动/重连；后续迁入前台服务。
 - 未用 Room；消息缓存是 JSON 字符串。
 - 未实现 APK 自更新与安装引导。
 - 未在真机编译验证。
+- 应用前台时仍可能收到服务通知（尚未做前后台去重）。
 
 ## 下一步
 
-1. 把 WebSocket 常驻逻辑迁入 `NotifyService`
-2. Room 消息缓存 + 分页
-3. 文件上传/下载 UI
-4. APK 更新（下载 + sha256 + 安装 Intent）
+1. Room 消息缓存 + 分页
+2. 文件上传/下载 UI
+3. APK 更新（下载 + sha256 + 安装 Intent）
+4. 通知前后台去重

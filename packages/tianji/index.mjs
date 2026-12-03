@@ -13,6 +13,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import crypto from 'node:crypto'
 import { PROTOCOL_VERSION } from '../shared/protocol.mjs'
 import { createTools, TIANJI_CAPS } from './tools.mjs'
 import { ExecSessions } from './exec.mjs'
@@ -25,6 +26,8 @@ const HTTP_BASE = process.env.POLARIS_HTTP || URL.replace(/^ws/, 'http').replace
 const DEVICE_NAME = process.env.DEVICE_NAME || 'Tianji (PC)'
 const DEVICE_FILE = process.env.POLARIS_DEVICE_FILE || path.join(os.homedir(), '.polaris', 'device.json')
 const WORKSPACE = path.resolve(process.env.TIANJI_WORKSPACE || process.cwd())
+const WORKSPACE_ID = crypto.createHash('sha256').update(WORKSPACE.toLowerCase()).digest('hex').slice(0, 16)
+const WORKSPACE_NAME = path.basename(WORKSPACE)
 const CAPS = TIANJI_CAPS
 
 const tools = createTools({ workspace: WORKSPACE, limits: config.limits })
@@ -130,6 +133,8 @@ function connect() {
         name: DEVICE_NAME,
         caps: CAPS,
         platform: `${process.platform}-${process.arch}`,
+        workspaceId: WORKSPACE_ID,
+        workspaceName: WORKSPACE_NAME,
         protocol: PROTOCOL_VERSION,
       })
       return

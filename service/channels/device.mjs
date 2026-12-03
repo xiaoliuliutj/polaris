@@ -58,6 +58,8 @@ export function attachDeviceChannel({ conn, auth, devices, events }) {
         name: msg.name || deviceId,
         caps: msg.caps || [],
         platform: msg.platform || '',
+        workspaceId: msg.workspaceId || msg.workspace?.id || null,
+        workspaceName: msg.workspaceName || msg.workspace?.name || '',
       })
       auth.touchDevice(userId, deviceId)
       send(MSG.HELLO_ACK, {

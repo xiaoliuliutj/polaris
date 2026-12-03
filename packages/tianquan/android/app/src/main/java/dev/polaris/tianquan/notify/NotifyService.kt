@@ -12,46 +12,100 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.polaris.tianquan.MainActivity
 import dev.polaris.tianquan.R
+import dev.polaris.tianquan.data.AppPrefs
+import dev.polaris.tianquan.net.DeviceClient
+import dev.polaris.tianquan.net.PolarisClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /**
- * 天权前台服务：保持进程存活，后续把 WebSocket 常驻与通知接收放在这里。
- * 当前骨架先建立通知渠道与前台生命周期，UI 侧连接仍由 PolarisClient 负责。
+ * 天权前台服务：
+ *   - 常驻通知，降低进程被系统回收概率
+ *   - 托管 DeviceClient（执行设备通道）
+ *   - 托管一条客户端 WS，接收 delivery/task 结果并发通知
  */
 class NotifyService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var prefs: AppPrefs
+    private lateinit var client: PolarisClient
+    private lateinit var deviceClient: DeviceClient
+
     override fun onCreate() {
         super.onCreate()
-        createChannel()
+        createChannels()
+        prefs = AppPrefs(this)
+        client = PolarisClient(prefs)
+        deviceClient = DeviceClient(this, prefs)
+
+        if (prefs.deviceToken.isNotBlank()) deviceClient.start()
+        if (prefs.token.isNotBlank()) {
+            client.connect()
+            scope.launch {
+                client.events.collect { event ->
+                    when (event.type) {
+                        "delivery" -> {
+                            val data = event.json.optJSONObject("delivery")
+                            val content = data?.optString("content").orEmpty()
+                            if (content.isNotBlank()) notifyMessage("Polaris", content)
+                        }
+                        "task.finished", "task.failed" -> {
+                            val task = event.json.optJSONObject("task")
+                            val prompt = task?.optString("prompt").orEmpty()
+                            if (prompt.isNotBlank()) {
+                                notifyMessage(
+                                    if (event.type == "task.finished") "任务完成" else "任务失败",
+                                    prompt.take(120),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(NOTIFICATION_ID, buildForegroundNotification())
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        client.disconnect()
+        deviceClient.stop()
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createChannel() {
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notify_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.notify_channel_desc)
-            }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_SERVICE,
+                    getString(R.string.notify_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply { description = getString(R.string.notify_channel_desc) }
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_MESSAGES, "Polaris 消息", NotificationManager.IMPORTANCE_DEFAULT)
+            )
         }
     }
 
-    private fun buildNotification(): Notification {
-        val intent = Intent(this, MainActivity::class.java)
+    private fun buildForegroundNotification(): Notification {
         val pending = PendingIntent.getActivity(
             this,
             0,
-            intent,
+            Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setContentTitle("Polaris")
             .setContentText("天权后台服务运行中")
             .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -60,8 +114,27 @@ class NotifyService : Service() {
             .build()
     }
 
+    private fun notifyMessage(title: String, body: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .build()
+        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
+    }
+
     companion object {
-        private const val CHANNEL_ID = "polaris_service"
+        private const val CHANNEL_SERVICE = "polaris_service"
+        private const val CHANNEL_MESSAGES = "polaris_messages"
         private const val NOTIFICATION_ID = 41001
 
         fun start(context: Context) {

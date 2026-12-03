@@ -416,6 +416,50 @@ async function taskMain(sub, rest) {
     console.log('任务已取消。')
     return
   }
+  if (sub === 'instruct') {
+    const runId = rest[0]
+    const text = rest.slice(1).join(' ')
+    if (!runId || !text) {
+      console.error('用法: cli.mjs task instruct <runId> "<补充要求>"')
+      process.exit(1)
+    }
+    const { json } = await api(`/api/runs/${encodeURIComponent(runId)}/instruct`, {
+      method: 'POST',
+      body: { text },
+    })
+    if (!json.ok) {
+      console.error('插话失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('已加入插话队列，将在下一步生效。')
+    return
+  }
+  if (sub === 'promote') {
+    if (!rest[0]) {
+      console.error('用法: cli.mjs task promote <runId>')
+      process.exit(1)
+    }
+    const { json } = await api(`/api/runs/${encodeURIComponent(rest[0])}/promote`, { method: 'POST', body: {} })
+    if (!json.ok) {
+      console.error('转后台失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`已转后台：${json.data.task.taskId}`)
+    return
+  }
+  if (sub === 'resume') {
+    if (!rest[0]) {
+      console.error('用法: cli.mjs task resume <taskId>')
+      process.exit(1)
+    }
+    const { json } = await api(`/api/tasks/${encodeURIComponent(rest[0])}/resume`, { method: 'POST', body: {} })
+    if (!json.ok) {
+      console.error('恢复失败：', errText(json))
+      process.exit(2)
+    }
+    console.log(`任务已恢复：${json.data.task.taskId}`)
+    return
+  }
   const { json } = await api('/api/tasks')
   if (!json.ok) {
     console.error('读取任务失败：', errText(json))

@@ -66,6 +66,9 @@ function createMockAdapter(config) {
       const hasToolResult = messages.some((m) => m.role === 'tool')
       const lastUser = [...messages].reverse().find((m) => m.role === 'user')
       const text = lastUser?.content || ''
+      if (!hasToolResult && text.includes('[slow]')) {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      }
       if (!hasToolResult && /\[tool:([a-z0-9._-]+)\]/i.test(text)) {
         const name = text.match(/\[tool:([a-z0-9._-]+)\]/i)[1]
         const value = text.replace(/\[tool:[^\]]+\]/gi, '').trim()

@@ -13,16 +13,18 @@ import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
 
 const DEFAULT_CALL_TIMEOUT_MS = 15000
+const WRITE_TOOLS = new Set(['fs.write', 'exec.run'])
 
 export class DeviceManager {
-  constructor({ onDevicesChanged = null } = {}) {
+  constructor({ onDevicesChanged = null, locks = null } = {}) {
     this.devices = new Map() // deviceId -> device
-    this.pending = new Map() // callId -> { resolve, reject, timer, deviceId, userId }
-    this.execs = new Map() // execId -> { userId, deviceId, ws, client }
+    this.pending = new Map() // callId -> { resolve, reject, timer, deviceId, userId, workspaceId, lockRunId }
+    this.execs = new Map() // execId -> { userId, deviceId, ws, client, workspaceId, lockRunId }
     this.onDevicesChanged = onDevicesChanged
+    this.locks = locks
   }
 
-  register(conn, { userId, deviceId, name, caps = [], platform = '' }) {
+  register(conn, { userId, deviceId, name, caps = [], platform = '', workspaceId = null, workspaceName = '' }) {
     const existing = this.devices.get(deviceId)
     if (existing?.ws && existing.ws !== conn) {
       try { existing.ws.close() } catch {}
@@ -32,6 +34,8 @@ export class DeviceManager {
       name: name || deviceId,
       caps: Array.isArray(caps) ? caps : [],
       platform,
+      workspaceId: workspaceId || null,
+      workspaceName: workspaceName || '',
       ws: conn,
       userId,
       lastSeen: Date.now(),
@@ -71,6 +75,8 @@ export class DeviceManager {
         id: d.id,
         name: d.name,
         platform: d.platform,
+        workspaceId: d.workspaceId,
+        workspaceName: d.workspaceName,
         caps: d.caps,
         online: d.online,
         lastSeen: new Date(d.lastSeen).toISOString(),
@@ -111,21 +117,46 @@ export class DeviceManager {
 
     const callId = newId('call')
     const timeoutMs = Number(options.timeoutMs || DEFAULT_CALL_TIMEOUT_MS)
+    const needsLock = WRITE_TOOLS.has(tool)
+    const lockRunId = options.runId || callId
+    if (needsLock && this.locks) {
+      try {
+        this.locks.acquire(userId, device.workspaceId, { runId: lockRunId, deviceId: device.id })
+      } catch (err) {
+        return Promise.reject(err)
+      }
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(callId)
+        this._releaseLock(userId, device.workspaceId, lockRunId)
         reject(makeError(ERROR_CODES.TOOL_TIMEOUT, `工具调用超时：${tool}`, { retryable: true }))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(callId, { resolve, reject, timer, deviceId: device.id, userId, tool })
+      this.pending.set(callId, {
+        resolve,
+        reject,
+        timer,
+        deviceId: device.id,
+        userId,
+        tool,
+        workspaceId: needsLock ? device.workspaceId : null,
+        lockRunId: needsLock ? lockRunId : null,
+      })
       try {
         device.ws.send(JSON.stringify({ type: 'call', callId, tool, args }))
       } catch (err) {
         clearTimeout(timer)
         this.pending.delete(callId)
+        this._releaseLock(userId, device.workspaceId, lockRunId)
         reject(makeError(ERROR_CODES.DEVICE_OFFLINE, '设备连接已断开', { cause: err }))
       }
     })
+  }
+
+  _releaseLock(userId, workspaceId, runId) {
+    if (!this.locks || !workspaceId || !runId) return
+    try { this.locks.release(userId, workspaceId, runId) } catch {}
   }
 
   handleResult(conn, msg) {
@@ -133,6 +164,7 @@ export class DeviceManager {
     if (!p) return
     clearTimeout(p.timer)
     this.pending.delete(msg.callId)
+    this._releaseLock(p.userId, p.workspaceId, p.lockRunId)
     if (msg.ok) p.resolve(msg.data)
     else {
       p.reject(makeError(ERROR_CODES.TOOL_EXEC_FAILED, String(msg.error || '工具执行失败'), {
@@ -151,14 +183,31 @@ export class DeviceManager {
       throw makeError(msg.target ? ERROR_CODES.DEVICE_OFFLINE : ERROR_CODES.DEVICE_CAPABILITY_MISSING, '没有可执行命令的设备')
     }
     const execId = newId('exec')
-    this.execs.set(execId, { userId, deviceId: device.id, ws: device.ws, client })
-    device.ws.send(JSON.stringify({
-      type: 'exec.start',
-      execId,
-      cmd: msg.cmd,
-      cwd: msg.cwd,
-      timeoutMs: msg.timeoutMs,
-    }))
+    const lockRunId = `exec:${execId}`
+    if (this.locks) {
+      this.locks.acquire(userId, device.workspaceId, { runId: lockRunId, deviceId: device.id })
+    }
+    this.execs.set(execId, {
+      userId,
+      deviceId: device.id,
+      ws: device.ws,
+      client,
+      workspaceId: device.workspaceId || null,
+      lockRunId,
+    })
+    try {
+      device.ws.send(JSON.stringify({
+        type: 'exec.start',
+        execId,
+        cmd: msg.cmd,
+        cwd: msg.cwd,
+        timeoutMs: msg.timeoutMs,
+      }))
+    } catch (err) {
+      this.execs.delete(execId)
+      this._releaseLock(userId, device.workspaceId, lockRunId)
+      throw makeError(ERROR_CODES.DEVICE_OFFLINE, '设备连接已断开', { cause: err })
+    }
     return { execId, deviceId: device.id }
   }
 
@@ -173,7 +222,10 @@ export class DeviceManager {
     const exec = this.execs.get(msg.execId)
     if (!exec || exec.ws !== conn) return
     exec.client?.send(JSON.stringify(msg))
-    if (msg.type === 'exec.exit') this.execs.delete(msg.execId)
+    if (msg.type === 'exec.exit') {
+      this.execs.delete(msg.execId)
+      this._releaseLock(exec.userId, exec.workspaceId, exec.lockRunId)
+    }
   }
 
   failForDevice(deviceId, reason) {
@@ -181,11 +233,13 @@ export class DeviceManager {
       if (p.deviceId !== deviceId) continue
       clearTimeout(p.timer)
       this.pending.delete(callId)
+      this._releaseLock(p.userId, p.workspaceId, p.lockRunId)
       p.reject(makeError(reason, '设备已离线'))
     }
     for (const [execId, exec] of this.execs) {
       if (exec.deviceId !== deviceId) continue
       this.execs.delete(execId)
+      this._releaseLock(exec.userId, exec.workspaceId, exec.lockRunId)
       try {
         exec.client?.send(JSON.stringify({ type: 'exec.exit', execId, error: reason }))
       } catch {}
@@ -197,6 +251,7 @@ export class DeviceManager {
       if (exec.client !== client) continue
       try { exec.ws.send(JSON.stringify({ type: 'exec.cancel', execId })) } catch {}
       this.execs.delete(execId)
+      this._releaseLock(exec.userId, exec.workspaceId, exec.lockRunId)
     }
   }
 

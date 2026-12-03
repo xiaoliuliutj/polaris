@@ -76,6 +76,8 @@ node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
 node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
 node scripts/smoke-approval.mjs   # 工具审批
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
+node scripts/smoke-locks.mjs      # 工作区写锁
+node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
 ```
 
 ## 认证与配对

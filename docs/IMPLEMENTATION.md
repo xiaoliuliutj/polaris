@@ -26,13 +26,14 @@
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
 | 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发 |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
-| Task | ✅ 可用 | 显式后台任务、状态查询、取消、结果投递 |
+| Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
+| 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝 |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
 | CLI 控制端 | ✅ 可用 | 登录/配对/聊天/历史/记忆/日程/任务/审批/定时任务 |
-| Android 天权 | 🧱 可编译骨架 | Compose 登录/会话/任务/日程/审批/设置、设备配对与原生工具；本机未编译 |
+| Android 天权 | 🧱 可编译骨架 | Compose 五页、设备配对、原生工具、前台服务托管 WS/DeviceClient；本机未编译 |
 | Jarvis 数据迁移 | ✅ 可用 | 会话/记忆/人设/日程/定时任务/文件/设置，支持 dry-run |
 | 安全/观测/计费 | ⏸ 暂缓 | 仅保留最小基础（令牌、0600、traceId、用量记录） |
 
@@ -162,7 +163,10 @@ devices.execStart(userId, msg, client)
 devices.unregister(conn)
 ```
 
-路由顺序：显式 target → 来源设备 → 第一个具备能力的在线设备 → 报错（`DEVICE_OFFLINE` / `DEVICE_CAPABILITY_MISSING`）。
+路由顺序：显式 target → 默认设备 → 来源设备 → 第一个具备能力的在线设备 → 报错（`DEVICE_OFFLINE` / `DEVICE_CAPABILITY_MISSING`）。
+
+`fs.write` / `exec.run` / `exec` 会按设备上报的 `workspaceId` 加写锁（60s TTL）；
+同一工作区并发写返回 `TASK_WORKSPACE_LOCKED`，调用结束/超时/断线自动释放。
 
 ### 3.4 会话（service/core/session-store.mjs）
 
@@ -212,6 +216,7 @@ conversation.runTurn({
 
 同一 `userId:sessionId` 串行执行；回合超时由 `agent.turnTimeoutMs` 控制。
 回合会创建 Run；每个模型调用/工具/审批写 Step；取消通过 `conversation.cancelRun(userId, runId)`。
+运行中插话通过 `conversation.instructRun(userId, runId, text)` 进入队列，在下一个步骤边界注入。
 
 ### 3.6 Run / Step（service/core/run-store.mjs）
 
@@ -242,12 +247,15 @@ scheduler.start/stop/tick/flush(userId)
 ### 3.8 Task（service/core/task-store + tasks.mjs）
 
 ```js
-taskService.create(userId, { prompt, brief, notify })
-taskService.cancel(userId, taskId)
-taskService.list/get
+taskService.create(userId, { prompt, brief, notify, autoResume })
+taskService.promote(userId, runId)   // 前台 Run → Task 投影
+taskService.resume(userId, taskId)   // interrupted/failed 重新执行
+taskService.cancel/list/get
+taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 ```
 
-当前 Task 与 Run 1:1，单进程后台执行；promote（前台转后台）与跨设备租约恢复尚未实现。
+当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。
+跨设备续跑与步骤级恢复尚未实现；`autoResume` 仅对手动恢复生效。
 
 ### 3.9 审批（service/core/approvals.mjs）
 
@@ -488,9 +496,11 @@ node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
 node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
 node scripts/smoke-approval.mjs   # 工具审批
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
+node scripts/smoke-locks.mjs      # 工作区写锁
+node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
 ```
 
-当前冒烟结果：`smoke` 14/14、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6。
+当前冒烟结果：`smoke` 14/14、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12。
 
 ### 7.5 构建 release / 部署 / 回滚
 
@@ -561,12 +571,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ## 9. 已知限制（按优先级）
 
 1. **模型不是真流式**：当前 provider 调用是完整响应，`text.delta` 按 120 字切块发送；后续在 adapter 内加 SSE。
-2. **Task 不是完整租约模型**：单进程后台执行，没有跨设备续跑、promote、pause/resume；Run 取消与重启扫描已实现。
-3. **工作区写锁未实现**：同一工作区并发写没有硬锁，只有设备侧路径校验。
+2. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有。
+3. **写锁是操作级**：按一次 `fs.write`/`exec.run`/`exec` 加锁，不是整个 Run 级；TTL 60s。
 4. **审批是内存态**：服务重启后未决审批丢失，对应 Run 会标中断。
 5. **调度使用进程本地时区**：`scheduler.timezone` 配置尚未真正生效（当前按服务器本地时区）。
 6. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
-7. **Android 前台服务未接管 WS**：UI/设备连接仍在 App 进程；服务只占位（通知渠道 + 前台生命周期）。
+7. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
 8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
 9. **Supervisor 控制口是 HTTP 127.0.0.1**：设计目标为本地 socket，后续可替换传输层，接口不变。
 10. **微信渠道未接**：仅保留适配器设计。
@@ -578,17 +588,18 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ### 2026-12-03 v0.3.0（全量功能框架）
 
 - 新增 `run-store`：Run/Step、取消、重启扫描 interrupted
-- 新增 `task-store` / `tasks`：显式后台任务、状态、取消、结果投递
+- 新增 `task-store` / `tasks`：显式后台任务、promote、租约心跳、恢复、取消、结果投递
+- 新增 `locks`：工作区写锁（fs.write / exec.run / exec，60s TTL）
 - 新增 `schedule-store` / `cron-store` / `delivery-store` / `scheduler`：日程、定时任务、离线投递、在线补发
 - 新增 `approvals`：高风险工具审批（HTTP + WS）
 - 新增 `files`：上传/下载/列表/归档 + `file.write` 工具
 - 新增 `usage-store`：逐轮用量记账与月度汇总
 - 新增 `auth` 邀请码注册；`persona` / `settings` API
 - 新增 PC Web 控制台 `web/`（会话/任务/日程/审批）
-- 扩展 Android：底部导航（会话/任务/日程/审批/设置）、设备配对、DeviceClient、原生工具（定位/短信/闹钟/通知）
+- 扩展 Android：底部导航（会话/任务/日程/审批/设置）、设备配对、DeviceClient、原生工具（定位/短信/闹钟/通知）、前台服务托管 WS/DeviceClient
 - 新增 `scripts/build-release.mjs`、`scripts/import-jarvis.mjs`
-- 新增冒烟：scheduler / approval / files；`smoke` 扩展到多用户与用量
-- 冒烟：14/14、7/7、11/11、6/6、6/6
+- 新增冒烟：scheduler / approval / files / locks / promote；`smoke` 扩展到多用户与用量
+- 冒烟：14/14、7/7、11/11、6/6、6/6、6/6、12/12
 
 ### 2026-12-03 v0.2.0（F1 核心）
 
