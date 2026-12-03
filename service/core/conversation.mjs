@@ -450,6 +450,7 @@ export class ConversationService {
       return { ok: false, runId, sessionId, error }
     } finally {
       clearTimeout(turnTimer)
+      this.devices?.releaseRun?.(userId, runId)
       this.activeRuns.delete(runId)
     }
   }

@@ -119,6 +119,7 @@ export class DeviceManager {
     const timeoutMs = Number(options.timeoutMs || DEFAULT_CALL_TIMEOUT_MS)
     const needsLock = WRITE_TOOLS.has(tool)
     const lockRunId = options.runId || callId
+    const holdLock = needsLock && !!options.runId
     if (needsLock && this.locks) {
       try {
         this.locks.acquire(userId, device.workspaceId, { runId: lockRunId, deviceId: device.id })
@@ -129,7 +130,7 @@ export class DeviceManager {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(callId)
-        this._releaseLock(userId, device.workspaceId, lockRunId)
+        if (!holdLock) this._releaseLock(userId, device.workspaceId, lockRunId)
         reject(makeError(ERROR_CODES.TOOL_TIMEOUT, `工具调用超时：${tool}`, { retryable: true }))
       }, timeoutMs)
       timer.unref?.()
@@ -142,13 +143,14 @@ export class DeviceManager {
         tool,
         workspaceId: needsLock ? device.workspaceId : null,
         lockRunId: needsLock ? lockRunId : null,
+        holdLock,
       })
       try {
         device.ws.send(JSON.stringify({ type: 'call', callId, tool, args }))
       } catch (err) {
         clearTimeout(timer)
         this.pending.delete(callId)
-        this._releaseLock(userId, device.workspaceId, lockRunId)
+        if (!holdLock) this._releaseLock(userId, device.workspaceId, lockRunId)
         reject(makeError(ERROR_CODES.DEVICE_OFFLINE, '设备连接已断开', { cause: err }))
       }
     })
@@ -159,12 +161,18 @@ export class DeviceManager {
     try { this.locks.release(userId, workspaceId, runId) } catch {}
   }
 
+  /** Run 结束时释放该 Run 持有的所有工作区锁。 */
+  releaseRun(userId, runId) {
+    if (!this.locks || !runId) return 0
+    return this.locks.releaseByRun(userId, runId)
+  }
+
   handleResult(conn, msg) {
     const p = this.pending.get(msg.callId)
     if (!p) return
     clearTimeout(p.timer)
     this.pending.delete(msg.callId)
-    this._releaseLock(p.userId, p.workspaceId, p.lockRunId)
+    if (!p.holdLock) this._releaseLock(p.userId, p.workspaceId, p.lockRunId)
     if (msg.ok) p.resolve(msg.data)
     else {
       p.reject(makeError(ERROR_CODES.TOOL_EXEC_FAILED, String(msg.error || '工具执行失败'), {

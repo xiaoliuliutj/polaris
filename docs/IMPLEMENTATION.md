@@ -166,7 +166,8 @@ devices.unregister(conn)
 路由顺序：显式 target → 默认设备 → 来源设备 → 第一个具备能力的在线设备 → 报错（`DEVICE_OFFLINE` / `DEVICE_CAPABILITY_MISSING`）。
 
 `fs.write` / `exec.run` / `exec` 会按设备上报的 `workspaceId` 加写锁（60s TTL）；
-同一工作区并发写返回 `TASK_WORKSPACE_LOCKED`，调用结束/超时/断线自动释放。
+Agent Run 持锁到 Run 结束，直接调用按单次操作释放；
+同一工作区并发写返回 `TASK_WORKSPACE_LOCKED`，超时/断线自动释放。
 
 ### 3.4 会话（service/core/session-store.mjs）
 
@@ -572,7 +573,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 1. **模型不是真流式**：当前 provider 调用是完整响应，`text.delta` 按 120 字切块发送；后续在 adapter 内加 SSE。
 2. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有。
-3. **写锁是操作级**：按一次 `fs.write`/`exec.run`/`exec` 加锁，不是整个 Run 级；TTL 60s。
+3. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
 4. **审批是内存态**：服务重启后未决审批丢失，对应 Run 会标中断。
 5. **调度使用进程本地时区**：`scheduler.timezone` 配置尚未真正生效（当前按服务器本地时区）。
 6. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
