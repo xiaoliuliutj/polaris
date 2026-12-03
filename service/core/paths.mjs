@@ -1,0 +1,114 @@
+/**
+ * 用户数据路径（唯一事实源）
+ *
+ * data/
+ *   auth/…
+ *   users/<uid>/
+ *     sessions/index.json
+ *     sessions/default.json
+ *     sessions/default.messages.jsonl
+ *     memory/long-term.jsonl
+ *     files/{inbox,outbox,sent,screenshots}
+ *     persona.md
+ *     mood.json
+ *     app/{settings.json,models.json,usage/}
+ *   users/<uid>/devices.json
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+
+export function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+export function usersDir(dataDir) {
+  return path.join(dataDir, 'users')
+}
+
+export function userDir(dataDir, userId) {
+  return path.join(usersDir(dataDir), userId)
+}
+
+export function sessionsDir(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'sessions')
+}
+
+export function sessionsIndexFile(dataDir, userId) {
+  return path.join(sessionsDir(dataDir, userId), 'index.json')
+}
+
+export function sessionMetaFile(dataDir, userId, sessionId) {
+  return path.join(sessionsDir(dataDir, userId), `${sessionId}.json`)
+}
+
+export function sessionMessagesFile(dataDir, userId, sessionId) {
+  return path.join(sessionsDir(dataDir, userId), `${sessionId}.messages.jsonl`)
+}
+
+export function sessionPromptFile(dataDir, userId, sessionId) {
+  return path.join(sessionsDir(dataDir, userId), `${sessionId}.prompt.json`)
+}
+
+export function memoryDir(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'memory')
+}
+
+export function memoryFile(dataDir, userId) {
+  return path.join(memoryDir(dataDir, userId), 'long-term.jsonl')
+}
+
+export function personaFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'persona.md')
+}
+
+export function moodFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'mood.json')
+}
+
+export function devicesFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'devices.json')
+}
+
+export function filesRoot(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'files')
+}
+
+export function inboxDir(dataDir, userId) {
+  return path.join(filesRoot(dataDir, userId), 'inbox')
+}
+
+export function outboxDir(dataDir, userId) {
+  return path.join(filesRoot(dataDir, userId), 'outbox')
+}
+
+export function sentDir(dataDir, userId) {
+  return path.join(filesRoot(dataDir, userId), 'outbox', 'sent')
+}
+
+export function screenshotsDir(dataDir, userId) {
+  return path.join(filesRoot(dataDir, userId), 'screenshots')
+}
+
+export function appDir(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'app')
+}
+
+export function usageDir(dataDir, userId) {
+  return path.join(appDir(dataDir, userId), 'usage')
+}
+
+export function ensureUserDirs(dataDir, userId) {
+  for (const dir of [
+    userDir(dataDir, userId),
+    sessionsDir(dataDir, userId),
+    memoryDir(dataDir, userId),
+    filesRoot(dataDir, userId),
+    inboxDir(dataDir, userId),
+    outboxDir(dataDir, userId),
+    sentDir(dataDir, userId),
+    screenshotsDir(dataDir, userId),
+    appDir(dataDir, userId),
+    usageDir(dataDir, userId),
+  ]) ensureDir(dir)
+}

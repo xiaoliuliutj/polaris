@@ -10,7 +10,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const ROOT = import.meta.dirname
@@ -58,6 +58,21 @@ function releasePath(rel) {
   return path.resolve(ROOT, rel || '.')
 }
 
+/** 部署前静态检查：语法/配置/入口。失败拒绝切换。 */
+function runPreflight(target = ROOT) {
+  try {
+    const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'preflight.mjs'), '--root', target], {
+      cwd: ROOT,
+      stdio: 'pipe',
+      timeout: 120000,
+    })
+    return { ok: true, text: out.toString().trim() }
+  } catch (err) {
+    const text = [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim().slice(0, 3000)
+    return { ok: false, text }
+  }
+}
+
 function healthCheck(timeoutMs = 1500) {
   return new Promise((resolve) => {
     const req = http.get({ host: HOST, port: PORT, path: '/health', timeout: timeoutMs }, (res) => {
@@ -88,7 +103,13 @@ function startChild() {
   const fd = fs.openSync(SERVICE_LOG, 'a')
   child = spawn(process.execPath, [entry], {
     cwd,
-    env: { ...process.env, HOST, PORT: String(PORT) },
+    env: {
+      ...process.env,
+      HOST,
+      PORT: String(PORT),
+      // 配置/数据固定在稳定根目录，不随 release 目录变化
+      POLARIS_CONFIG: process.env.POLARIS_CONFIG || path.join(ROOT, 'polaris.config.json'),
+    },
     stdio: ['ignore', fd, fd],
     windowsHide: true,
   })
@@ -163,6 +184,11 @@ async function deploy(dir) {
   const src = path.resolve(ROOT, dir)
   if (!fs.existsSync(path.join(src, 'service', 'index.mjs'))) {
     throw new Error('不是有效 release：缺少 service/index.mjs')
+  }
+  const check = runPreflight(src)
+  if (!check.ok) {
+    event('deploy_preflight_failed', { dir })
+    throw new Error('预检失败，拒绝部署：\n' + check.text)
   }
   const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const dest = path.join(RELEASES, id)

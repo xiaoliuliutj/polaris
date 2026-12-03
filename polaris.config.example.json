@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "instance": { "name": "polaris-local" },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 17780,
+    "controlHost": "127.0.0.1",
+    "controlPort": 17781,
+    "publicUrl": "",
+    "trustProxy": false
+  },
+  "paths": {
+    "dataDir": "data",
+    "releasesDir": "releases",
+    "logsDir": "logs"
+  },
+  "auth": {
+    "sessionTtlDays": 30,
+    "pairingTtlMinutes": 5,
+    "maxLoginAttempts": 5
+  },
+  "agent": {
+    "turnTimeoutMs": 600000,
+    "modelTimeoutMs": 120000,
+    "maxToolCalls": 100,
+    "maxHistoryMessages": 80,
+    "maxContextChars": 120000
+  },
+  "model": {
+    "provider": "mock",
+    "baseUrl": "",
+    "model": "mock-echo",
+    "apiKeyEnv": "POLARIS_MODEL_KEY",
+    "maxTokens": 2048,
+    "temperature": 0.7,
+    "timeoutMs": 120000,
+    "fallbackModels": []
+  },
+  "scheduler": {
+    "tickMs": 30000,
+    "timezone": "Asia/Shanghai",
+    "lateWindowMinutes": 120
+  },
+  "delivery": {
+    "queueMax": 1000,
+    "offlineTtlHours": 72
+  },
+  "storage": {
+    "dir": "data/artifacts",
+    "maxUploadMb": 50
+  },
+  "deploy": {
+    "source": "git",
+    "channel": "stable",
+    "keepReleases": 3,
+    "drainTimeoutMs": 60000,
+    "healthTimeoutMs": 30000
+  },
+  "compat": {
+    "minSupportedProtocol": 1
+  },
+  "limits": {
+    "maxActiveRuns": 3,
+    "maxActiveTasksPerDevice": 2,
+    "execTimeoutMs": 1800000,
+    "outputMaxBytes": 1048576,
+    "maxReadBytes": 262144,
+    "maxListEntries": 500
+  },
+  "security": {
+    "requireTls": false,
+    "rateLimitPerMinute": 120
+  },
+  "logging": {
+    "level": "info",
+    "rotateMb": 20,
+    "keepFiles": 10
+  }
+}

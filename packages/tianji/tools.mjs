@@ -1,0 +1,145 @@
+/**
+ * Tianji 工具实现（Windows 执行器）
+ *
+ * 短时原子工具：echo / sys.info / fs.list / fs.read / fs.write / exec.run
+ * 长时执行会话在 exec.mjs。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+
+export const TIANJI_CAPS = ['echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run']
+
+function hashOf(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return
+  if (process.platform === 'win32') {
+    try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }) } catch {}
+  } else {
+    try { child.kill('SIGKILL') } catch {}
+  }
+}
+
+export function createTools({ workspace, limits }) {
+  const maxReadBytes = limits.maxReadBytes
+  const maxOutputBytes = limits.maxOutputBytes
+  const maxListEntries = limits.maxListEntries
+
+  function safePath(p) {
+    const abs = path.resolve(workspace, p || '.')
+    const rel = path.relative(workspace, abs)
+    if (rel === '') return abs
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('PATH_OUTSIDE_WORKSPACE')
+    return abs
+  }
+
+  function listDir(args) {
+    const abs = safePath(args.path || '.')
+    const entries = fs.readdirSync(abs, { withFileTypes: true }).slice(0, maxListEntries)
+    return {
+      path: path.relative(workspace, abs) || '.',
+      entries: entries.map((e) => {
+        const full = path.join(abs, e.name)
+        let size = null
+        try { size = fs.statSync(full).size } catch {}
+        return { name: e.name, type: e.isDirectory() ? 'dir' : 'file', size }
+      }),
+    }
+  }
+
+  function readFile(args) {
+    const abs = safePath(args.path)
+    const buf = fs.readFileSync(abs)
+    if (buf.length > maxReadBytes) {
+      throw new Error(`FILE_TOO_LARGE（${buf.length} bytes > ${maxReadBytes}）`)
+    }
+    return { path: path.relative(workspace, abs), size: buf.length, hash: hashOf(buf), content: buf.toString('utf8') }
+  }
+
+  function writeFile(args) {
+    const abs = safePath(args.path)
+    const content = String(args.content ?? '')
+    const buf = Buffer.from(content, 'utf8')
+    if (args.expectedHash) {
+      let currentHash = null
+      try { currentHash = hashOf(fs.readFileSync(abs)) } catch {}
+      if (currentHash !== args.expectedHash) {
+        throw new Error(`HASH_CONFLICT（当前: ${currentHash || '不存在'}）`)
+      }
+    }
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, buf)
+    return { path: path.relative(workspace, abs), bytes: buf.length, hash: hashOf(buf) }
+  }
+
+  function execRun(args) {
+    return new Promise((resolve) => {
+      const cmd = String(args.cmd || '')
+      if (!cmd) return resolve({ code: null, error: 'EMPTY_COMMAND' })
+      const cwd = safePath(args.cwd || '.')
+      const timeoutMs = Math.min(Number(args.timeoutMs) || 120000, 30 * 60 * 1000)
+      const child = spawn(cmd, { shell: true, cwd, env: process.env, windowsHide: true })
+      let stdout = ''
+      let stderr = ''
+      let bytes = 0
+      let timedOut = false
+      let overflow = false
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true
+        killTree(child)
+      }, timeoutMs)
+
+      const collect = (chunk, target) => {
+        if (overflow) return
+        bytes += chunk.length
+        const room = maxOutputBytes - (stdout.length + stderr.length)
+        if (room <= 0) {
+          overflow = true
+          return
+        }
+        const text = chunk.toString('utf8')
+        if (target === 'out') stdout += text.slice(0, room)
+        else stderr += text.slice(0, room)
+      }
+
+      child.stdout.on('data', (c) => collect(c, 'out'))
+      child.stderr.on('data', (c) => collect(c, 'err'))
+      child.on('error', (err) => {
+        clearTimeout(timeoutTimer)
+        resolve({ code: null, stdout, stderr: stderr + '\n' + err.message, timedOut, overflow, bytes })
+      })
+      child.on('close', (code, signal) => {
+        clearTimeout(timeoutTimer)
+        resolve({ code, signal, stdout, stderr, timedOut, overflow, bytes })
+      })
+    })
+  }
+
+  async function handleTool(msg) {
+    const { tool, args = {} } = msg
+    if (tool === 'echo') return { echo: args }
+    if (tool === 'sys.info') {
+      return {
+        platform: process.platform,
+        arch: process.arch,
+        node: process.version,
+        pid: process.pid,
+        hostname: os.hostname(),
+        uptimeSec: Math.round(os.uptime()),
+        workspace,
+      }
+    }
+    if (tool === 'fs.list') return listDir(args)
+    if (tool === 'fs.read') return readFile(args)
+    if (tool === 'fs.write') return writeFile(args)
+    if (tool === 'exec.run') return execRun(args)
+    throw new Error('UNKNOWN_TOOL')
+  }
+
+  return { handleTool, safePath, killTree }
+}

@@ -1,0 +1,176 @@
+/**
+ * Polaris 配置加载与校验（P0 契约 §6）
+ *
+ * 优先级：环境变量 POLARIS_CONFIG（文件路径）> 配置文件 > 内置默认值。
+ * 密钥不写在主配置里：apiKey 只允许从环境变量读取；文件版密钥留给后续 credentials.json。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { ERROR_CODES, makeError } from './errors.mjs'
+
+export const CONFIG_VERSION = 1
+
+export const DEFAULT_CONFIG = Object.freeze({
+  version: CONFIG_VERSION,
+  instance: { name: 'polaris' },
+  server: {
+    host: '127.0.0.1',
+    port: 17780,
+    controlHost: '127.0.0.1',
+    controlPort: 17781,
+    publicUrl: '',
+    trustProxy: false,
+  },
+  paths: {
+    dataDir: 'data',
+    releasesDir: 'releases',
+    logsDir: 'logs',
+  },
+  auth: {
+    sessionTtlDays: 30,
+    pairingTtlMinutes: 5,
+    maxLoginAttempts: 5,
+  },
+  agent: {
+    turnTimeoutMs: 600000,
+    modelTimeoutMs: 120000,
+    maxToolCalls: 100,
+    maxHistoryMessages: 80,
+    maxContextChars: 120000,
+  },
+  model: {
+    provider: 'mock',
+    baseUrl: '',
+    model: 'mock-echo',
+    apiKeyEnv: 'POLARIS_MODEL_KEY',
+    maxTokens: 2048,
+    temperature: 0.7,
+    timeoutMs: 120000,
+    fallbackModels: [],
+  },
+  scheduler: {
+    tickMs: 30000,
+    timezone: 'Asia/Shanghai',
+    lateWindowMinutes: 120,
+  },
+  delivery: {
+    queueMax: 1000,
+    offlineTtlHours: 72,
+  },
+  storage: {
+    dir: 'data/artifacts',
+    maxUploadMb: 50,
+  },
+  deploy: {
+    source: 'git',
+    channel: 'stable',
+    keepReleases: 3,
+    drainTimeoutMs: 60000,
+    healthTimeoutMs: 30000,
+  },
+  compat: {
+    minSupportedProtocol: 1,
+  },
+  limits: {
+    maxActiveRuns: 3,
+    maxActiveTasksPerDevice: 2,
+    execTimeoutMs: 1800000,
+    outputMaxBytes: 1048576,
+    maxReadBytes: 262144,
+    maxListEntries: 500,
+  },
+  security: {
+    requireTls: false,
+    rateLimitPerMinute: 120,
+  },
+  logging: {
+    level: 'info',
+    rotateMb: 20,
+    keepFiles: 10,
+  },
+})
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+
+export function deepMerge(base, patch) {
+  if (!isPlainObject(patch)) return structuredClone(base)
+  const out = isPlainObject(base) ? { ...base } : {}
+  for (const [key, value] of Object.entries(patch)) {
+    if (isPlainObject(value) && isPlainObject(out[key])) out[key] = deepMerge(out[key], value)
+    else out[key] = value
+  }
+  return out
+}
+
+export function loadConfig(root, env = process.env) {
+  const file = env.POLARIS_CONFIG
+    ? path.resolve(env.POLARIS_CONFIG)
+    : path.join(root, 'polaris.config.json')
+
+  let raw = {}
+  if (fs.existsSync(file)) {
+    try {
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    } catch (err) {
+      throw makeError(ERROR_CODES.DEPLOY_CONFIG_INVALID, `配置文件解析失败：${path.basename(file)}`, {
+        details: { path: file, reason: err.message },
+      })
+    }
+  }
+
+  const config = deepMerge(DEFAULT_CONFIG, raw)
+  const errors = validateConfig(config)
+  if (errors.length) {
+    throw makeError(ERROR_CODES.DEPLOY_CONFIG_INVALID, '配置校验失败', { details: { errors } })
+  }
+
+  // 部署后 release 目录会变，但配置与数据必须留在稳定根目录。
+  // 因此以配置文件所在目录为根，而不是以代码 release 目录为根。
+  const baseRoot = env.POLARIS_CONFIG ? path.dirname(file) : root
+  config._file = file
+  config._root = baseRoot
+  config._dataDir = path.resolve(baseRoot, config.paths.dataDir)
+  config._releasesDir = path.resolve(baseRoot, config.paths.releasesDir)
+  config._logsDir = path.resolve(baseRoot, config.paths.logsDir)
+  return config
+}
+
+function intInRange(value, min, max) {
+  return Number.isInteger(value) && value >= min && value <= max
+}
+
+export function validateConfig(config) {
+  const errors = []
+
+  if (!intInRange(config.server.port, 1, 65535)) errors.push('server.port 必须是 1~65535 的整数')
+  if (!intInRange(config.server.controlPort, 1, 65535)) errors.push('server.controlPort 必须是 1~65535 的整数')
+  if (!['mock', 'anthropic', 'openai'].includes(config.model.provider)) {
+    errors.push('model.provider 必须是 mock | anthropic | openai')
+  }
+  if (config.model.provider !== 'mock' && !config.model.model) {
+    errors.push('非 mock 模式必须填写 model.model')
+  }
+  if (config.model.provider !== 'mock' && !config.model.baseUrl) {
+    errors.push('非 mock 模式必须填写 model.baseUrl')
+  }
+  if (!intInRange(config.agent.maxToolCalls, 1, 1000)) errors.push('agent.maxToolCalls 必须是 1~1000')
+  if (!intInRange(config.agent.turnTimeoutMs, 1000, 3600000)) errors.push('agent.turnTimeoutMs 必须是 1s~1h')
+  if (!['git', 'artifact'].includes(config.deploy.source)) errors.push('deploy.source 必须是 git | artifact')
+  if (!['stable', 'latest'].includes(config.deploy.channel)) errors.push('deploy.channel 必须是 stable | latest')
+  if (!intInRange(config.deploy.keepReleases, 1, 100)) errors.push('deploy.keepReleases 必须是 1~100')
+  if (!intInRange(config.compat.minSupportedProtocol, 1, 999)) errors.push('compat.minSupportedProtocol 必须是正整数')
+  if (!intInRange(config.limits.maxActiveRuns, 1, 100)) errors.push('limits.maxActiveRuns 必须是 1~100')
+  if (!intInRange(config.limits.execTimeoutMs, 1000, 24 * 3600000)) errors.push('limits.execTimeoutMs 超出范围')
+  if (!intInRange(config.limits.outputMaxBytes, 1024, 100 * 1024 * 1024)) errors.push('limits.outputMaxBytes 超出范围')
+
+  return errors
+}
+
+/** 解析模型 API Key：只从环境变量读，避免密钥进主配置。 */
+export function resolveModelKey(config, env = process.env) {
+  if (config.model.provider === 'mock') return null
+  const key = env[config.model.apiKeyEnv || 'POLARIS_MODEL_KEY'] || ''
+  return key || null
+}

@@ -6,3 +6,21 @@ test-release/
 bad-release/
 test-workspace/
 test-auth/
+
+# 本地配置与密钥（模板保留）
+polaris.config.local.json
+config/credentials.json
+config/*.secret.json
+*.key
+
+# Android
+packages/tianquan/android/.gradle/
+packages/tianquan/android/build/
+packages/tianquan/android/app/build/
+packages/tianquan/android/local.properties
+*.apk
+*.aab
+
+# 系统
+.DS_Store
+Thumbs.db

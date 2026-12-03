@@ -55,6 +55,10 @@ async function api(pathname, { method = 'GET', body, auth = true } = {}) {
   return { status: res.status, json }
 }
 
+function errText(json) {
+  return json?.error?.message || json?.error || 'unknown'
+}
+
 function parseToolArgs(tool, rest) {
   if (tool === 'fs.read') return { path: rest[0] || '.' }
   if (tool === 'fs.write') {
@@ -85,10 +89,10 @@ async function cmdSetup(username, password) {
   }
   const { json } = await api('/api/setup', { method: 'POST', body: { username, password }, auth: false })
   if (!json.ok) {
-    console.error('初始化失败：', json.error)
+    console.error('初始化失败：', errText(json))
     process.exit(2)
   }
-  saveUser({ token: json.token, user: json.user })
+  saveUser({ token: json.data.token, user: json.data.user })
   console.log('初始化完成喵，已保存登录令牌。')
 }
 
@@ -99,10 +103,10 @@ async function cmdLogin(username, password) {
   }
   const { json } = await api('/api/login', { method: 'POST', body: { username, password }, auth: false })
   if (!json.ok) {
-    console.error('登录失败：', json.error)
+    console.error('登录失败：', errText(json))
     process.exit(2)
   }
-  saveUser({ token: json.token, user: json.user })
+  saveUser({ token: json.data.token, user: json.data.user })
   console.log('登录成功喵。')
 }
 
@@ -115,10 +119,10 @@ async function cmdLogout() {
 async function cmdMe() {
   const { json } = await api('/api/me')
   if (!json.ok) {
-    console.error('未登录或令牌失效：', json.error)
+    console.error('未登录或令牌失效：', errText(json))
     process.exit(2)
   }
-  console.log('当前用户：', json.user.username, '(' + json.user.role + ')')
+  console.log('当前用户：', json.data.user.username, '(' + json.data.user.role + ')')
 }
 
 async function cmdPair(code) {
@@ -128,24 +132,25 @@ async function cmdPair(code) {
   }
   const { json } = await api('/api/pair/claim', { method: 'POST', body: { code: code.toUpperCase() } })
   if (!json.ok) {
-    console.error('配对失败：', json.error)
+    console.error('配对失败：', errText(json))
     process.exit(2)
   }
-  console.log('配对成功喵！设备：', json.deviceName, 'ID：', json.deviceId)
+  console.log('配对成功喵！设备：', json.data.deviceName, 'ID：', json.data.deviceId)
 }
 
 async function cmdDevices() {
   const { json } = await api('/api/devices')
   if (!json.ok) {
-    console.error('获取设备失败：', json.error)
+    console.error('获取设备失败：', errText(json))
     process.exit(2)
   }
-  if (!json.devices.length) {
+  const devices = json.data.devices || []
+  if (!devices.length) {
     console.log('还没有配对的设备喵。')
     return
   }
   console.log('设备列表：')
-  for (const d of json.devices) console.log(`  - ${d.id} (${d.name}) paired=${d.pairedAt} lastSeen=${d.lastSeen || '-'}`)
+  for (const d of devices) console.log(`  - ${d.id} (${d.name}) online=${!!d.online} paired=${d.pairedAt || '-'} lastSeen=${d.lastSeen || '-'}`)
 }
 
 // ---- WS 命令 ----
@@ -259,6 +264,94 @@ function execMain(cancelAfter, cmd, timeoutMs = 120000) {
   }, 180000)
 }
 
+function chatMain(text) {
+  const user = requireLogin()
+  let finished = false
+  const ws = wsConnect(user.token, {
+    onAuthed: (sock) => {
+      const requestId = crypto.randomUUID()
+      const messageId = crypto.randomUUID()
+      sock.send(JSON.stringify({
+        type: 'chat.send',
+        requestId,
+        messageId,
+        text,
+      }))
+    },
+    onMessage: (_sock, msg) => {
+      if (msg.type === 'turn.started') {
+        console.log('[turn] started')
+        return
+      }
+      if (msg.type === 'text.delta') {
+        process.stdout.write(msg.text)
+        return
+      }
+      if (msg.type === 'tool.call') {
+        console.log(`\n[tool] ${msg.name} ${JSON.stringify(msg.args || {})}`)
+        return
+      }
+      if (msg.type === 'tool.result') {
+        console.log(`[tool] ${msg.ok ? 'ok' : 'failed'} ${msg.summary || msg.error?.message || ''}`)
+        return
+      }
+      if (msg.type === 'turn.finished') {
+        finished = true
+        console.log(`\n[done] tools=${msg.toolCalls || 0} elapsed=${msg.elapsedMs || 0}ms`)
+        process.exit(0)
+      }
+      if (msg.type === 'turn.failed') {
+        finished = true
+        console.error(`\n[failed] ${msg.error?.code}: ${msg.error?.message}`)
+        process.exit(2)
+      }
+    },
+  })
+
+  setTimeout(() => {
+    if (finished) return
+    console.error('\n[chat] 客户端超时')
+    try { ws.close() } catch {}
+    process.exit(1)
+  }, 300000)
+}
+
+async function historyMain(limit = 20) {
+  const { json } = await api(`/api/session/history?limit=${encodeURIComponent(limit)}`)
+  if (!json.ok) {
+    console.error('读取历史失败：', errText(json))
+    process.exit(2)
+  }
+  for (const m of json.data.messages || []) {
+    const who = m.type === 'user' ? '你' : m.type === 'assistant' ? 'Polaris' : m.type
+    console.log(`#${m.seq} [${who}] ${String(m.text || '').slice(0, 500)}`)
+  }
+}
+
+async function memoryMain(sub, rest) {
+  if (sub === 'add') {
+    const type = rest[0] || 'fact'
+    const content = rest.slice(1).join(' ')
+    if (!content) {
+      console.error('用法: cli.mjs memory add <type> <content>')
+      process.exit(1)
+    }
+    const { json } = await api('/api/memory', { method: 'POST', body: { type, content } })
+    if (!json.ok) {
+      console.error('写入失败：', errText(json))
+      process.exit(2)
+    }
+    console.log('已写入记忆：', json.data.id)
+    return
+  }
+  const { json } = await api('/api/memory')
+  if (!json.ok) {
+    console.error('读取记忆失败：', errText(json))
+    process.exit(2)
+  }
+  for (const m of json.data.items || []) console.log(`- [${m.type}] ${m.content}`)
+}
+
 // ---- 分发 ----
 const [cmd, ...rest] = argv
 switch (cmd) {
@@ -268,6 +361,17 @@ switch (cmd) {
   case 'me': await cmdMe(); break
   case 'pair': await cmdPair(rest[0]); break
   case 'devices': await cmdDevices(); break
+  case 'chat': {
+    const text = rest.join(' ')
+    if (!text) {
+      console.error('用法: cli.mjs chat "<消息>"')
+      process.exit(1)
+    }
+    chatMain(text)
+    break
+  }
+  case 'history': await historyMain(Number(rest[0]) || 20); break
+  case 'memory': await memoryMain(rest[0], rest.slice(1)); break
   case 'exec': {
     let cancelAfter = 0
     let timeoutMs = 120000

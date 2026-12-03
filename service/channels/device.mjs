@@ -1,0 +1,103 @@
+/**
+ * /ws/device：设备通道
+ *
+ * 认证：首条消息 { type:'auth', token: 设备令牌 }
+ * 握手：{ type:'hello', deviceId, name, caps, protocol }
+ * 工具：call → result
+ * 执行：exec.start / exec.* → exec.stdout/stderr/exit
+ */
+import { PROTOCOL_VERSION, MSG } from '../../packages/shared/protocol.mjs'
+
+const AUTH_TIMEOUT_MS = 5000
+
+export function attachDeviceChannel({ conn, auth, devices, events }) {
+  let authed = false
+  let deviceId = null
+  let userId = null
+
+  const timer = setTimeout(() => {
+    if (!authed) conn.close()
+  }, AUTH_TIMEOUT_MS)
+
+  const send = (type, data = {}) => {
+    try { conn.send(JSON.stringify({ type, ...data })) } catch {}
+  }
+
+  conn.on('message', (text) => {
+    let msg
+    try { msg = JSON.parse(text) } catch { return }
+
+    if (!authed) {
+      if (msg.type !== MSG.AUTH || !msg.token) {
+        send(MSG.AUTH_ERROR, { error: 'AUTH_REQUIRED' })
+        conn.close()
+        return
+      }
+      const record = auth.findDeviceByToken(msg.token)
+      if (!record) {
+        send(MSG.AUTH_ERROR, { error: 'BAD_DEVICE_TOKEN' })
+        conn.close()
+        return
+      }
+      authed = true
+      clearTimeout(timer)
+      userId = record.userId
+      deviceId = record.deviceId
+      send(MSG.AUTH_OK, { userId, deviceId })
+      return
+    }
+
+    if (msg.type === MSG.HELLO) {
+      if (String(msg.deviceId || '') !== deviceId) {
+        send(MSG.ERROR, { error: 'DEVICE_ID_MISMATCH' })
+        return
+      }
+      devices.register(conn, {
+        userId,
+        deviceId,
+        name: msg.name || deviceId,
+        caps: msg.caps || [],
+        platform: msg.platform || '',
+      })
+      auth.touchDevice(userId, deviceId)
+      send(MSG.HELLO_ACK, {
+        deviceId,
+        server: 'tianshu',
+        protocol: PROTOCOL_VERSION,
+        minSupportedProtocol: 1,
+      })
+      events.emit(userId, MSG.DEVICE_LIST, { devices: devices.list(userId) })
+      return
+    }
+
+    if (msg.type === MSG.HEARTBEAT) {
+      devices.touch(conn)
+      auth.touchDevice(userId, deviceId)
+      send(MSG.HEARTBEAT_ACK, { ts: Date.now() })
+      return
+    }
+
+    if (msg.type === MSG.RESULT) {
+      devices.handleResult(conn, msg)
+      return
+    }
+
+    if (
+      msg.type === MSG.EXEC_STARTED ||
+      msg.type === MSG.EXEC_STDOUT ||
+      msg.type === MSG.EXEC_STDERR ||
+      msg.type === MSG.EXEC_EXIT ||
+      msg.type === MSG.EXEC_STATUS
+    ) {
+      devices.handleExecEvent(conn, msg)
+    }
+  })
+
+  conn.on('close', () => {
+    clearTimeout(timer)
+    if (authed) {
+      devices.unregister(conn)
+      events.emit(userId, MSG.DEVICE_LIST, { devices: devices.list(userId) })
+    }
+  })
+}

@@ -1,13 +1,20 @@
 {
   "name": "polaris",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Polaris — 云端常驻的个人 AI 核心（原型）",
+  "description": "Polaris — 云端常驻的个人 AI 核心",
   "bin": { "polaris": "./polaris.mjs" },
+  "engines": { "node": ">=22" },
   "scripts": {
     "start": "node polaris.mjs start",
+    "stop": "node polaris.mjs stop",
     "status": "node polaris.mjs status",
-    "deploy": "node polaris.mjs deploy"
+    "restart": "node polaris.mjs restart",
+    "deploy": "node polaris.mjs deploy",
+    "rollback": "node polaris.mjs rollback",
+    "preflight": "node scripts/preflight.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "import:jarvis": "node scripts/import-jarvis.mjs"
   }
 }

@@ -1,0 +1,282 @@
+/**
+ * 对话编排：一轮用户消息 → 模型 → 工具循环 → 落盘 → 事件
+ *
+ * 模块边界：
+ *   - 模型调用：model.mjs
+ *   - 工具执行：tools.mjs
+ *   - 存储：session-store / memory-store
+ *   - 事件：调用方注入 emit(userId, event, data)
+ *
+ * 同一会话串行执行，避免两个回合同时改上下文。
+ */
+import { ERROR_CODES, AppError, makeError, toAppError } from '../../packages/shared/errors.mjs'
+import { newId, newTraceId } from '../../packages/shared/ids.mjs'
+import { buildSystemPrompt } from './prompt.mjs'
+
+const MAX_TOOL_RESULT_CHARS = 6000
+
+function safeJson(value, max = MAX_TOOL_RESULT_CHARS) {
+  let text
+  try { text = typeof value === 'string' ? value : JSON.stringify(value) } catch { text = String(value) }
+  return text.length > max ? text.slice(0, max) + `\n…[已截断，共 ${text.length} 字]` : text
+}
+
+function toModelMessages(messages) {
+  const out = []
+  for (const m of messages) {
+    if (m.type === 'system') continue
+    if (m.type === 'tool') {
+      out.push({ role: 'tool', toolCallId: m.toolCallId, name: m.toolName, content: m.text })
+      continue
+    }
+    if (m.type === 'assistant') {
+      out.push({
+        role: 'assistant',
+        content: m.text,
+        toolCalls: m.meta?.toolCalls || [],
+      })
+      continue
+    }
+    out.push({ role: 'user', content: m.text })
+  }
+  return out
+}
+
+function chunkText(text, size = 120) {
+  const chunks = []
+  for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size))
+  return chunks
+}
+
+export class ConversationService {
+  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, emit }) {
+    this.config = config
+    this.root = root
+    this.dataDir = dataDir
+    this.sessions = sessions
+    this.memory = memory
+    this.model = model
+    this.tools = tools
+    this.devices = devices
+    this.emit = emit || (() => {})
+    this.queues = new Map()
+  }
+
+  runTurn(input) {
+    const sessionId = input.sessionId || 'default'
+    const key = `${input.userId}:${sessionId}`
+    const prev = this.queues.get(key) || Promise.resolve()
+    const current = prev
+      .catch(() => {})
+      .then(() => this._runTurn({ ...input, sessionId }))
+    this.queues.set(key, current)
+    current.finally(() => {
+      if (this.queues.get(key) === current) this.queues.delete(key)
+    }).catch(() => {})
+    return current
+  }
+
+  async _runTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
+    const runId = newId('run')
+    const traceId = newTraceId()
+    const startedAt = Date.now()
+    const meta = this.sessions.get(userId, sessionId)
+
+    const userMessage = this.sessions.append(userId, sessionId, {
+      type: 'user',
+      role: 'user',
+      text: String(text || ''),
+      messageId: messageId || null,
+      sourceDevice: sourceDevice || null,
+    })
+
+    this.emit(userId, 'turn.started', {
+      runId,
+      traceId,
+      sessionId,
+      message: userMessage,
+    })
+
+    const controller = new AbortController()
+    const turnTimer = setTimeout(() => controller.abort(new Error('TURN_TIMEOUT')), this.config.agent.turnTimeoutMs)
+    turnTimer.unref?.()
+
+    const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    let toolCallCount = 0
+    let finalText = ''
+    let lastAssistant = null
+
+    try {
+      const history = this.sessions.history(userId, sessionId, {
+        limit: this.config.agent.maxHistoryMessages,
+      })
+      const modelMessages = toModelMessages(history)
+
+      while (toolCallCount <= this.config.agent.maxToolCalls) {
+        if (controller.signal.aborted) throw makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
+
+        const system = buildSystemPrompt({
+          root: this.root,
+          dataDir: this.dataDir,
+          userId,
+          memoryText: this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) }),
+          toolHints: this.tools.hints(userId),
+          devices: this.devices.snapshot(userId),
+          channel,
+        })
+
+        const result = await this.model.complete({
+          system,
+          messages: modelMessages,
+          tools: this.tools.schemas(),
+          signal: controller.signal,
+        })
+        usage.input += result.usage?.input || 0
+        usage.output += result.usage?.output || 0
+        usage.cacheRead += result.usage?.cacheRead || 0
+        usage.cacheWrite += result.usage?.cacheWrite || 0
+
+        const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
+        const textOut = cleaned.text
+        if (textOut) {
+          finalText = textOut
+          for (const chunk of chunkText(textOut)) {
+            this.emit(userId, 'text.delta', { runId, sessionId, text: chunk })
+          }
+        }
+
+        if (result.toolCalls?.length) {
+          lastAssistant = this.sessions.append(userId, sessionId, {
+            type: 'assistant',
+            role: 'assistant',
+            text: textOut,
+            meta: {
+              runId,
+              toolCalls: result.toolCalls,
+              usage: { ...usage },
+            },
+          })
+          modelMessages.push({
+            role: 'assistant',
+            content: textOut,
+            toolCalls: result.toolCalls,
+          })
+
+          for (const call of result.toolCalls) {
+            toolCallCount += 1
+            if (toolCallCount > this.config.agent.maxToolCalls) {
+              throw makeError(ERROR_CODES.RUN_LIMIT_EXCEEDED, '工具调用次数超过上限', {
+                details: { maxToolCalls: this.config.agent.maxToolCalls },
+              })
+            }
+            this.emit(userId, 'tool.call', {
+              runId,
+              sessionId,
+              callId: call.id,
+              name: call.name,
+              args: call.args || {},
+            })
+
+            let toolResult
+            try {
+              toolResult = await this.tools.execute(call.name, call.args || {}, {
+                userId,
+                sessionId,
+                sourceDevice,
+                messageId,
+                runId,
+              })
+              const summary = safeJson(toolResult.data)
+              this.sessions.append(userId, sessionId, {
+                type: 'tool',
+                role: 'tool',
+                text: summary,
+                toolCallId: call.id,
+                toolName: call.name,
+                meta: { runId },
+              })
+              modelMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: summary })
+              this.emit(userId, 'tool.result', {
+                runId,
+                sessionId,
+                callId: call.id,
+                name: call.name,
+                ok: true,
+                summary: summary.slice(0, 500),
+              })
+            } catch (err) {
+              const appErr = toAppError(err)
+              const summary = `${appErr.code}: ${appErr.message}`
+              this.sessions.append(userId, sessionId, {
+                type: 'tool',
+                role: 'tool',
+                text: summary,
+                toolCallId: call.id,
+                toolName: call.name,
+                meta: { runId, error: appErr.toJSON(traceId) },
+              })
+              modelMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: summary })
+              this.emit(userId, 'tool.result', {
+                runId,
+                sessionId,
+                callId: call.id,
+                name: call.name,
+                ok: false,
+                error: appErr.toJSON(traceId),
+              })
+            }
+          }
+          continue
+        }
+
+        // 无工具调用：落盘最终回复并结束
+        if (!lastAssistant || textOut) {
+          lastAssistant = this.sessions.append(userId, sessionId, {
+            type: 'assistant',
+            role: 'assistant',
+            text: textOut,
+            meta: { runId, usage: { ...usage } },
+          })
+        }
+        break
+      }
+
+      if (toolCallCount > this.config.agent.maxToolCalls) {
+        throw makeError(ERROR_CODES.RUN_LIMIT_EXCEEDED, '工具调用次数超过上限')
+      }
+
+      const finished = {
+        runId,
+        sessionId,
+        message: lastAssistant,
+        usage,
+        elapsedMs: Date.now() - startedAt,
+        toolCalls: toolCallCount,
+      }
+      this.emit(userId, 'turn.finished', finished)
+      return { ok: true, ...finished }
+    } catch (err) {
+      const appErr = err instanceof AppError
+        ? err
+        : controller.signal.aborted
+          ? makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
+          : toAppError(err)
+      const error = appErr.toJSON(traceId)
+      this.sessions.append(userId, sessionId, {
+        type: 'system',
+        role: 'system',
+        text: `回合失败：${appErr.code} ${appErr.message}`,
+        meta: { runId, error },
+      })
+      this.emit(userId, 'turn.failed', {
+        runId,
+        sessionId,
+        error,
+        elapsedMs: Date.now() - startedAt,
+      })
+      return { ok: false, runId, sessionId, error }
+    } finally {
+      clearTimeout(turnTimer)
+    }
+  }
+}

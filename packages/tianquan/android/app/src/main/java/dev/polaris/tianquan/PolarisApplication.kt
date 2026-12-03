@@ -1,0 +1,18 @@
+package dev.polaris.tianquan
+
+import android.app.Application
+import dev.polaris.tianquan.data.AppPrefs
+import dev.polaris.tianquan.net.PolarisClient
+
+class PolarisApplication : Application() {
+    lateinit var prefs: AppPrefs
+        private set
+    lateinit var client: PolarisClient
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = AppPrefs(this)
+        client = PolarisClient(prefs)
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Polaris</string>
+    <string name="notify_channel_name">Polaris 后台服务</string>
+    <string name="notify_channel_desc">保持与天枢的连接，接收任务与提醒</string>
+</resources>
