@@ -10,6 +10,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
+import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -241,7 +242,40 @@ async function status() {
   }
 }
 
-// ---- 控制接口（仅绑定 127.0.0.1） ----
+function controlSocketPath() {
+  if (CONFIG.server.controlSocket) return path.resolve(ROOT, CONFIG.server.controlSocket)
+  if (process.platform === 'win32') {
+    const name = CONFIG.instance?.name || 'polaris'
+    return `\\\\.\\pipe\\${name}-control`
+  }
+  return path.join(DATA, 'control.sock')
+}
+
+async function handleControl(method, params = {}) {
+  switch (method) {
+    case 'status':
+      return status()
+    case 'restart':
+      return { health: await restart() }
+    case 'rollback':
+      return rollback()
+    case 'deploy':
+      if (!params.dir) throw new Error('缺少 dir')
+      return deploy(params.dir)
+    case 'stop':
+      setTimeout(async () => {
+        await stopChild()
+        cleanupSocket()
+        event('supervisor_stop')
+        process.exit(0)
+      }, 100).unref()
+      return { stopping: true }
+    default:
+      throw new Error('unknown_method')
+  }
+}
+
+// ---- 控制接口：本地 socket（首选）+ HTTP 127.0.0.1（兼容） ----
 function readBody(req) {
   return new Promise((resolve) => {
     let body = ''
@@ -259,18 +293,16 @@ const control = http.createServer(async (req, res) => {
   }
   const url = req.url || '/'
   try {
-    if (req.method === 'GET' && url === '/status') return send(200, { ok: true, ...(await status()) })
-    if (req.method === 'POST' && url === '/restart') return send(200, { ok: true, health: await restart() })
-    if (req.method === 'POST' && url === '/rollback') return send(200, { ok: true, ...(await rollback()) })
+    if (req.method === 'GET' && url === '/status') return send(200, { ok: true, ...(await handleControl('status')) })
+    if (req.method === 'POST' && url === '/restart') return send(200, { ok: true, ...(await handleControl('restart')) })
+    if (req.method === 'POST' && url === '/rollback') return send(200, { ok: true, ...(await handleControl('rollback')) })
     if (req.method === 'POST' && url === '/deploy') {
-      const { dir } = await readBody(req)
-      if (!dir) return send(400, { ok: false, error: '缺少 dir' })
-      return send(200, { ok: true, ...(await deploy(dir)) })
+      const body = await readBody(req)
+      return send(200, { ok: true, ...(await handleControl('deploy', body)) })
     }
     if (req.method === 'POST' && url === '/stop') {
-      send(200, { ok: true, stopping: true })
-      setTimeout(async () => { await stopChild(); event('supervisor_stop'); process.exit(0) }, 100).unref()
-      return
+      const result = await handleControl('stop')
+      return send(200, { ok: true, ...result })
     }
     send(404, { ok: false, error: 'not_found' })
   } catch (err) {
@@ -287,9 +319,50 @@ startChild()
 control.listen(CONTROL_PORT, '127.0.0.1', () => log('[supervisor] control on 127.0.0.1:' + CONTROL_PORT))
 control.on('error', (err) => { log('[supervisor] control error:', err.message); process.exit(1) })
 
+const CONTROL_SOCKET = controlSocketPath()
+const controlSocket = net.createServer((socket) => {
+  let buffer = ''
+  socket.on('data', async (chunk) => {
+    buffer += chunk.toString('utf8')
+    while (true) {
+      const index = buffer.indexOf('\n')
+      if (index < 0) break
+      const line = buffer.slice(0, index).trim()
+      buffer = buffer.slice(index + 1)
+      if (!line) continue
+      let req
+      try { req = JSON.parse(line) } catch {
+        socket.write(JSON.stringify({ id: null, ok: false, error: 'bad_json' }) + '\n')
+        continue
+      }
+      try {
+        const data = await handleControl(req.method, req.params || {})
+        socket.write(JSON.stringify({ id: req.id || null, ok: true, data }) + '\n')
+      } catch (err) {
+        socket.write(JSON.stringify({ id: req.id || null, ok: false, error: err.message }) + '\n')
+      }
+    }
+  })
+  socket.on('error', () => {})
+})
+
+if (process.platform !== 'win32') {
+  try { fs.rmSync(CONTROL_SOCKET, { force: true }) } catch {}
+}
+controlSocket.listen(CONTROL_SOCKET, () => log('[supervisor] control socket:', CONTROL_SOCKET))
+controlSocket.on('error', (err) => log('[supervisor] control socket error:', err.message))
+
+function cleanupSocket() {
+  try { controlSocket.close() } catch {}
+  if (process.platform !== 'win32') {
+    try { fs.rmSync(CONTROL_SOCKET, { force: true }) } catch {}
+  }
+}
+
 async function shutdown(signal) {
   log('[supervisor] received', signal, 'shutting down')
   await stopChild()
+  cleanupSocket()
   event('supervisor_exit', { signal })
   process.exit(0)
 }

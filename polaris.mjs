@@ -13,6 +13,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
+import net from 'node:net'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -20,8 +21,14 @@ const ROOT = import.meta.dirname
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
 const CONTROL_PORT = Number(CONFIG.server.controlPort || 17781)
 const LOGS = path.join(ROOT, CONFIG.paths.logsDir || 'logs')
+const INSTANCE = CONFIG.instance?.name || 'polaris'
+const CONTROL_SOCKET = CONFIG.server.controlSocket
+  ? path.resolve(ROOT, CONFIG.server.controlSocket)
+  : process.platform === 'win32'
+    ? `\\\\.\\pipe\\${INSTANCE}-control`
+    : path.join(path.resolve(ROOT, CONFIG.paths.dataDir || 'data'), 'control.sock')
 
-function request(method, urlPath, body) {
+function httpRequest(method, urlPath, body) {
   return new Promise((resolve) => {
     const data = body ? JSON.stringify(body) : ''
     const req = http.request({
@@ -35,8 +42,8 @@ function request(method, urlPath, body) {
       let buf = ''
       res.on('data', (c) => (buf += c))
       res.on('end', () => {
-        try { resolve({ ok: true, status: res.statusCode, body: JSON.parse(buf) }) }
-        catch { resolve({ ok: false, status: res.statusCode, body: buf }) }
+        try { resolve({ ok: res.statusCode === 200, status: res.statusCode, data: JSON.parse(buf) }) }
+        catch { resolve({ ok: false, status: res.statusCode, error: buf }) }
       })
     })
     req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }) })
@@ -46,9 +53,53 @@ function request(method, urlPath, body) {
   })
 }
 
+function socketRequest(method, params = {}) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(CONTROL_SOCKET)
+    let buffer = ''
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      try { socket.destroy() } catch {}
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), 65000)
+    timer.unref?.()
+    socket.on('connect', () => {
+      const id = String(Date.now())
+      socket.write(JSON.stringify({ id, method, params }) + '\n')
+    })
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8')
+      const index = buffer.indexOf('\n')
+      if (index < 0) return
+      clearTimeout(timer)
+      try {
+        const msg = JSON.parse(buffer.slice(0, index))
+        finish({ ok: !!msg.ok, data: msg.data, error: msg.error })
+      } catch {
+        finish({ ok: false, error: 'bad_response' })
+      }
+    })
+    socket.on('error', (err) => {
+      clearTimeout(timer)
+      finish({ ok: false, error: err.code || err.message })
+    })
+  })
+}
+
+async function control(method, params = {}) {
+  const viaSocket = await socketRequest(method, params)
+  const connectionErrors = new Set(['ECONNREFUSED', 'ENOENT', 'ENOTSUP', 'EACCES', 'timeout'])
+  if (viaSocket.ok || !connectionErrors.has(viaSocket.error)) return viaSocket
+  const httpMethod = method === 'status' ? 'GET' : 'POST'
+  return httpRequest(httpMethod, '/' + method, params)
+}
+
 async function isRunning() {
-  const r = await request('GET', '/status')
-  return r.ok && r.status === 200 && r.body?.ok
+  const r = await control('status')
+  return r.ok && !!r.data
 }
 
 async function cmdStart() {
@@ -77,8 +128,8 @@ async function cmdStart() {
 }
 
 async function cmdStop() {
-  const r = await request('POST', '/stop')
-  if (!r.ok || r.status !== 200) {
+  const r = await control('stop')
+  if (!r.ok) {
     console.log('Polaris 似乎没有在运行喵。')
     return
   }
@@ -94,12 +145,12 @@ async function cmdStop() {
 }
 
 async function cmdStatus() {
-  const r = await request('GET', '/status')
-  if (!r.ok || r.status !== 200) {
+  const r = await control('status')
+  if (!r.ok || !r.data) {
     console.log('Polaris 未运行喵。')
     return
   }
-  const s = r.body
+  const s = r.data
   console.log('Polaris 状态')
   console.log('  supervisor pid :', s.supervisorPid)
   console.log('  运行时长       :', s.uptimeSec + 's')
@@ -112,28 +163,28 @@ async function cmdStatus() {
 }
 
 async function cmdRestart() {
-  const r = await request('POST', '/restart')
-  if (!r.ok || r.status !== 200) return console.error('重启失败：', r.error || r.body)
-  console.log(r.body.health?.ok ? '重启完成，健康检查通过喵。' : '重启后健康检查未通过喵！')
+  const r = await control('restart')
+  if (!r.ok) return console.error('重启失败：', r.error || JSON.stringify(r.data))
+  console.log(r.data.health?.ok ? '重启完成，健康检查通过喵。' : '重启后健康检查未通过喵！')
 }
 
 async function cmdDeploy(dir) {
   if (!dir) return console.error('用法: node polaris.mjs deploy <release目录>')
-  const r = await request('POST', '/deploy', { dir })
-  if (!r.ok || r.status !== 200) {
-    console.error('部署失败：', r.body?.error || r.error || JSON.stringify(r.body))
+  const r = await control('deploy', { dir })
+  if (!r.ok) {
+    console.error('部署失败：', r.error || JSON.stringify(r.data))
     process.exit(1)
   }
-  console.log('部署成功喵。当前版本：', r.body.current, '健康：', r.body.health?.ok ? '正常' : '异常')
+  console.log('部署成功喵。当前版本：', r.data.current, '健康：', r.data.health?.ok ? '正常' : '异常')
 }
 
 async function cmdRollback() {
-  const r = await request('POST', '/rollback')
-  if (!r.ok || r.status !== 200) {
-    console.error('回滚失败：', r.body?.error || r.error || JSON.stringify(r.body))
+  const r = await control('rollback')
+  if (!r.ok) {
+    console.error('回滚失败：', r.error || JSON.stringify(r.data))
     process.exit(1)
   }
-  console.log('回滚完成喵。当前版本：', r.body.current, '健康：', r.body.health?.ok ? '正常' : '异常')
+  console.log('回滚完成喵。当前版本：', r.data.current, '健康：', r.data.health?.ok ? '正常' : '异常')
 }
 
 function cmdLogs(n = 60) {

@@ -15,7 +15,7 @@
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
-| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检 |
+| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检、本地 socket 控制口 |
 | 认证与配对 | ✅ 可用 | setup/login/logout、邀请码注册、8 位配对码、设备令牌哈希、WS auth |
 | 会话存储 | ✅ 可用 | 每用户默认会话、JSONL 消息、seq、messageId 幂等 |
 | 长期记忆 | ✅ 可用 | JSONL、类型分组、`[MEMORY:...]` 提取、memory.add/list 工具 |
@@ -578,7 +578,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 6. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
 7. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
 8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
-9. **Supervisor 控制口是 HTTP 127.0.0.1**：设计目标为本地 socket，后续可替换传输层，接口不变。
+9. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
 10. **微信渠道未接**：仅保留适配器设计。
 
 ---
@@ -597,6 +597,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - 新增 `auth` 邀请码注册；`persona` / `settings` API
 - 新增 PC Web 控制台 `web/`（会话/任务/日程/审批）
 - 扩展 Android：底部导航（会话/任务/日程/审批/设置）、设备配对、DeviceClient、原生工具（定位/短信/闹钟/通知）、前台服务托管 WS/DeviceClient
+- Supervisor 控制口新增本地 socket（NDJSON），CLI 优先 socket、HTTP 兼容
 - 新增 `scripts/build-release.mjs`、`scripts/import-jarvis.mjs`
 - 新增冒烟：scheduler / approval / files / locks / promote；`smoke` 扩展到多用户与用量
 - 冒烟：14/14、7/7、11/11、6/6、6/6、6/6、12/12
