@@ -20,7 +20,7 @@ import { CronStore } from '../service/core/cron-store.mjs'
 import { DeliveryStore } from '../service/core/delivery-store.mjs'
 import { Scheduler } from '../service/core/scheduler.mjs'
 import { ToolRegistry } from '../service/core/tools.mjs'
-import { buildSystemPrompt } from '../service/core/prompt.mjs'
+import { buildSystemPrompt, buildTurnContext } from '../service/core/prompt.mjs'
 import { cronHistoryFile, cronArchiveFile, scheduleHistoryFile } from '../service/core/paths.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -224,7 +224,7 @@ try {
   check('调度器：定时任务运行后写留档', cronArch.length === 1 && cronArch[0].response === '定时任务完成啦' && cronArch[0].request === '定时跑一下', JSON.stringify(cronArch))
   check('调度器：确认询问进入投递队列', ds2.pending('us').some((d) => d.kind === 'schedule-confirm' && d.content.includes('该问的日程')))
 
-  // ---- Prompt 注入 ----
+  // ---- Prompt 注入（动态上下文走用户消息前缀，system prompt 保持跨轮稳定以利缓存） ----
   const prompt = buildSystemPrompt({
     root: ROOT,
     dataDir,
@@ -235,11 +235,18 @@ try {
       { name: 'user_context', description: '主人状态' },
       { name: 'schedule.list', description: '列出日程' },
     ],
+    voiceReply: false,
+  })
+  const turnCtx = buildTurnContext({
+    userId: 'u1',
+    channel: 'app',
     devices: [],
+    now: new Date('2026-12-27T01:15:00+08:00'),
     stateLine: '【内部状态｜只用于语气】心情：平静',
     userContextLine: '【主人状态】位置 北京市·昌平区｜活动 写代码',
   })
-  check('system prompt 注入主人状态与内部状态', prompt.includes('【主人状态】位置 北京市·昌平区') && prompt.includes('【内部状态｜只用于语气】'), prompt.slice(0, 600))
+  check('动态上下文（主人状态/内部状态/时间）走用户消息前缀', turnCtx.includes('【主人状态】位置 北京市·昌平区') && turnCtx.includes('【内部状态｜只用于语气】') && /时间：/.test(turnCtx), turnCtx.slice(0, 300))
+  check('system prompt 不含动态内容（跨轮稳定）', !prompt.includes('【主人状态】位置') && !prompt.includes('心情：平静') && !/时间：/.test(prompt))
   check('system prompt 含心情/主人状态/日程指引', /## 心情状态/.test(prompt) && /## 主人状态/.test(prompt) && /## 日程/.test(prompt) && /confirmReply="done"/.test(prompt))
 } finally {
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}

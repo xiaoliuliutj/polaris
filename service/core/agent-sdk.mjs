@@ -200,6 +200,9 @@ export async function runSdkAgent({
     let runSawDelta = false
     let lastResult = null
     let runUsage = null
+    // 单次 API 调用的 usage（最后一条 assistant 消息）—— 当前上下文占用要用它；
+    // result.usage 是整轮所有 API 调用的累计值（工具循环十几步会累到几百万），不能拿来算上下文。
+    let lastCallUsage = null
     const q = query({
       prompt,
       options: {
@@ -247,6 +250,7 @@ export async function runSdkAgent({
             cacheRead: Number(u.cache_read_input_tokens) || 0,
             cacheWrite: Number(u.cache_creation_input_tokens) || 0,
           }
+          lastCallUsage = { ...runUsage }
         }
         // 没有流式事件时，用完整 assistant 消息兜底
         if (!runSawDelta) {
@@ -282,16 +286,22 @@ export async function runSdkAgent({
       throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, String(lastResult.result || lastResult.subtype || 'Agent SDK 执行失败'))
     }
 
-    // 上下文明细：SDK 的 getContextUsage 优先；拿不到时按最后一次调用的 token 与字符数估算
+    // 上下文明细：SDK 的 getContextUsage 优先；拿不到时按「最后一次 API 调用」的 usage 估算。
+    // 不能用 result.usage：它是整轮（含所有工具循环步骤）的累计用量，会算出 >100% 的假占用。
     let runContext = null
     try {
       if (typeof q.getContextUsage === 'function') {
         runContext = await q.getContextUsage({ detail: 'summary' })
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sdk] getContextUsage 失败，回退估算：', err?.message || err)
+    }
     const hasUsed = !!(runContext?.categories || []).some((c) => c && c.kind !== 'free' && c.kind !== 'deferred' && Number(c.tokens) > 0)
-    if ((!runContext || !hasUsed) && runUsage) {
-      const contextTokens = (Number(runUsage.input) || 0) + (Number(runUsage.cacheRead) || 0) + (Number(runUsage.cacheWrite) || 0)
+    if ((!runContext || !hasUsed) && lastCallUsage) {
+      const contextTokens = (Number(lastCallUsage.input) || 0)
+        + (Number(lastCallUsage.cacheRead) || 0)
+        + (Number(lastCallUsage.cacheWrite) || 0)
+        + (Number(lastCallUsage.output) || 0)
       const modelWindow = Math.max(0, ...Object.values(lastResult.modelUsage || {}).map((item) => Number(item?.contextWindow) || 0))
       const estimate = estimateContextUsage({
         totalTokens: contextTokens,
