@@ -375,29 +375,29 @@ body { overflow: hidden; }
   box-shadow: 0 4px 14px rgba(18, 59, 47, 0.14);
 }
 .scroll-bottom-btn.hidden { display: none; }
-/* 刷新按钮放在顶栏右侧，不再做聊天区悬浮圆球 */
+/* 刷新按钮：贴在输入框右上角内侧 */
 .chat-refresh-fab {
   position: absolute;
-  top: -30px;
-  right: 10px;
+  top: 4px;
+  right: 4px;
   width: 24px;
   height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--line);
+  border: none;
   border-radius: 50%;
-  background: var(--card);
+  background: transparent;
   color: var(--muted);
-  font-size: 14px;
   line-height: 1;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  box-shadow: 0 1px 4px rgba(18, 59, 47, 0.10);
 }
+.chat-refresh-fab svg { width: 15px; height: 15px; display: block; }
 .chat-refresh-fab:active { background: #f1eee4; }
 .chat-refresh-fab.spinning { animation: chat-refresh-spin 0.8s linear infinite; pointer-events: none; opacity: 0.7; }
+#composer.voice-mode .chat-refresh-fab { display: none; }
 @keyframes chat-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .older-loading {
   flex: 0 0 auto;
@@ -1075,6 +1075,7 @@ body.viewer-open { overflow: hidden; }
   border-top: 1px solid var(--line);
 }
 .composer-field {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -1085,7 +1086,7 @@ body.viewer-open { overflow: hidden; }
   min-height: 38px;
   max-height: 104px;
   resize: none;
-  padding: 8px 10px;
+  padding: 8px 30px 8px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);

@@ -59,6 +59,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -377,37 +378,22 @@ fun ChatScreen(
                     onRemove = { att -> pendingAttachments = pendingAttachments.filter { it.id != att.id } },
                 )
             }
-            Box(Modifier.fillMaxWidth()) {
-                ComposerBar(
-                    input = input,
-                    onInputChange = { input = it },
-                    focused = inputFocused,
-                    onFocusChange = { inputFocused = it },
-                    voiceMode = voiceMode,
-                    onToggleVoice = { voiceMode = !voiceMode },
-                    hasAttachments = pendingAttachments.isNotEmpty() || uploading,
-                    onSend = { submit() },
-                    onOpenAttach = { showAttachSheet = true },
-                    recording = recording,
-                    onVoiceStart = { startVoice() },
-                    onVoiceEnd = { released -> finishVoice(released) },
-                    assistantName = assistantName,
-                )
-                // 刷新按钮：浮在输入栏右侧上方一点点
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-8).dp, y = (-14).dp)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(JarvisCard)
-                        .border(1.dp, JarvisLine, CircleShape)
-                        .clickable { onRefresh() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("⟳", color = JarvisMuted, fontSize = 13.sp, lineHeight = 13.sp)
-                }
-            }
+            ComposerBar(
+                input = input,
+                onInputChange = { input = it },
+                focused = inputFocused,
+                onFocusChange = { inputFocused = it },
+                voiceMode = voiceMode,
+                onToggleVoice = { voiceMode = !voiceMode },
+                hasAttachments = pendingAttachments.isNotEmpty() || uploading,
+                onSend = { submit() },
+                onOpenAttach = { showAttachSheet = true },
+                recording = recording,
+                onVoiceStart = { startVoice() },
+                onVoiceEnd = { released -> finishVoice(released) },
+                assistantName = assistantName,
+                onRefresh = onRefresh,
+            )
         }
     }
 
@@ -1099,6 +1085,7 @@ private fun ComposerBar(
     onVoiceStart: () -> Boolean,
     onVoiceEnd: (Boolean) -> Unit,
     assistantName: String,
+    onRefresh: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
@@ -1121,35 +1108,54 @@ private fun ComposerBar(
             }
             if (!voiceMode) {
                 val inputShape = RoundedCornerShape(10.dp)
-                BasicTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    textStyle = TextStyle(fontSize = 15.sp, color = JarvisText, lineHeight = 21.sp),
-                    cursorBrush = SolidColor(JarvisGreenSoft),
-                    maxLines = 5,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSend() }),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 38.dp, max = 104.dp)
-                        .clip(inputShape)
-                        .background(JarvisCard)
-                        .border(1.dp, if (focused) JarvisGreenSoft else JarvisLine, inputShape)
-                        .onFocusChanged { onFocusChange(it.isFocused) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    decorationBox = { inner ->
-                        Box {
-                            if (input.isEmpty()) {
-                                Text(
-                                    if (assistantName.isBlank()) "说点什么喵～" else "和 $assistantName 说点什么喵～",
-                                    color = Color(0xFFA8B0AA),
-                                    fontSize = 15.sp,
-                                )
+                Box(Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        textStyle = TextStyle(fontSize = 15.sp, color = JarvisText, lineHeight = 21.sp),
+                        cursorBrush = SolidColor(JarvisGreenSoft),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSend() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp, max = 104.dp)
+                            .clip(inputShape)
+                            .background(JarvisCard)
+                            .border(1.dp, if (focused) JarvisGreenSoft else JarvisLine, inputShape)
+                            .onFocusChanged { onFocusChange(it.isFocused) }
+                            .padding(start = 10.dp, end = 30.dp, top = 8.dp, bottom = 8.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (input.isEmpty()) {
+                                    Text(
+                                        if (assistantName.isBlank()) "说点什么喵～" else "和 $assistantName 说点什么喵～",
+                                        color = Color(0xFFA8B0AA),
+                                        fontSize = 15.sp,
+                                    )
+                                }
+                                inner()
                             }
-                            inner()
-                        }
-                    },
-                )
+                        },
+                    )
+                    // 刷新按钮：贴在输入框右上角
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 2.dp, end = 2.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable { onRefresh() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = "刷新会话",
+                            tint = JarvisMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.width(4.dp))
                 if (input.isNotBlank() || hasAttachments) {
                     val shape = RoundedCornerShape(10.dp)
