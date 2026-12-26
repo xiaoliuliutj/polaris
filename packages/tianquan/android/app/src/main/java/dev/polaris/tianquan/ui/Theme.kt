@@ -1,12 +1,16 @@
 package dev.polaris.tianquan.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 
 /** Jarvis App 配色（深绿 + 浅画布，和 /app/ 前端同一套 token） */
 val JarvisGreen = Color(0xFF123B2F)
@@ -37,6 +41,19 @@ private val LightColors = lightColorScheme(
 )
 
 /**
+ * 默认 LocalTextStyle 来自 typography.bodyLarge；清掉 Material 的 24sp 固定行高和字距，
+ * 行高按字号自然撑开（对应前端 CSS 的 line-height: normal），卡片/按钮/分段控件不会被撑高。
+ */
+private val JarvisTypography = Typography().let { base ->
+    base.copy(
+        bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp),
+        bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp),
+        bodySmall = TextStyle(fontSize = 12.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp),
+        labelSmall = TextStyle(fontSize = 11.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp),
+    )
+}
+
+/**
  * Jarvis 前端固定亮色主题，不跟随系统深色。
  * 字体按 CSS px 1:1 还原：锁定 fontScale = 1，避免系统「字体大小」把界面撑大。
  */
@@ -46,6 +63,7 @@ fun PolarisTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
         MaterialTheme(
             colorScheme = LightColors,
+            typography = JarvisTypography,
             content = content,
         )
     }
