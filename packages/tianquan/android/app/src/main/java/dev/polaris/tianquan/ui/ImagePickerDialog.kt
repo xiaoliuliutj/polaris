@@ -21,16 +21,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -56,8 +54,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -237,7 +233,7 @@ private fun EmptyPermissionState(onGrant: () -> Unit) {
 }
 
 @Composable
-fun ImagePickerDialog(
+fun ImagePickerScreen(
     maxCount: Int,
     onDismiss: () -> Unit,
     onPicked: (List<Uri>) -> Unit,
@@ -277,16 +273,11 @@ fun ImagePickerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        // decorFitsSystemWindows 必须显式关掉：默认 true 时系统会把 insets 吃掉，
-        // 下面的 safeDrawing 内边距全是 0，底部按钮还是会掉到系统栏/屏幕外
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize().background(JarvisCanvas)) {
-            // 对话框窗口是 edge-to-edge 的：内容避让状态栏 / 导航栏 / 输入法，底部「添加」按钮才点得到
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(
+    // 页面内全屏浮层，不用 Dialog 窗口：全屏 Dialog 的窗口会被系统整体下移一个状态栏高度，
+    // 内容按整屏高度排版时底部「添加」按钮必然掉到屏幕外，改用和主界面同一套 edge-to-edge 布局
+    Box(Modifier.fillMaxSize().background(JarvisCanvas).imePadding()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -373,9 +364,8 @@ fun ImagePickerDialog(
                 }
             }
 
-            if (previewOpen && selected.isNotEmpty()) {
-                SelectedPreview(images = selected, onClose = { previewOpen = false })
-            }
+        if (previewOpen && selected.isNotEmpty()) {
+            SelectedPreview(images = selected, onClose = { previewOpen = false })
         }
     }
 }
