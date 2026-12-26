@@ -1068,8 +1068,15 @@ export class ConversationService {
         const configured = configuredContextWindow(runtime.contextWindow, this.config.model?.contextWindow)
         const total = Number(result.context.totalTokens) || 0
         const maxTokens = configured || Number(result.context.maxTokens) || Number(result.context.rawMaxTokens) || DEFAULT_CONTEXT_WINDOW
+        // 窗口上限被配置覆盖时（如 Jarvis 500k），空闲类分类也按新的上限重算，避免明细里还是模型默认窗口的余量
+        const categories = (Array.isArray(result.context.categories) ? result.context.categories : []).map((item) => (
+          item && (item.id === 'free_space' || item.kind === 'free')
+            ? { ...item, tokens: Math.max(0, maxTokens - total) }
+            : item
+        ))
         const saved = this.contextStore.write(userId, sessionId, {
           ...result.context,
+          categories,
           maxTokens,
           rawMaxTokens: maxTokens,
           percentage: total ? total / maxTokens * 100 : (Number(result.context.percentage) || 0),
