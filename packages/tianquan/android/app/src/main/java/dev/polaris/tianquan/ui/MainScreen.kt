@@ -69,7 +69,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private fun JSONArray.objects(): List<JSONObject> =
@@ -210,31 +214,42 @@ private fun AppTile(title: String, subtitle: String, icon: ImageVector, modifier
 private fun UsageScreen(client: PolarisClient) {
     var summary by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
+    val month = remember { YearMonth.now() }
+    val zone = remember { ZoneId.systemDefault() }
 
     LaunchedEffect(Unit) {
-        client.getJson("/api/usage")
-            .onSuccess { summary = it }
+        val from = month.atDay(1).atStartOfDay(zone).toInstant().toString()
+        val to = month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toString()
+        val query = "from=${URLEncoder.encode(from, "UTF-8")}&to=${URLEncoder.encode(to, "UTF-8")}&messageLimit=20"
+        client.getJson("/api/v1/usage/summary?$query")
+            .onSuccess { summary = it.optJSONObject("summary") }
             .onFailure { error = it.message ?: "加载失败" }
     }
 
     ScreenScaffold("用量") { modifier ->
         Column(modifier.fillMaxSize().padding(14.dp)) {
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            val total = summary?.optJSONObject("total")
+            val s = summary
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
-                    Text("本月用量 · ${summary?.optString("month") ?: "—"}", style = MaterialTheme.typography.titleSmall)
+                    Text("本月用量 · $month", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
-                    UsageRow("回合", total?.optInt("turns") ?: 0)
-                    UsageRow("输入 tokens", total?.optInt("input") ?: 0)
-                    UsageRow("输出 tokens", total?.optInt("output") ?: 0)
-                    UsageRow("缓存读", total?.optInt("cacheRead") ?: 0)
-                    UsageRow("缓存写", total?.optInt("cacheWrite") ?: 0)
+                    UsageRow("对话轮数", (s?.optInt("messageTotal") ?: 0).toString())
+                    UsageRow("LLM 调用", (s?.optInt("llmCalls") ?: 0).toString())
+                    UsageRow("输入 tokens", (s?.optInt("inputTokens") ?: 0).toString())
+                    UsageRow("输出 tokens", (s?.optInt("outputTokens") ?: 0).toString())
+                    UsageRow("缓存读", (s?.optInt("cacheReadTokens") ?: 0).toString())
+                    UsageRow("缓存写", (s?.optInt("cacheWriteTokens") ?: 0).toString())
+                    val pricing = s?.optJSONObject("pricing")
+                    if (pricing != null && s.has("estimatedCost")) {
+                        val symbol = if (pricing.optString("currency") == "CNY") "¥" else "$"
+                        UsageRow("估算费用", symbol + "%.3f".format(s.optDouble("estimatedCost", 0.0)))
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Text("最近记录", style = MaterialTheme.typography.titleSmall)
-            val records = summary?.optJSONArray("records")?.objects() ?: emptyList()
+            Text("最近对话", style = MaterialTheme.typography.titleSmall)
+            val records = s?.optJSONArray("messages")?.objects() ?: emptyList()
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -242,9 +257,13 @@ private fun UsageScreen(client: PolarisClient) {
                 items(records) { row ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
-                            Text(row.optString("model"), style = MaterialTheme.typography.bodySmall)
                             Text(
-                                "入 ${row.optInt("input")} · 出 ${row.optInt("output")} · 缓存 ${row.optInt("cacheRead")}/${row.optInt("cacheWrite")} · ${row.optString("ts").take(16)}".replace("T", " "),
+                                row.optString("preview").ifBlank { "对话（无预览）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                            )
+                            Text(
+                                "${row.optString("firstTs").take(16).replace("T", " ")} · ${row.optInt("calls")} 次调用 · ${row.optInt("totalTokens")} tok",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = JarvisMuted,
                             )
@@ -257,10 +276,10 @@ private fun UsageScreen(client: PolarisClient) {
 }
 
 @Composable
-private fun UsageRow(label: String, value: Int) {
+private fun UsageRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = JarvisMuted)
-        Text(value.toString(), style = MaterialTheme.typography.bodySmall)
+        Text(value, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -276,8 +295,8 @@ private fun CronScreen(client: PolarisClient, onBack: () -> Unit) {
 
     fun load() {
         scope.launch {
-            client.getJson("/api/cron")
-                .onSuccess { jobs = it.optJSONArray("jobs")?.objects() ?: emptyList() }
+            client.getJson("/api/v1/tasks")
+                .onSuccess { jobs = it.optJSONArray("crons")?.objects() ?: emptyList() }
                 .onFailure { error = it.message ?: "加载失败" }
         }
     }
@@ -321,8 +340,14 @@ private fun CronScreen(client: PolarisClient, onBack: () -> Unit) {
                         return@Button
                     }
                     scope.launch {
-                        val schedule = JSONObject().put("type", "daily").put("hour", h).put("minute", m)
-                        client.postJson("/api/cron", JSONObject().put("prompt", prompt.trim()).put("schedule", schedule))
+                        val schedule = JSONObject().put("hour", h).put("minute", m)
+                        client.postJson(
+                            "/api/v1/crons",
+                            JSONObject()
+                                .put("prompt", prompt.trim())
+                                .put("enabled", true)
+                                .put("schedule", schedule),
+                        )
                             .onSuccess { prompt = ""; error = ""; load() }
                             .onFailure { error = it.message ?: "创建失败" }
                     }
@@ -337,23 +362,20 @@ private fun CronScreen(client: PolarisClient, onBack: () -> Unit) {
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(job.optString("prompt"), style = MaterialTheme.typography.bodyMedium)
-                                val s = job.optJSONObject("schedule")
-                                val desc = when (s?.optString("type")) {
-                                    "daily" -> "每天 %02d:%02d".format(s.optInt("hour"), s.optInt("minute"))
-                                    "weekly" -> "每周${s.optInt("dayOfWeek")} %02d:%02d".format(s.optInt("hour"), s.optInt("minute"))
-                                    "every" -> "每 ${s.optInt("minutes")} 分钟"
-                                    else -> s?.optString("type").orEmpty()
-                                }
                                 Text(
-                                    "$desc · ${if (job.optBoolean("enabled")) "启用" else "停用"}",
+                                    job.optString("summary").ifBlank { job.optString("prompt") },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "${job.optString("scheduleText").ifBlank { "未设置时间" }} · ${if (job.optBoolean("enabled")) "启用" else "停用"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = JarvisMuted,
                                 )
                             }
                             TextButton(onClick = {
                                 scope.launch {
-                                    client.deleteJson("/api/cron/${job.optString("id")}")
+                                    val id = URLEncoder.encode(job.optString("id"), "UTF-8")
+                                    client.deleteJson("/api/v1/crons/$id")
                                     load()
                                 }
                             }) { Text("删除") }
@@ -375,8 +397,9 @@ private fun TasksScreen(client: PolarisClient, onBack: () -> Unit) {
 
     fun load() {
         scope.launch {
+            // 后台任务是北极星原生能力（v1 前端没有这个页面），仍走 /api/tasks，载荷在 data 里
             client.getJson("/api/tasks")
-                .onSuccess { taskItems = it.optJSONArray("tasks")?.objects() ?: emptyList() }
+                .onSuccess { taskItems = it.optJSONObject("data")?.optJSONArray("tasks")?.objects() ?: emptyList() }
                 .onFailure { error = it.message ?: "加载失败" }
         }
     }
@@ -452,7 +475,7 @@ private fun SchedulesScreen(client: PolarisClient, onBack: () -> Unit) {
 
     fun load() {
         scope.launch {
-            client.getJson("/api/schedules")
+            client.getJson("/api/v1/tasks")
                 .onSuccess { scheduleItems = it.optJSONArray("schedules")?.objects() ?: emptyList() }
                 .onFailure { error = it.message ?: "加载失败" }
         }
@@ -489,7 +512,7 @@ private fun SchedulesScreen(client: PolarisClient, onBack: () -> Unit) {
                         return@Button
                     }
                     scope.launch {
-                        client.postJson("/api/schedules", JSONObject().put("title", title.trim()).put("startAt", iso))
+                        client.postJson("/api/v1/schedules", JSONObject().put("title", title.trim()).put("startAt", iso))
                             .onSuccess { title = ""; start = ""; load() }
                             .onFailure { error = it.message ?: "创建失败" }
                     }
@@ -510,7 +533,8 @@ private fun SchedulesScreen(client: PolarisClient, onBack: () -> Unit) {
                             }
                             TextButton(onClick = {
                                 scope.launch {
-                                    client.postJson("/api/schedules/${item.optString("id")}/done")
+                                    val id = URLEncoder.encode(item.optString("id"), "UTF-8")
+                                    client.putJson("/api/v1/schedules/$id", JSONObject().put("status", "done"))
                                     load()
                                 }
                             }) { Text("完成") }
@@ -531,7 +555,7 @@ private fun ApprovalsScreen(client: PolarisClient, onBack: () -> Unit) {
 
     fun load() {
         scope.launch {
-            client.getJson("/api/approvals")
+            client.getJson("/api/v1/admin/approvals")
                 .onSuccess { approvalItems = it.optJSONArray("approvals")?.objects() ?: emptyList() }
                 .onFailure { error = it.message ?: "加载失败" }
         }
@@ -548,18 +572,22 @@ private fun ApprovalsScreen(client: PolarisClient, onBack: () -> Unit) {
                 items(approvalItems) { item ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(item.optString("tool"), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                item.optJSONObject("args")?.toString()?.take(400) ?: "",
+                                item.optString("summary").ifBlank { item.optString("tool") },
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                item.optString("command").take(400),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(Modifier.padding(top = 8.dp)) {
                                 Button(onClick = {
                                     scope.launch {
+                                        val id = URLEncoder.encode(item.optString("id"), "UTF-8")
                                         client.postJson(
-                                            "/api/approvals/${item.optString("approvalId")}/decision",
-                                            JSONObject().put("approve", true),
+                                            "/api/v1/admin/approvals/$id/decide",
+                                            JSONObject().put("decision", "allow"),
                                         )
                                         load()
                                     }
@@ -567,9 +595,10 @@ private fun ApprovalsScreen(client: PolarisClient, onBack: () -> Unit) {
                                 Spacer(Modifier.width(8.dp))
                                 TextButton(onClick = {
                                     scope.launch {
+                                        val id = URLEncoder.encode(item.optString("id"), "UTF-8")
                                         client.postJson(
-                                            "/api/approvals/${item.optString("approvalId")}/decision",
-                                            JSONObject().put("approve", false),
+                                            "/api/v1/admin/approvals/$id/decide",
+                                            JSONObject().put("decision", "deny"),
                                         )
                                         load()
                                     }

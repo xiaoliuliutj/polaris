@@ -3,8 +3,9 @@
  * 事件格式：{ type, ...data, ts }
  *
  * 两条分发路径：
- *   - clients：WS 连接（add/remove），emit 时发 JSON 帧，计入 hasClients（影响 delivery 投递语义）
- *   - listeners：进程内订阅（on/off，协议适配层用），emit 时回调事件对象，不改变 hasClients
+ *   - clients：WS 连接（add/remove），emit 时发 JSON 帧
+ *   - listeners：进程内订阅（on/off，协议适配层用），emit 时回调事件对象
+ * 两条路径都计入 hasClients（影响 scheduler.flush 的 delivery 补发语义）。
  */
 export class EventHub {
   constructor() {
@@ -67,6 +68,7 @@ export class EventHub {
   }
 
   hasClients(userId) {
-    return (this.clients.get(userId)?.size || 0) > 0
+    // 进程内订阅（协议适配层连接）也算在线客户端：离线投递/补发对它们同样生效
+    return (this.clients.get(userId)?.size || 0) + (this.listeners.get(userId)?.size || 0) > 0
   }
 }

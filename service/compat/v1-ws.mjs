@@ -6,7 +6,8 @@
  *
  * 数据来源：进程内订阅 EventHub（events.on），把 Polaris 的 turn.* / tool.* / text.delta /
  * approval.request 翻译成 v1 事件；前端发消息、审批决策走 REST（/api/v1/*），WS 只负责推。
- * 不注册进 EventHub 的 clients 集合，避免影响 Polaris 原生客户端的 delivery 投递语义。
+ * 额外转发 delivery / task.* 通知类事件（/app/ 前端忽略未知类型，安卓原生端靠它们发系统通知）。
+ * 不注册进 EventHub 的 clients 集合；订阅者计入 hasClients，离线投递补发仍生效。
  */
 import { newId } from '../../packages/shared/ids.mjs'
 import { mapApproval, shortText } from './v1-shared.mjs'
@@ -82,6 +83,17 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
         sendStatus('done')
         break
       }
+      // 通知类事件：/app/ 前端会忽略未知类型；安卓原生端用它们发系统通知
+      case 'delivery':
+        if (ev.delivery) send({ type: 'delivery', delivery: ev.delivery })
+        break
+      case 'task.created':
+      case 'task.running':
+      case 'task.finished':
+      case 'task.failed':
+      case 'task.cancelled':
+        if (ev.task) send({ type: ev.type, task: ev.task })
+        break
       default:
         break
     }

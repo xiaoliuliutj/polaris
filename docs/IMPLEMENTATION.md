@@ -467,6 +467,8 @@ v1 的失败响应是 `{ ok:false, error:<文案> }`（前端直接显示 `error
 
 未覆盖（前端会显示空/弱化）：上下文彩条、压缩上下文、网页管理模型、账本、定时任务一次性/空闲/每月规则。
 
+**安卓原生端（`packages/tianquan/android`）也打这套 v1 接口**：登录 `/api/v1/auth/login`、WS `/ws?token=`、发消息 `/api/v1/session/message`、`turn_status` 状态气泡 + `assistant` 整段回复；日程/定时/审批/用量均用 v1 路由。v1 没有对应能力的仍走北极星原生接口：设备配对 `/api/pair/*`、后台任务 `/api/tasks`（载荷在 `data` 里）。`/ws` 额外转发 `delivery` / `task.*` 通知事件（`/app/` 前端忽略未知类型，安卓 `NotifyService` 用它们发系统通知）；`EventHub.hasClients` 同时计入 listeners，保证只有 v1 连接在线时 `scheduler.flush` 的离线投递补发照常生效。
+
 ---
 
 ## 5. 数据布局
@@ -688,6 +690,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 安卓端切到 v1 接口
+
+- 安卓 `PolarisClient` 重写为 Jarvis App v1 协议：`/api/v1/auth/login`（`account` → `tokenId`）、WS `/ws?token=&device=`（hello 后拉 `/api/v1/session/current`）、`sendChat` 走 `POST /api/v1/session/message`（`clientMessageId` 幂等）；4401 关闭码停止重连
+- `PolarisApp` 事件改为 v1：`hello` / `turn_status`（占位状态气泡）/ `assistant`（整段，按 id 去重）/ `approval_request` / `error`；`delivery` / `task.*` 通知保留
+- 安卓各页接口：用量 `/api/v1/usage/summary`、定时 `/api/v1/tasks` + `/api/v1/crons`、日程 `/api/v1/tasks` + `/api/v1/schedules` + `PUT status=done`、审批 `/api/v1/admin/approvals` + `/decide`；设备配对 `/api/pair/*` 与后台任务 `/api/tasks` 仍走原生
+- `/ws` 转发 `delivery` / `task.*`；`EventHub.hasClients` 计入 listeners；`smoke:app-v1` 扩到 66 项
+- 安卓 `assembleDebug` 通过（`Polaris-Tianquan-0.1.0-debug-v7.apk`）
 
 ### 2026-12-26 App v1 接口适配（`/app/` 前端）
 

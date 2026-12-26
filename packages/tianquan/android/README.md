@@ -4,10 +4,14 @@ Kotlin + Jetpack Compose 原生 App，不是 WebView 套壳。
 
 ## 当前能力
 
+- 协议：**Jarvis App v1 接口**（与 `/app/` 前端同一套）
+  - REST：`/api/v1/auth/login`（返回 `tokenId`）、`/api/v1/session/current`、`/api/v1/session/message`、`/api/v1/tasks`、`/api/v1/schedules`、`/api/v1/crons`、`/api/v1/admin/approvals`、`/api/v1/usage/summary` …
+  - WebSocket：`/ws?token=<token>&device=<id>`，服务端推 `hello` / `turn_status` / `approval_request` / `assistant` / `error`（另转发 `delivery` / `task.*` 给通知用）
+  - v1 没有的能力仍走北极星原生接口：设备配对 `/api/pair/*`、后台任务 `/api/tasks`
 - 登录页：天枢地址 / 账号 / 密码
-- 底部导航：会话 / 任务 / 日程 / 审批 / 设置
-- 会话页：消息列表、输入、流式 `text.delta`、工具状态、连接状态
-- `PolarisClient`：REST 登录 + OkHttp WebSocket（认证、chat.send、会话同步、断线重连）
+- 底部导航：会话 / 应用（日程、定时任务、任务、审批） / 用量 / 设置
+- 会话页：消息列表、输入、`turn_status` 状态气泡（思考中 / 调用工具 / 整理回复中）、连接状态
+- `PolarisClient`：v1 REST + OkHttp WebSocket（query token、hello 后拉会话、断线重连、4401 停止重连）
 - 设置页：设备配对（生成配对码，由控制端批准）、权限申请、退出登录
 - `DeviceClient`：作为执行设备连接 `/ws/device`，处理
   - `android.location`（定位）

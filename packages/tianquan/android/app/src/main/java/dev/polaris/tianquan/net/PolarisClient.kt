@@ -18,13 +18,14 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.util.UUID
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * 天权与天枢的连接：
- *   - REST：登录
- *   - WebSocket：认证、会话同步、聊天流式事件
+ * 天权与天枢的连接（Jarvis App v1 协议，与 /app/ 前端同一套接口）：
+ *   - REST：/api/v1/ 下的接口（Bearer token）；发消息、审批决策、会话/用量/日程等
+ *   - WebSocket：/ws?token=...&device=...；服务端推 hello / turn_status / approval_request /
+ *     assistant / error（另转发 delivery / task.* 给通知用）
  *
  * 事件以 ServerEvent 抛出，UI 只订阅事件，不直接解析 WebSocket。
  */
@@ -44,138 +45,110 @@ class PolarisClient(private val prefs: AppPrefs) {
     private var reconnectJob: Job? = null
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
+    private fun baseUrl(): String = prefs.serverUrl.trimEnd('/')
+
+    /** v1 失败响应是 { ok:false, error:"文案" }；北极星原生 /api/ 接口是 { ok:false, error:{code,message} } */
+    private fun errorMessage(json: JSONObject, code: Int): String {
+        val v1 = json.optString("error")
+        if (v1.isNotBlank()) return v1
+        val native = json.optJSONObject("error")?.optString("message").orEmpty()
+        if (native.isNotBlank()) return native
+        return "请求失败（HTTP $code）"
+    }
+
     suspend fun login(baseUrl: String, username: String, password: String): Result<LoginResult> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val body = JSONObject()
-                    .put("username", username)
+                    .put("account", username)
                     .put("password", password)
                     .toString()
                 val request = Request.Builder()
-                    .url(baseUrl.trimEnd('/') + "/api/login")
+                    .url(baseUrl.trimEnd('/') + "/api/v1/auth/login")
                     .post(body.toRequestBody(jsonType))
                     .build()
                 http.newCall(request).execute().use { res ->
                     val text = res.body?.string().orEmpty()
                     val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-                    if (!res.isSuccessful || !json.optBoolean("ok")) {
-                        val message = json.optJSONObject("error")?.optString("message")
-                            ?: "登录失败（HTTP ${res.code}）"
-                        error(message)
+                    val tokenId = json.optString("tokenId")
+                    if (!res.isSuccessful || tokenId.isBlank()) {
+                        error(errorMessage(json, res.code).ifBlank { "登录失败（HTTP ${res.code}）" })
                     }
-                    val data = json.getJSONObject("data")
-                    val user = data.getJSONObject("user")
+                    val user = json.optJSONObject("user") ?: JSONObject()
                     LoginResult(
-                        token = data.getString("token"),
-                        username = user.optString("username"),
+                        token = tokenId,
+                        username = user.optString("username", username),
                         role = user.optString("role", "user"),
                     )
                 }
             }
         }
 
-    suspend fun getJson(path: String): Result<JSONObject> = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url(prefs.serverUrl.trimEnd('/') + path)
-                .header("authorization", "Bearer ${prefs.token}")
-                .build()
-            http.newCall(request).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                val json = JSONObject(text)
-                if (!res.isSuccessful || !json.optBoolean("ok")) {
-                    error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
-                }
-                json.optJSONObject("data") ?: JSONObject()
-            }
-        }
-    }
-
-    suspend fun postJson(path: String, body: JSONObject = JSONObject()): Result<JSONObject> =
+    /**
+     * 带 Bearer 令牌的 JSON 请求，返回完整响应。
+     * v1 接口字段铺在顶层；北极星原生 /api/ 接口的载荷在 data 里（调用方自己取）。
+     * 失败判据：HTTP 非 2xx，或响应里 ok === false。
+     */
+    suspend fun request(method: String, path: String, body: JSONObject? = null): Result<JSONObject> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val request = Request.Builder()
-                    .url(prefs.serverUrl.trimEnd('/') + path)
+                val builder = Request.Builder()
+                    .url(baseUrl() + path)
                     .header("authorization", "Bearer ${prefs.token}")
-                    .post(body.toString().toRequestBody(jsonType))
-                    .build()
-                http.newCall(request).execute().use { res ->
+                when (method.uppercase()) {
+                    "GET" -> builder.get()
+                    "DELETE" -> builder.delete()
+                    "PUT" -> builder.put((body ?: JSONObject()).toString().toRequestBody(jsonType))
+                    else -> builder.post((body ?: JSONObject()).toString().toRequestBody(jsonType))
+                }
+                http.newCall(builder.build()).execute().use { res ->
                     val text = res.body?.string().orEmpty()
-                    val json = JSONObject(text)
-                    if (!res.isSuccessful || !json.optBoolean("ok")) {
-                        error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
+                    val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+                    if (!res.isSuccessful || (json.has("ok") && !json.optBoolean("ok"))) {
+                        error(errorMessage(json, res.code))
                     }
-                    json.optJSONObject("data") ?: JSONObject()
+                    json
                 }
             }
         }
 
-    suspend fun deleteJson(path: String): Result<JSONObject> = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url(prefs.serverUrl.trimEnd('/') + path)
-                .header("authorization", "Bearer ${prefs.token}")
-                .delete()
-                .build()
-            http.newCall(request).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                val json = JSONObject(text)
-                if (!res.isSuccessful || !json.optBoolean("ok")) {
-                    error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
-                }
-                json.optJSONObject("data") ?: JSONObject()
-            }
-        }
-    }
+    suspend fun getJson(path: String): Result<JSONObject> = request("GET", path)
+
+    suspend fun postJson(path: String, body: JSONObject = JSONObject()): Result<JSONObject> = request("POST", path, body)
+
+    suspend fun putJson(path: String, body: JSONObject = JSONObject()): Result<JSONObject> = request("PUT", path, body)
+
+    suspend fun deleteJson(path: String): Result<JSONObject> = request("DELETE", path)
+
+    /** 发消息（v1：REST；clientMessageId 作幂等键；回复走 WS 的 assistant 事件） */
+    suspend fun sendChat(text: String, clientMessageId: String): Result<JSONObject> =
+        postJson("/api/v1/session/message", JSONObject().put("text", text).put("clientMessageId", clientMessageId))
+
+    // ---- 北极星原生接口（v1 没有对应能力：设备配对） ----
 
     suspend fun requestPairing(): Result<JSONObject> = postJson(
         "/api/pair/init",
         JSONObject()
             .put("name", "Tianquan (Android)")
             .put("platform", "android"),
-    )
+    ).map { it.optJSONObject("data") ?: JSONObject() }
 
-    suspend fun pairingStatus(pairId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
-        runCatching {
-            val encoded = java.net.URLEncoder.encode(pairId, "UTF-8")
-            val request = Request.Builder()
-                .url(prefs.serverUrl.trimEnd('/') + "/api/pair/status?pairId=$encoded")
-                .build()
-            http.newCall(request).execute().use { res ->
-                val json = JSONObject(res.body?.string().orEmpty())
-                if (!res.isSuccessful || !json.optBoolean("ok")) {
-                    error(json.optJSONObject("error")?.optString("message") ?: "配对状态查询失败")
-                }
-                json.optJSONObject("data") ?: JSONObject()
-            }
-        }
-    }
+    suspend fun pairingStatus(pairId: String): Result<JSONObject> =
+        getJson("/api/pair/status?pairId=${URLEncoder.encode(pairId, "UTF-8")}")
+            .map { it.optJSONObject("data") ?: JSONObject() }
+
+    // ---- WebSocket ----
 
     fun connect() {
         if (ws != null) return
         val base = prefs.serverUrl
         if (base.isBlank() || prefs.token.isBlank()) return
         shouldReconnect = true
-        val wsUrl = base.replaceFirst("http", "ws") + "/ws/client"
+        val token = URLEncoder.encode(prefs.token, "UTF-8")
+        val device = URLEncoder.encode(prefs.deviceId.ifBlank { "tianquan-android" }, "UTF-8")
+        val wsUrl = base.trimEnd('/').replaceFirst("http", "ws") + "/ws?token=$token&device=$device"
         val request = Request.Builder().url(wsUrl).build()
         ws = http.newWebSocket(request, listener)
-    }
-
-    fun sendChat(text: String): String? {
-        val socket = ws ?: return null
-        val messageId = UUID.randomUUID().toString()
-        val payload = JSONObject()
-            .put("type", "chat.send")
-            .put("requestId", UUID.randomUUID().toString())
-            .put("messageId", messageId)
-            .put("text", text)
-            .put("sourceDevice", "tianquan")
-            .toString()
-        return if (socket.send(payload)) messageId else null
-    }
-
-    fun requestSession() {
-        ws?.send(JSONObject().put("type", "session.current").toString())
     }
 
     fun disconnect() {
@@ -191,26 +164,9 @@ class PolarisClient(private val prefs: AppPrefs) {
     }
 
     private val listener = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            val auth = JSONObject()
-                .put("type", "auth")
-                .put("token", prefs.token)
-                .toString()
-            webSocket.send(auth)
-        }
-
         override fun onMessage(webSocket: WebSocket, text: String) {
             val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-            val type = json.optString("type")
-            if (type == "auth_ok") {
-                webSocket.send(
-                    JSONObject()
-                        .put("type", "client_hello")
-                        .put("clientId", "tianquan-android")
-                        .toString()
-                )
-            }
-            emit(type, json)
+            emit(json.optString("type"), json)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -222,6 +178,11 @@ class PolarisClient(private val prefs: AppPrefs) {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             ws = null
             emit("connection.closed", JSONObject().put("code", code).put("reason", reason))
+            if (code == 4401) {
+                // v1 的 4401 = 登录失效：不再重连，等用户重新登录
+                shouldReconnect = false
+                return
+            }
             scheduleReconnect()
         }
     }

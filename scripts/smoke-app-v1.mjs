@@ -273,6 +273,12 @@ try {
   check('v1 未知接口 404 JSON', nf.status === 404 && typeof nf.json.error === 'string')
   const native = await api('/api/session/current', { token: polarisToken })
   check('Polaris 原生 /api/session/current 仍可用', native.json.ok === true)
+
+  // ---- v1 WS 也转发 task.* 通知事件（安卓端后台任务通知用） ----
+  const sinceTask = conn.events.length
+  const bg = await api('/api/tasks', { method: 'POST', token: polarisToken, body: { prompt: '后台任务通知冒烟' } })
+  check('原生 /api/tasks 创建后台任务', bg.json.ok === true, JSON.stringify(bg.json))
+  check('v1 WS 收到 task.finished 事件', await waitFor(() => conn.events.slice(sinceTask).some((e) => e.type === 'task.finished' && e.task?.prompt === '后台任务通知冒烟'), 12000))
 } catch (err) {
   console.error('冒烟异常：', err)
   console.log(logs.slice(-3000))
