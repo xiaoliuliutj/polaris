@@ -247,6 +247,7 @@ export function createV1Handler(deps) {
     files,
     usageStore,
     modelStore,
+    contextStore,
     conversation,
     devices,
     tools,
@@ -399,7 +400,7 @@ export function createV1Handler(deps) {
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           oldestSeq: page.length ? page[0].seq : 0,
           hasMore: page.length < all.length,
-          context: null,
+          context: contextStore.read(user.id, sessionId),
           owner: user.role === 'owner',
           unread: 0,
           running: active ? { state: 'thinking', since: active.startedAt } : null,
@@ -484,8 +485,11 @@ export function createV1Handler(deps) {
       }
 
       if (req.method === 'POST' && p === '/api/v1/session/compact') {
-        requireUser(req)
-        return reply(400, { ok: false, error: '北极星暂不支持压缩上下文' })
+        const user = requireUser(req)
+        const result = await conversation.compactSession(user.id, DEFAULT_SESSION_ID)
+        if (!result.ok) return reply(400, { ok: false, error: result.error || '压缩失败' })
+        const { ok: _ok, ...rest } = result
+        return reply(200, { ok: true, ...rest })
       }
 
       if (req.method === 'POST' && p === '/api/v1/read') {
@@ -494,8 +498,8 @@ export function createV1Handler(deps) {
       }
 
       if (req.method === 'GET' && p === '/api/v1/context') {
-        requireUser(req)
-        return reply(200, { context: null })
+        const user = requireUser(req)
+        return reply(200, { ok: true, context: contextStore.read(user.id, DEFAULT_SESSION_ID) })
       }
 
       // ---------- 附件上传 / 媒体 ----------

@@ -33,6 +33,7 @@ import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
 import { ModelStore } from './core/model-store.mjs'
+import { ContextStore } from './core/context-store.mjs'
 import { WorkspaceLockManager } from './core/locks.mjs'
 import { runMigrations } from './core/migrate.mjs'
 import { DeviceManager } from './core/devices.mjs'
@@ -70,6 +71,7 @@ const approvals = new ApprovalManager({ timeoutMs: config.agent.approvalTimeoutM
 const files = new FileStore(DATA, { maxUploadMb: config.storage.maxUploadMb })
 const usageStore = new UsageStore(DATA)
 const modelStore = new ModelStore(DATA)
+const contextStore = new ContextStore(DATA)
 const interrupted = runStore.scanInterrupted()
 if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} running run(s) interrupted`)
 const interruptedTasks = taskStore.scanInterrupted()
@@ -137,6 +139,7 @@ const conversation = new ConversationService({
   memory,
   model,
   modelStore,
+  contextStore,
   tools,
   devices,
   runStore,
@@ -201,6 +204,7 @@ const v1 = createV1Handler({
   files,
   usageStore,
   modelStore,
+  contextStore,
   conversation,
   devices,
   tools,

@@ -72,6 +72,8 @@ fun MainScreen(
     onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
+    contextInfo: JSONObject?,
+    onRefreshContext: () -> Unit,
     onAssistantNameChange: (String) -> Unit,
     onApprovalDecision: (Boolean) -> Unit,
     onReconnect: () -> Unit,
@@ -105,6 +107,8 @@ fun MainScreen(
                     onSend = onSend,
                     onInterrupt = onInterrupt,
                     onRefresh = onRefresh,
+                    contextInfo = contextInfo,
+                    onRefreshContext = onRefreshContext,
                     onOpenPersona = { showPersona = true },
                     onApprovalDecision = onApprovalDecision,
                 )

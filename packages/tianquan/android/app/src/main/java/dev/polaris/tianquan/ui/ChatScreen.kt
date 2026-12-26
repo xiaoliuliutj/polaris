@@ -149,6 +149,8 @@ fun ChatScreen(
     onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
+    contextInfo: JSONObject?,
+    onRefreshContext: () -> Unit,
     onOpenPersona: () -> Unit,
     onApprovalDecision: (Boolean) -> Unit,
 ) {
@@ -296,12 +298,15 @@ fun ChatScreen(
             .imePadding(),
     ) {
         ChatTopBar(
+            client = client,
             connected = connected,
             assistantName = assistantName,
             owner = owner,
             mood = mood,
             moodSpecial = moodSpecial,
+            contextInfo = contextInfo,
             onRefresh = onRefresh,
+            onRefreshContext = onRefreshContext,
             onOpenPersona = onOpenPersona,
         )
         Column(
@@ -408,14 +413,19 @@ fun ChatScreen(
 
 @Composable
 private fun ChatTopBar(
+    client: PolarisClient,
     connected: Boolean,
     assistantName: String,
     owner: Boolean,
     mood: Double,
     moodSpecial: String,
+    contextInfo: JSONObject?,
     onRefresh: () -> Unit,
+    onRefreshContext: () -> Unit,
     onOpenPersona: () -> Unit,
 ) {
+    var showContextDialog by remember { mutableStateOf(false) }
+    val contextData = remember(contextInfo) { buildContextBar(contextInfo) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -484,25 +494,194 @@ private fun ChatTopBar(
             }
         }
         Spacer(Modifier.height(4.dp))
-        // 上下文彩条（Polaris 暂不返回上下文明细，空态显示「—」）
+        // 上下文彩条（点开看明细 / 压缩上下文）
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(5.dp)
-                .alpha(0.55f)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0x29F2EFE4)),
+                .background(Color(0x29F2EFE4))
+                .clickable { showContextDialog = true },
         ) {
-            Row(Modifier.fillMaxSize()) {
-                Spacer(Modifier.weight(3f))
-                Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0x8CF2EFE4)))
-                Spacer(Modifier.weight(1f))
+            if (contextData == null) {
+                Row(Modifier.fillMaxSize()) {
+                    Spacer(Modifier.weight(3f))
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0x8CF2EFE4)))
+                    Spacer(Modifier.weight(1f))
+                }
+            } else {
+                val denom = if (contextData.maxTokens > 0) contextData.maxTokens.toFloat() else maxOf(contextData.totalTokens, 1).toFloat()
+                val used = contextData.visible.sumOf { it.tokens }
+                val freeWeight = if (contextData.maxTokens > 0) maxOf(denom - used, 0f) else 0f
+                Row(Modifier.fillMaxSize()) {
+                    contextData.visible.forEach { item ->
+                        Box(
+                            Modifier
+                                .weight(maxOf(item.tokens, 1).toFloat() / denom)
+                                .fillMaxHeight()
+                                .background(item.color),
+                        )
+                    }
+                    if (freeWeight > 0f) Spacer(Modifier.weight(freeWeight))
+                }
             }
         }
         Spacer(Modifier.height(3.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().clickable { showContextDialog = true },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (contextData != null) {
+                contextData.visible.forEach { item ->
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(item.color))
+                    Spacer(Modifier.width(3.dp))
+                    Text(item.label, color = Color(0xFFD8E3DD), fontSize = 9.sp)
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
             Spacer(Modifier.weight(1f))
-            Text("—", color = Color(0xFFD8E3DD), fontSize = 9.5.sp)
+            Text(
+                when {
+                    contextData == null -> "—"
+                    contextData.maxTokens > 0 -> "${formatTokens(contextData.maxTokens)} · ${contextData.percentage}%${if (contextData.pendingCompact) " · 压缩后" else ""}"
+                    else -> "${formatTokens(contextData.totalTokens)} tokens"
+                },
+                color = Color(0xFFD8E3DD),
+                fontSize = 9.5.sp,
+            )
+        }
+    }
+
+    if (showContextDialog) {
+        ContextDialog(
+            client = client,
+            data = contextData,
+            onDismiss = { showContextDialog = false },
+            onRefreshContext = onRefreshContext,
+        )
+    }
+}
+
+/* ---------------- 上下文彩条 / 压缩上下文 ---------------- */
+
+private data class ContextBarItem(val label: String, val color: Color, val tokens: Int)
+
+private data class ContextBarData(
+    val visible: List<ContextBarItem>,
+    val rows: List<ContextBarItem>,
+    val maxTokens: Int,
+    val totalTokens: Int,
+    val percentage: Int,
+    val pendingCompact: Boolean,
+)
+
+private data class ContextGroupSpec(val id: String, val label: String, val color: Color, val ids: List<String>)
+
+private val CONTEXT_GROUP_SPECS = listOf(
+    ContextGroupSpec("system", "系统", Color(0xFF3987E5), listOf("system_prompt")),
+    ContextGroupSpec("messages", "历史", Color(0xFFD95926), listOf("messages")),
+    ContextGroupSpec("tools", "工具", Color(0xFF199E70), listOf("system_tools", "mcp_tools", "mcp_instructions", "custom_agents")),
+    ContextGroupSpec("memory", "记忆", Color(0xFF9085E9), listOf("memory_files", "skills")),
+    ContextGroupSpec("buffer", "预留", Color(0xFFC98500), listOf("autocompact_buffer", "compact_buffer")),
+    ContextGroupSpec("other", "其他", Color(0xFFD55181), emptyList()),
+)
+
+private fun buildContextBar(context: JSONObject?): ContextBarData? {
+    if (context == null) return null
+    val categories = context.optJSONArray("categories") ?: return null
+    if (categories.length() == 0) return null
+    val sums = CONTEXT_GROUP_SPECS.associate { it.id to 0 }.toMutableMap()
+    for (i in 0 until categories.length()) {
+        val c = categories.optJSONObject(i) ?: continue
+        val kind = c.str("kind")
+        if (kind == "deferred") continue
+        val id = c.str("id")
+        val tokens = c.optInt("tokens", 0)
+        if (id == "free_space" || kind == "free") continue
+        val spec = CONTEXT_GROUP_SPECS.firstOrNull { id in it.ids } ?: CONTEXT_GROUP_SPECS.last()
+        sums[spec.id] = (sums[spec.id] ?: 0) + tokens
+    }
+    val totalTokens = context.optInt("totalTokens", 0)
+    val summed = sums.values.sum()
+    if (totalTokens > summed) sums["other"] = (sums["other"] ?: 0) + (totalTokens - summed)
+    val visible = CONTEXT_GROUP_SPECS.mapNotNull { spec ->
+        val tokens = sums[spec.id] ?: 0
+        if (tokens > 0) ContextBarItem(spec.label, spec.color, tokens) else null
+    }
+    if (visible.isEmpty()) return null
+    val maxTokens = context.optInt("maxTokens", 0).let { if (it > 0) it else context.optInt("rawMaxTokens", 0) }
+    val used = maxOf(totalTokens, summed)
+    val free = if (maxTokens > 0) maxOf(0, maxTokens - used) else 0
+    val rows = visible.toMutableList()
+    if (free > 0) rows.add(ContextBarItem("空闲", Color(0xFFB8C2BC), free))
+    val percentage = context.optInt("percentage", 0).let {
+        if (it > 0) it else if (maxTokens > 0) Math.round(totalTokens * 100.0 / maxTokens).toInt() else 0
+    }
+    return ContextBarData(
+        visible = visible,
+        rows = rows,
+        maxTokens = maxTokens,
+        totalTokens = totalTokens,
+        percentage = percentage,
+        pendingCompact = context.optBoolean("pendingCompact", false),
+    )
+}
+
+@Composable
+private fun ContextDialog(
+    client: PolarisClient,
+    data: ContextBarData?,
+    onDismiss: () -> Unit,
+    onRefreshContext: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    JarvisDialog(title = "上下文明细", onDismiss = { if (!running) onDismiss() }) {
+        if (data == null) {
+            HintText("等待下一次回复后显示上下文明细")
+        } else {
+            data.rows.forEach { item ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(item.color))
+                    Spacer(Modifier.width(6.dp))
+                    Text(item.label, fontSize = 12.5.sp, color = JarvisText, modifier = Modifier.weight(1f))
+                    Text(formatTokens(item.tokens), fontSize = 12.5.sp, color = JarvisText)
+                }
+            }
+            if (data.pendingCompact) {
+                Spacer(Modifier.height(4.dp))
+                HintText("已压缩：以上为压缩后的预估占用，下一轮回复后更新为精确统计")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        HintText("压缩后下一轮对话生效，不会删除聊天记录")
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("关闭", onClick = { if (!running) onDismiss() })
+            Spacer(Modifier.width(8.dp))
+            PrimaryButton(
+                text = if (running) "正在压缩上下文…" else "压缩上下文",
+                enabled = !running,
+                onClick = {
+                    if (running) return@PrimaryButton
+                    running = true
+                    scope.launch {
+                        client.postJson("/api/v1/session/compact", JSONObject())
+                            .onSuccess { res ->
+                                running = false
+                                if (res.optBoolean("partial")) showToast(context, "旧消息比较多，已经压了一部分，再点一次继续喵")
+                                else showToast(context, "压缩完成，上下文条已按压缩后整理")
+                                onRefreshContext()
+                            }
+                            .onFailure { err ->
+                                running = false
+                                showToast(context, "压缩失败：${err.message ?: "未知错误"}")
+                                onRefreshContext()
+                            }
+                    }
+                },
+            )
         }
     }
 }

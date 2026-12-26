@@ -14,6 +14,7 @@ import { newId, newTraceId } from '../../packages/shared/ids.mjs'
 import { buildSystemPrompt } from './prompt.mjs'
 import { runSdkAgent } from './agent-sdk.mjs'
 import { createModelClient } from './model.mjs'
+import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from './context-store.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -95,8 +96,25 @@ function createMemoryTagFilter(emit) {
   }
 }
 
+const COMPACT_SYSTEM_PROMPT = `你是对话压缩助手。把给出的对话压缩成一段紧凑的中文交接摘要，供后续对话继续使用：
+- 保留用户身份 / 偏好 / 关键事实、已做的决定、未完成的待办、重要文件路径或数字
+- 去掉寒暄和重复内容；不要编造对话里没有的信息
+- 直接输出摘要正文，不要加标题和客套`
+
+const COMPACT_TRANSCRIPT_MAX_CHARS = 30000
+const COMPACT_SUMMARY_MAX_CHARS = 20000
+
+function buildCompactTranscript(rows) {
+  const lines = rows.map((m) => `${m.type === 'user' ? '用户' : 'AI'}：${String(m.text || '').trim()}`)
+  let text = lines.join('\n')
+  if (text.length > COMPACT_TRANSCRIPT_MAX_CHARS) {
+    text = `…（更早内容已省略）\n${text.slice(-COMPACT_TRANSCRIPT_MAX_CHARS)}`
+  }
+  return text
+}
+
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
+  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, contextStore = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
@@ -104,6 +122,7 @@ export class ConversationService {
     this.memory = memory
     this.model = model
     this.modelStore = modelStore
+    this.contextStore = contextStore
     this.tools = tools
     this.devices = devices
     this.runStore = runStore || null
@@ -232,6 +251,7 @@ export class ConversationService {
         return {
           engine: 'custom',
           config: base,
+          contextWindow: 0,
           client: { id: 'unconfigured', complete: fail, stream: fail },
         }
       }
@@ -246,17 +266,90 @@ export class ConversationService {
         }
       : { ...base.model }
     const config = userModel ? { ...base, model: modelCfg } : base
+    const contextWindow = Number(userModel?.contextWindow) || 0
     if (base.agent.engine !== 'custom' && modelCfg.provider === 'anthropic') {
-      return { engine: 'sdk', config }
+      return { engine: 'sdk', config, contextWindow }
     }
     const client = userModel ? createModelClient(config) : this.model
-    return { engine: 'custom', config, client }
+    return { engine: 'custom', config, client, contextWindow }
   }
 
   async _runTurn(input) {
     const runtime = this._resolveChatRuntime(input.userId)
     if (runtime.engine === 'sdk') return this._runSdkTurn(input, runtime)
     return this._runCustomTurn(input, runtime)
+  }
+
+  /**
+   * 手动压缩上下文：把当前会话已有对话压成一段交接摘要，下一回合起旧消息不再进入模型上下文
+   * （聊天记录保留，只是不再发给模型）；SDK 换新会话并带上摘要。
+   */
+  compactSession(userId, sessionId = 'default') {
+    const key = `${userId}:${sessionId}`
+    const prev = this.queues.get(key) || Promise.resolve()
+    const current = prev
+      .catch(() => {})
+      .then(() => this._compactSession(userId, sessionId))
+    this.queues.set(key, current)
+    current.finally(() => {
+      if (this.queues.get(key) === current) this.queues.delete(key)
+    }).catch(() => {})
+    return current
+  }
+
+  async _compactSession(userId, sessionId) {
+    const meta = this.sessions.get(userId, sessionId)
+    const compactedSeq = Number(meta.compactedSeq) || 0
+    const rows = this.sessions.history(userId, sessionId, { limit: 0 })
+      .filter((m) => (m.type === 'user' || m.type === 'assistant') && m.seq > compactedSeq && String(m.text || '').trim())
+    if (rows.length < 2) return { ok: false, error: '没有可压缩的内容（消息太少，或已经处理过了）' }
+    const runtime = this._resolveChatRuntime(userId)
+    let summaryText = ''
+    try {
+      const result = await runtime.client.complete({
+        system: COMPACT_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: buildCompactTranscript(rows) }],
+        tools: [],
+        signal: AbortSignal.timeout(Math.max(5000, Number(this.config.agent.modelTimeoutMs) || 120000)),
+      })
+      summaryText = String(result?.text || '').trim()
+    } catch (err) {
+      return { ok: false, error: `压缩失败：${err?.message || '模型调用失败'}` }
+    }
+    if (!summaryText) return { ok: false, error: '压缩失败：模型没有返回摘要' }
+    if (summaryText.length > COMPACT_SUMMARY_MAX_CHARS) {
+      summaryText = `${summaryText.slice(0, COMPACT_SUMMARY_MAX_CHARS)}…`
+    }
+    const lastSeq = rows[rows.length - 1].seq
+    this.sessions.updateMeta(userId, sessionId, {
+      handoff: summaryText,
+      compactedSeq: lastSeq,
+      handoffAt: new Date().toISOString(),
+      agentSessionId: null, // 下一回合换新 Agent 会话（SDK 不再 resume 旧会话）
+    })
+    let context = null
+    if (this.contextStore) {
+      context = this.contextStore.markCompacted(userId, sessionId, { handoffChars: summaryText.length })
+      if (context) this.emit(userId, 'context.updated', { sessionId, context })
+    }
+    return { ok: true, partial: false, compactedUpto: lastSeq, context }
+  }
+
+  /** 写入本回合上下文快照并推送 context.updated（App 上下文彩条实时刷新） */
+  _saveCustomContext(userId, sessionId, runtime, { systemChars, memoryChars, toolChars, messageChars, totalTokens }) {
+    if (!this.contextStore) return null
+    const configured = configuredContextWindow(runtime?.contextWindow, this.config.model?.contextWindow)
+    const usage = estimateContextUsage({
+      totalTokens,
+      systemChars,
+      memoryChars,
+      toolChars,
+      messageChars,
+      maxTokens: configured || DEFAULT_CONTEXT_WINDOW,
+    })
+    const saved = this.contextStore.write(userId, sessionId, usage)
+    if (saved) this.emit(userId, 'context.updated', { sessionId, context: saved })
+    return saved
   }
 
   async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }, runtime) {
@@ -271,6 +364,8 @@ export class ConversationService {
     const traceId = newTraceId()
     const startedAt = Date.now()
     const meta = this.sessions.get(userId, sessionId)
+    const compactedSeq = Number(meta.compactedSeq) || 0
+    const handoff = String(meta.handoff || '')
 
     const userMessage = this.sessions.append(userId, sessionId, {
       type: 'user',
@@ -305,12 +400,19 @@ export class ConversationService {
     let toolCallCount = 0
     let finalText = ''
     let lastAssistant = null
+    let lastSystem = ''
+    let lastCallContextTokens = 0
 
     try {
       const history = this.sessions.history(userId, sessionId, {
         limit: this.config.agent.maxHistoryMessages,
-      })
+      }).filter((m) => m.seq > compactedSeq)
       const modelMessages = toModelMessages(history)
+      const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
+      const toolHints = this.tools.hints(userId)
+      const devicesSnap = this.devices.snapshot(userId)
+      const toolChars = JSON.stringify(this.tools.schemas() || []).length
+      const handoffSuffix = handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : ''
 
       while (toolCallCount <= this.config.agent.maxToolCalls) {
         if (controller.signal.aborted) throw makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
@@ -320,11 +422,12 @@ export class ConversationService {
           root: this.root,
           dataDir: this.dataDir,
           userId,
-          memoryText: this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) }),
-          toolHints: this.tools.hints(userId),
-          devices: this.devices.snapshot(userId),
+          memoryText,
+          toolHints,
+          devices: devicesSnap,
           channel,
-        })
+        }) + handoffSuffix
+        lastSystem = system
 
         const llmStep = this.runStore?.addStep(userId, runId, {
           type: 'llm',
@@ -375,6 +478,10 @@ export class ConversationService {
         usage.output += result.usage?.output || 0
         usage.cacheRead += result.usage?.cacheRead || 0
         usage.cacheWrite += result.usage?.cacheWrite || 0
+        lastCallContextTokens = (Number(result.usage?.input) || 0)
+          + (Number(result.usage?.cacheRead) || 0)
+          + (Number(result.usage?.cacheWrite) || 0)
+          + (Number(result.usage?.output) || 0)
 
         const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
         const textOut = cleaned.text
@@ -549,6 +656,16 @@ export class ConversationService {
         elapsedMs: Date.now() - startedAt,
         toolCalls: toolCallCount,
       }
+      this._saveCustomContext(userId, sessionId, runtime, {
+        systemChars: lastSystem.length,
+        memoryChars: memoryText.length,
+        toolChars,
+        messageChars: modelMessages.reduce((sum, m) => {
+          const content = m.content
+          return sum + (typeof content === 'string' ? content.length : JSON.stringify(content || '').length)
+        }, 0),
+        totalTokens: lastCallContextTokens,
+      })
       this.runStore?.finish(userId, runId, 'completed')
       this.usageStore?.record(userId, {
         runId,
@@ -638,15 +755,17 @@ export class ConversationService {
     turnTimer.unref?.()
 
     try {
+      const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
+      const handoff = String(meta.handoff || '')
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
         userId,
-        memoryText: this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) }),
+        memoryText,
         toolHints: this.tools.hints(userId),
         devices: this.devices.snapshot(userId),
         channel,
-      })
+      }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
       const result = await runSdkAgent({
         config: runtime.config,
@@ -660,6 +779,7 @@ export class ConversationService {
         meta,
         text,
         systemPrompt: system,
+        contextHints: { memoryChars: memoryText.length },
         tools: this.tools,
         approvals: this.approvals,
         runStore: this.runStore,
@@ -698,6 +818,18 @@ export class ConversationService {
         usage: result.usage,
         elapsedMs: Date.now() - startedAt,
         toolCalls: result.toolCalls,
+      }
+      if (this.contextStore && result.context) {
+        const configured = configuredContextWindow(runtime.contextWindow, this.config.model?.contextWindow)
+        const total = Number(result.context.totalTokens) || 0
+        const maxTokens = configured || Number(result.context.maxTokens) || Number(result.context.rawMaxTokens) || DEFAULT_CONTEXT_WINDOW
+        const saved = this.contextStore.write(userId, sessionId, {
+          ...result.context,
+          maxTokens,
+          rawMaxTokens: maxTokens,
+          percentage: total ? total / maxTokens * 100 : (Number(result.context.percentage) || 0),
+        })
+        if (saved) this.emit(userId, 'context.updated', { sessionId, context: saved })
       }
       this.runStore?.finish(userId, runId, 'completed')
       this.usageStore?.record(userId, {

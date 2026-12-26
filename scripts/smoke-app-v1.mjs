@@ -125,6 +125,7 @@ try {
   check('WS 收到 turn_status 进行中', await waitFor(() => conn.events.some((e) => e.type === 'turn_status' && ['thinking', 'writing', 'tool'].includes(e.state))))
   check('WS 收到 assistant', await waitFor(() => conn.events.some((e) => e.type === 'assistant' && String(e.text).includes('v1 冒烟 你好'))))
   check('WS 收到 turn_status done', await waitFor(() => conn.events.some((e) => e.type === 'turn_status' && e.state === 'done')))
+  check('WS 收到 context 上下文明细', await waitFor(() => conn.events.some((e) => e.type === 'context' && Array.isArray(e.context?.categories) && e.context.categories.length > 0)))
   const assistantEv = conn.events.find((e) => e.type === 'assistant')
   check('assistant 事件带 id / timestamp', !!assistantEv?.id && !!assistantEv?.timestamp)
 
@@ -159,12 +160,18 @@ try {
   await waitFor(() => conn.events.slice(since).some((e) => e.type === 'turn_status' && e.state === 'done'), 8000)
 
   // ---- compact / read / context ----
+  const ctxBefore = await api('/api/v1/context', { token })
+  check('context 返回结构', ctxBefore.status === 200 && Array.isArray(ctxBefore.json.context?.categories) && ctxBefore.json.context.categories.length > 0 && ctxBefore.json.context.maxTokens > 0, JSON.stringify(ctxBefore.json))
+  const ctxInCurrent = await api('/api/v1/session/current', { token })
+  check('session/current 带上下文明细', Array.isArray(ctxInCurrent.json.context?.categories))
   const compact = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })
-  check('compact 明确报不支持', compact.status === 400 && typeof compact.json.error === 'string')
+  check('compact 压缩上下文', compact.status === 200 && compact.json.ok === true && compact.json.partial === false && Number(compact.json.compactedUpto) > 0, JSON.stringify(compact.json))
+  const ctx = await api('/api/v1/context', { token })
+  check('压缩后上下文快照标 pendingCompact', ctx.json.context?.pendingCompact === true && Array.isArray(ctx.json.context?.categories), JSON.stringify(ctx.json))
+  const compactAgain = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })
+  check('没有新消息再压缩明确报错', compactAgain.status === 400 && typeof compactAgain.json.error === 'string', JSON.stringify(compactAgain.json))
   const read = await api('/api/v1/read', { method: 'POST', token, body: {} })
   check('read ok', read.json.ok === true)
-  const ctx = await api('/api/v1/context', { token })
-  check('context 返回结构', ctx.status === 200 && ctx.json.context === null)
 
   // ---- 人设 / 设置 / 账号 / 心情 / 设备 / 工具 ----
   const personaPut = await api('/api/v1/persona', { method: 'PUT', token, body: { persona: '测试人设 v1', statusStyle: 'cat', statusSuffix: '' } })

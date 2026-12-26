@@ -60,6 +60,9 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
       case 'approval.request':
         if (ev.approval) send({ type: 'approval_request', approval: mapApproval(ev.approval) })
         break
+      case 'context.updated':
+        if (ev.context) send({ type: 'context', context: ev.context })
+        break
       case 'turn.finished': {
         writingSent.delete(ev.runId)
         const message = ev.message

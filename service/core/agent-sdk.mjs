@@ -14,6 +14,7 @@ import { z } from 'zod'
 import { resolveModelKey } from '../../packages/shared/config.mjs'
 import { ERROR_CODES, makeError, toAppError } from '../../packages/shared/errors.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
+import { estimateContextUsage } from './context-store.mjs'
 
 const WRITE_TOOLS = new Set(['fs.write', 'exec.run'])
 const DEFAULT_SERVER = 'polaris'
@@ -85,6 +86,7 @@ export async function runSdkAgent({
   emit,
   abortController,
   drainInstructions,
+  contextHints = {},
 }) {
   if (config.model.provider !== 'anthropic') {
     throw makeError(
@@ -269,7 +271,6 @@ export async function runSdkAgent({
             cacheWrite: Number(msg.usage.cache_creation_input_tokens) || 0,
           }
         }
-        break
       }
     }
 
@@ -280,6 +281,27 @@ export async function runSdkAgent({
       throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, String(lastResult.result || lastResult.subtype || 'Agent SDK 执行失败'))
     }
 
+    // 上下文明细：SDK 的 getContextUsage 优先；拿不到时按最后一次调用的 token 与字符数估算
+    let runContext = null
+    try {
+      if (typeof q.getContextUsage === 'function') {
+        runContext = await q.getContextUsage({ detail: 'summary' })
+      }
+    } catch {}
+    const hasUsed = !!(runContext?.categories || []).some((c) => c && c.kind !== 'free' && c.kind !== 'deferred' && Number(c.tokens) > 0)
+    if ((!runContext || !hasUsed) && runUsage) {
+      const contextTokens = (Number(runUsage.input) || 0) + (Number(runUsage.cacheRead) || 0) + (Number(runUsage.cacheWrite) || 0)
+      const modelWindow = Math.max(0, ...Object.values(lastResult.modelUsage || {}).map((item) => Number(item?.contextWindow) || 0))
+      const estimate = estimateContextUsage({
+        totalTokens: contextTokens,
+        systemChars: String(systemPrompt || '').length,
+        memoryChars: Number(contextHints.memoryChars) || 0,
+        toolChars: JSON.stringify(schemas || []).length,
+        maxTokens: modelWindow || undefined,
+      })
+      runContext = { ...estimate, estimated: true }
+    }
+
     const finalText = String(lastResult.result || collected || '')
     if (finalText) fullText += (fullText ? '\n' : '') + finalText
     if (runUsage) {
@@ -288,10 +310,12 @@ export async function runSdkAgent({
       usage.cacheRead += runUsage.cacheRead
       usage.cacheWrite += runUsage.cacheWrite
     }
+    if (runContext) latestContext = runContext
     return { text: finalText, sawDelta: runSawDelta }
   }
 
   let prompt = String(text || '')
+  let latestContext = null
   while (true) {
     await runOnce(prompt)
     const next = drainInstructions?.() || []
@@ -305,5 +329,6 @@ export async function runSdkAgent({
     sessionId: activeSessionId,
     toolCalls,
     sawDelta,
+    context: latestContext,
   }
 }

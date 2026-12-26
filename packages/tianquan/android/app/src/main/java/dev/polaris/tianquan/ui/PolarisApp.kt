@@ -71,6 +71,7 @@ fun PolarisApp() {
     var owner by remember { mutableStateOf(false) }
     var mood by remember { mutableStateOf(0.0) }
     var moodSpecial by remember { mutableStateOf("") }
+    var contextInfo by remember { mutableStateOf<JSONObject?>(null) }
     var running by remember { mutableStateOf<RunState?>(null) }
     var approval by remember { mutableStateOf<JSONObject?>(null) }
     var oldestSeq by remember { mutableStateOf(0) }
@@ -147,6 +148,12 @@ fun PolarisApp() {
         }
     }
 
+    suspend fun loadContext() {
+        client.getJson("/api/v1/context").onSuccess {
+            contextInfo = it.optJSONObject("context")
+        }
+    }
+
     suspend fun loadSettings() {
         client.getJson("/api/v1/settings").onSuccess {
             val settings = it.optJSONObject("settings")
@@ -184,6 +191,7 @@ fun PolarisApp() {
                     connected = true
                     loadSession()
                     loadMood()
+                    loadContext()
                     loadSettings()
                     loadApprovals()
                 }
@@ -200,6 +208,11 @@ fun PolarisApp() {
                         "tool" -> running = RunState("tool", event.json.optString("tool"), running?.since ?: System.currentTimeMillis())
                         "done" -> running = null
                     }
+                    if (event.json.optString("state") == "done") scope.launch { loadContext() }
+                }
+
+                "context" -> {
+                    contextInfo = event.json.optJSONObject("context")
                 }
 
                 "assistant" -> {
@@ -319,9 +332,12 @@ fun PolarisApp() {
                 scope.launch {
                     loadSession()
                     loadMood()
+                    loadContext()
                     loadSettings()
                 }
             },
+            contextInfo = contextInfo,
+            onRefreshContext = { scope.launch { loadContext() } },
             onAssistantNameChange = { assistantName = it },
             onApprovalDecision = { allow ->
                 val id = approval?.optString("id").orEmpty()
