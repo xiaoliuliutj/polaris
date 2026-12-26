@@ -731,6 +731,13 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-26 多模态能力接入（D1 第一步：入站图片理解 / 语音转写）
+
+- 新增 `service/core/multimodal.mjs`：`config.multimodal.<能力>`（provider / baseUrl / model / voice / apiKeyEnv，Key 只从 apiKeyEnv 环境变量读）+ 阿里云百炼协议实现（图片理解 → OpenAI 兼容 chat/completions；语音理解 → multimodal-generation input_audio；图片生成 → multimodal-generation；视频生成 → video-synthesis 异步任务）
+- 对话 `_describeAttachments`：用户消息带图片/语音附件时，自动调图片理解 / 语音转写，把文字结果附在用户消息后交给模型（SDK 与 custom 引擎都生效）；未配置能力或调用失败时给模型一句说明，由模型如实告知
+- `packages/shared/config.mjs` 默认配置 + `polaris.config.example.json` 新增 `multimodal` 段；`package.json` 新增 `smoke:multimodal`
+- 新增 `scripts/smoke-multimodal.mjs`（13 项：配置判定、图片理解/语音转写/图片生成协议、入站附件说明、未配置降级）
+
 ### 2026-12-26 同工具审批一次后免审批
 
 - `ApprovalManager` 新增「审批一次记忆」：同意时写入 `data/users/<uid>/approved-tools.json`；`isToolApproved / approveTool / revokeTool / listApprovedTools`

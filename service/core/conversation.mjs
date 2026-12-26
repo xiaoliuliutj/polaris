@@ -19,6 +19,7 @@ import { createModelClient } from './model.mjs'
 import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from './context-store.mjs'
 import { appDir } from './paths.mjs'
 import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
+import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -371,6 +372,51 @@ export class ConversationService {
   }
 
   /**
+   * 入站附件多模态预处理：图片 → 图片理解，语音 → 转写，拼成给模型看的文字说明。
+   * 未配置对应能力或调用失败时不抛错，返回一句说明，由模型如实告知主人。
+   */
+  async _describeAttachments(userId, attachments, text = '') {
+    const list = Array.isArray(attachments) ? attachments : []
+    if (!list.length || !this.files) return ''
+    const notes = []
+    for (const att of list) {
+      const kind = String(att.kind || '')
+      if (kind !== 'image' && kind !== 'audio') continue
+      const entry = this.files.get(userId, att.id || att.mediaId)
+      if (!entry) continue
+      let buffer
+      try { buffer = fs.readFileSync(entry.path) } catch { continue }
+      const name = att.fileName || entry.name || '附件'
+      const mime = att.mime || entry.mime || ''
+      if (kind === 'image') {
+        if (!isCapabilityConfigured(this.config, 'imageUnderstanding')) {
+          notes.push(`[用户发来图片「${name}」：服务端未配置图片理解能力，无法看到图片内容]`)
+          continue
+        }
+        try {
+          const prompt = String(text || '').trim() || '请描述这张图片的内容。'
+          const res = await understandImage(this.config, { buffer, mime, prompt })
+          notes.push(`[用户发来图片「${name}」，图片理解结果]\n${res.text}`)
+        } catch (err) {
+          notes.push(`[用户发来图片「${name}」，图片理解失败：${err.message || err}]`)
+        }
+      } else {
+        if (!isCapabilityConfigured(this.config, 'speechUnderstanding')) {
+          notes.push(`[用户发来语音「${name}」：服务端未配置语音理解能力，无法转写语音内容]`)
+          continue
+        }
+        try {
+          const res = await transcribeAudio(this.config, { buffer, fileName: name, mime })
+          notes.push(`[用户发来语音「${name}」，转写结果]\n${res.text || '（没有听出内容）'}`)
+        } catch (err) {
+          notes.push(`[用户发来语音「${name}」，语音转写失败：${err.message || err}]`)
+        }
+      }
+    }
+    return notes.join('\n\n')
+  }
+
+  /**
    * 语音回复：把 <voice> 口语段合成为音频 → 存文件库 → 作为一条带音频附件的助手消息落盘 → 推送 voice.reply。
    * 合成失败或未配置语音合成时静默降级（只发文字）。
    */
@@ -460,6 +506,16 @@ export class ConversationService {
         limit: this.config.agent.maxHistoryMessages,
       }).filter((m) => m.seq > compactedSeq)
       const modelMessages = toModelMessages(history)
+      const attachmentNotes = await this._describeAttachments(userId, attachments, text)
+      if (attachmentNotes) {
+        for (let i = modelMessages.length - 1; i >= 0; i -= 1) {
+          if (modelMessages[i].role === 'user') {
+            const prev = modelMessages[i].content ? `${modelMessages[i].content}\n\n` : ''
+            modelMessages[i] = { ...modelMessages[i], content: `${prev}${attachmentNotes}` }
+            break
+          }
+        }
+      }
       const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
       const toolHints = this.tools.hints(userId)
       const devicesSnap = this.devices.snapshot(userId)
@@ -831,6 +887,8 @@ export class ConversationService {
         voiceReply: voiceReplyOn,
       }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
+      const attachmentNotes = await this._describeAttachments(userId, attachments, text)
+      const sdkText = attachmentNotes ? `${text ? `${text}\n\n` : ''}${attachmentNotes}` : text
       const result = await runSdkAgent({
         config: runtime.config,
         dataDir: this.dataDir,
@@ -841,7 +899,7 @@ export class ConversationService {
         sourceDevice,
         defaultDeviceId: meta.defaultDeviceId || null,
         meta,
-        text,
+        text: sdkText,
         systemPrompt: system,
         contextHints: { memoryChars: memoryText.length },
         tools: this.tools,

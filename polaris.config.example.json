@@ -54,6 +54,45 @@
     "apiKeyEnv": "POLARIS_SPEECH_KEY",
     "timeoutMs": 120000
   },
+  "multimodal": {
+    "imageUnderstanding": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "qwen3.8-omni-flash",
+      "apiKeyEnv": "POLARIS_IMAGE_UNDERSTAND_KEY"
+    },
+    "videoUnderstanding": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "qwen3.8-omni-flash",
+      "apiKeyEnv": "POLARIS_VIDEO_UNDERSTAND_KEY"
+    },
+    "speechUnderstanding": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "qwen-audio-3.0-asr-flash",
+      "apiKeyEnv": "POLARIS_SPEECH_UNDERSTAND_KEY"
+    },
+    "imageGeneration": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "qwen-image-3.0",
+      "apiKeyEnv": "POLARIS_IMAGE_GEN_KEY"
+    },
+    "videoGeneration": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "wan3.0-video",
+      "apiKeyEnv": "POLARIS_VIDEO_GEN_KEY"
+    },
+    "speechGeneration": {
+      "provider": "aliyun",
+      "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
+      "model": "qwen-audio-3.1-tts-plus",
+      "voice": "",
+      "apiKeyEnv": "POLARIS_SPEECH_KEY"
+    }
+  },
   "scheduler": {
     "tickMs": 30000,
     "timezone": "Asia/Shanghai",

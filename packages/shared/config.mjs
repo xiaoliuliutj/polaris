@@ -63,6 +63,16 @@ export const DEFAULT_CONFIG = Object.freeze({
     apiKeyEnv: 'POLARIS_SPEECH_KEY',
     timeoutMs: 120000,
   },
+  // 多模态能力（D1）：图片理解 / 语音理解 / 语音生成 / 图片生成 / 视频生成。
+  // provider / baseUrl / model 写这里，API Key 只从 apiKeyEnv 指向的环境变量读（/opt/polaris/.env）
+  multimodal: {
+    imageUnderstanding: { provider: 'aliyun', baseUrl: '', model: 'qwen3.8-omni-flash', apiKeyEnv: 'POLARIS_IMAGE_UNDERSTAND_KEY' },
+    videoUnderstanding: { provider: 'aliyun', baseUrl: '', model: 'qwen3.8-omni-flash', apiKeyEnv: 'POLARIS_VIDEO_UNDERSTAND_KEY' },
+    speechUnderstanding: { provider: 'aliyun', baseUrl: '', model: 'qwen-audio-3.0-asr-flash', apiKeyEnv: 'POLARIS_SPEECH_UNDERSTAND_KEY' },
+    imageGeneration: { provider: 'aliyun', baseUrl: '', model: 'qwen-image-3.0', apiKeyEnv: 'POLARIS_IMAGE_GEN_KEY' },
+    videoGeneration: { provider: 'aliyun', baseUrl: '', model: 'wan3.0-video', apiKeyEnv: 'POLARIS_VIDEO_GEN_KEY' },
+    speechGeneration: { provider: 'aliyun', baseUrl: '', model: 'qwen-audio-3.1-tts-plus', voice: '', apiKeyEnv: 'POLARIS_SPEECH_KEY' },
+  },
   scheduler: {
     tickMs: 30000,
     timezone: 'Asia/Shanghai',
