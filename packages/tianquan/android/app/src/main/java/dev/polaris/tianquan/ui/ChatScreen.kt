@@ -12,6 +12,7 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -30,10 +31,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,8 +56,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
@@ -76,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -86,6 +90,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -157,7 +163,7 @@ fun ChatScreen(
     onLoadOlder: () -> Unit,
     onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: suspend () -> Unit,
     contextInfo: JSONObject?,
     onRefreshContext: () -> Unit,
     onSessionSwitched: () -> Unit,
@@ -174,7 +180,25 @@ fun ChatScreen(
     var pendingAttachments by remember { mutableStateOf<List<MessageAttachment>>(emptyList()) }
     var uploading by remember { mutableStateOf(false) }
     var viewerAttachment by remember { mutableStateOf<MessageAttachment?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var shelfItems by remember { mutableStateOf(loadShelf(context)) }
+    var shelfCollapsed by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    fun shelfAdd(att: MessageAttachment) {
+        val item = shelfFileFrom(att)
+        val next = shelfItems.filter { it.key != item.key } + item
+        shelfItems = next
+        saveShelf(context, next)
+        shelfCollapsed = false
+        showToast(context, "已最小化到文件架")
+    }
+
+    fun shelfRemove(item: ShelfFile) {
+        val next = shelfItems.filter { it.key != item.key }
+        shelfItems = next
+        saveShelf(context, next)
+    }
 
     fun submit() {
         val text = input.trim()
@@ -363,9 +387,68 @@ fun ChatScreen(
                                     showToast(context, "已复制")
                                 },
                                 onOpenImage = { viewerAttachment = it },
+                                onAddToShelf = { shelfAdd(it) },
                             )
                         }
                     }
+                }
+
+                // 右侧文件架：最小化到这里的文件（常驻入口，可折叠）
+                ShelfRail(
+                    items = shelfItems,
+                    collapsed = shelfCollapsed,
+                    onToggleCollapse = { shelfCollapsed = !shelfCollapsed },
+                    onOpen = { item ->
+                        val att = MessageAttachment(
+                            id = item.mediaId.ifBlank { item.key },
+                            mediaId = item.mediaId,
+                            fileName = item.fileName,
+                            mime = item.mime,
+                            size = item.size,
+                            kind = item.kind,
+                        )
+                        if (item.kind == "image") viewerAttachment = att
+                        else showToast(context, "「${item.fileName}」暂不支持预览")
+                    },
+                    onRemove = { shelfRemove(it) },
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+
+                // 右下角浮动按钮列：刷新 + 回到最下端
+                val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
+                val refreshTransition = rememberInfiniteTransition(label = "refresh-spin")
+                val refreshAngle by refreshTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+                    label = "refresh-angle",
+                )
+                Column(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircleFab(
+                        icon = Icons.Outlined.Refresh,
+                        contentDescription = "刷新会话",
+                        angle = if (refreshing) refreshAngle else 0f,
+                        onClick = {
+                            if (!refreshing) {
+                                refreshing = true
+                                scope.launch {
+                                    try { onRefresh() } finally { refreshing = false }
+                                }
+                            }
+                        },
+                    )
+                    CircleFab(
+                        icon = Icons.Outlined.ArrowDownward,
+                        contentDescription = "回到最下方",
+                        dimmed = atBottom,
+                        onClick = { scope.launch { listState.animateScrollToItem(messages.size) } },
+                    )
                 }
             }
             if (running != null) {
@@ -392,7 +475,6 @@ fun ChatScreen(
                 onVoiceStart = { startVoice() },
                 onVoiceEnd = { released -> finishVoice(released) },
                 assistantName = assistantName,
-                onRefresh = onRefresh,
             )
         }
     }
@@ -429,7 +511,15 @@ fun ChatScreen(
     }
 
     viewerAttachment?.let { att ->
-        ImageViewerDialog(client, att) { viewerAttachment = null }
+        ImageViewerDialog(
+            client = client,
+            att = att,
+            onDismiss = { viewerAttachment = null },
+            onMinimize = {
+                shelfAdd(att)
+                viewerAttachment = null
+            },
+        )
     }
 }
 
@@ -894,6 +984,7 @@ private fun MessageBubble(
     client: PolarisClient,
     onCopy: () -> Unit,
     onOpenImage: (MessageAttachment) -> Unit,
+    onAddToShelf: (MessageAttachment) -> Unit,
 ) {
     val isUser = message.role == "user"
     val isSmall = message.role == "tool" || message.role == "system"
@@ -931,7 +1022,7 @@ private fun MessageBubble(
         }
         Column(
             modifier = bubbleModifier
-                .widthIn(max = 300.dp)
+                .widthIn(max = 264.dp)
                 .combinedClickable(onClick = {}, onLongClick = onCopy)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
@@ -971,6 +1062,7 @@ private fun MessageBubble(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
+                                    .clickable { onAddToShelf(att) }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1085,7 +1177,6 @@ private fun ComposerBar(
     onVoiceStart: () -> Boolean,
     onVoiceEnd: (Boolean) -> Unit,
     assistantName: String,
-    onRefresh: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
@@ -1108,54 +1199,35 @@ private fun ComposerBar(
             }
             if (!voiceMode) {
                 val inputShape = RoundedCornerShape(10.dp)
-                Box(Modifier.weight(1f)) {
-                    BasicTextField(
-                        value = input,
-                        onValueChange = onInputChange,
-                        textStyle = TextStyle(fontSize = 15.sp, color = JarvisText, lineHeight = 21.sp),
-                        cursorBrush = SolidColor(JarvisGreenSoft),
-                        maxLines = 5,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { onSend() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 38.dp, max = 104.dp)
-                            .clip(inputShape)
-                            .background(JarvisCard)
-                            .border(1.dp, if (focused) JarvisGreenSoft else JarvisLine, inputShape)
-                            .onFocusChanged { onFocusChange(it.isFocused) }
-                            .padding(start = 10.dp, end = 30.dp, top = 8.dp, bottom = 8.dp),
-                        decorationBox = { inner ->
-                            Box {
-                                if (input.isEmpty()) {
-                                    Text(
-                                        if (assistantName.isBlank()) "说点什么喵～" else "和 $assistantName 说点什么喵～",
-                                        color = Color(0xFFA8B0AA),
-                                        fontSize = 15.sp,
-                                    )
-                                }
-                                inner()
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    textStyle = TextStyle(fontSize = 15.sp, color = JarvisText, lineHeight = 21.sp),
+                    cursorBrush = SolidColor(JarvisGreenSoft),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp, max = 104.dp)
+                        .clip(inputShape)
+                        .background(JarvisCard)
+                        .border(1.dp, if (focused) JarvisGreenSoft else JarvisLine, inputShape)
+                        .onFocusChanged { onFocusChange(it.isFocused) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (input.isEmpty()) {
+                                Text(
+                                    if (assistantName.isBlank()) "说点什么喵～" else "和 $assistantName 说点什么喵～",
+                                    color = Color(0xFFA8B0AA),
+                                    fontSize = 15.sp,
+                                )
                             }
-                        },
-                    )
-                    // 刷新按钮：贴在输入框右上角
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 2.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable { onRefresh() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            contentDescription = "刷新会话",
-                            tint = JarvisMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
+                            inner()
+                        }
+                    },
+                )
                 Spacer(Modifier.width(4.dp))
                 if (input.isNotBlank() || hasAttachments) {
                     val shape = RoundedCornerShape(10.dp)
@@ -1611,7 +1683,7 @@ private fun MediaThumb(client: PolarisClient, mediaId: String, modifier: Modifie
 }
 
 @Composable
-private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onDismiss: () -> Unit) {
+private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onDismiss: () -> Unit, onMinimize: (() -> Unit)? = null) {
     var bitmap by remember(att.mediaId) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(att.mediaId) { mutableStateOf(false) }
     LaunchedEffect(att.mediaId) {
@@ -1646,7 +1718,207 @@ private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onD
                 failed -> Text("图片加载失败", color = Color.White, fontSize = 14.sp)
                 else -> Text("加载中…", color = Color.White, fontSize = 14.sp)
             }
+            if (onMinimize != null) {
+                val pill = RoundedCornerShape(999.dp)
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 14.dp, end = 14.dp)
+                        .clip(pill)
+                        .background(Color(0xCC1C5140))
+                        .clickable { onMinimize() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("最小化到文件架", color = Color.White, fontSize = 12.sp)
+                }
+            }
         }
+    }
+}
+
+/* ---------------- 文件架（最小化文件列表） ---------------- */
+
+private data class ShelfFile(
+    val key: String,
+    val mediaId: String,
+    val fileName: String,
+    val mime: String,
+    val kind: String,
+    val size: Long,
+)
+
+private fun shelfFileFrom(att: MessageAttachment) = ShelfFile(
+    key = att.mediaId.ifBlank { att.id },
+    mediaId = att.mediaId,
+    fileName = att.fileName,
+    mime = att.mime,
+    kind = att.kind,
+    size = att.size,
+)
+
+private fun loadShelf(context: Context): List<ShelfFile> {
+    val raw = context.getSharedPreferences("jarvis_shelf", Context.MODE_PRIVATE).getString("items", "[]") ?: "[]"
+    return runCatching {
+        val arr = org.json.JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ShelfFile(
+                key = o.optString("key"),
+                mediaId = o.optString("mediaId"),
+                fileName = o.optString("fileName"),
+                mime = o.optString("mime"),
+                kind = o.optString("kind", "file"),
+                size = o.optLong("size", 0),
+            )
+        }.filter { it.key.isNotBlank() }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveShelf(context: Context, items: List<ShelfFile>) {
+    val arr = org.json.JSONArray()
+    items.forEach { item ->
+        arr.put(JSONObject().apply {
+            put("key", item.key)
+            put("mediaId", item.mediaId)
+            put("fileName", item.fileName)
+            put("mime", item.mime)
+            put("kind", item.kind)
+            put("size", item.size)
+        })
+    }
+    context.getSharedPreferences("jarvis_shelf", Context.MODE_PRIVATE).edit().putString("items", arr.toString()).apply()
+}
+
+private fun shelfTypeLabel(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "pdf" -> "PDF"
+        "doc", "docx" -> "DOC"
+        "xls", "xlsx", "csv" -> "XLS"
+        "ppt", "pptx" -> "PPT"
+        "zip", "rar", "7z" -> "ZIP"
+        "txt", "md" -> "TXT"
+        "png", "jpg", "jpeg", "gif", "webp" -> "图"
+        "mp4", "mov" -> "视频"
+        "mp3", "wav", "m4a" -> "音频"
+        else -> ext.take(4).uppercase().ifBlank { "文件" }
+    }
+}
+
+@Composable
+private fun ShelfRail(
+    items: List<ShelfFile>,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onOpen: (ShelfFile) -> Unit,
+    onRemove: (ShelfFile) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val headShape = RoundedCornerShape(8.dp)
+    Column(
+        modifier.padding(top = 8.dp, end = 10.dp).width(72.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(headShape)
+                .background(Color.White.copy(alpha = 0.92f))
+                .border(1.dp, JarvisLine, headShape)
+                .clickable(onClick = onToggleCollapse)
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("文件架", fontSize = 9.5.sp, lineHeight = 14.sp, color = JarvisMuted, maxLines = 1, modifier = Modifier.weight(1f))
+            Box(
+                Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0x1A123B2F)).padding(horizontal = 4.dp),
+            ) {
+                Text(if (items.size > 99) "99+" else items.size.toString(), fontSize = 9.sp, lineHeight = 13.sp, color = JarvisGreen)
+            }
+            Spacer(Modifier.width(3.dp))
+            Text(if (collapsed || items.isEmpty()) "▸" else "▾", fontSize = 9.sp, color = JarvisMuted)
+        }
+        if (!collapsed && items.isNotEmpty()) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items.forEach { item ->
+                    ShelfCard(item, onClick = { onOpen(item) }, onRemove = { onRemove(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfCard(item: ShelfFile, onClick: () -> Unit, onRemove: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.95f))
+            .border(1.dp, JarvisLine, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.clip(RoundedCornerShape(5.dp)).background(Color(0x14123B2F)).padding(horizontal = 3.dp, vertical = 1.dp),
+            ) {
+                Text(shelfTypeLabel(item.fileName), fontSize = 8.sp, fontWeight = FontWeight.Bold, color = JarvisGreen)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "×",
+                fontSize = 11.sp,
+                color = JarvisMuted,
+                modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { onRemove() }.padding(horizontal = 2.dp),
+            )
+        }
+        Text(
+            item.fileName,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+            color = JarvisText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CircleFab(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    angle: Float = 0f,
+    dimmed: Boolean = false,
+) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .shadow(4.dp, CircleShape)
+            .clip(CircleShape)
+            .background(JarvisCard)
+            .border(1.dp, JarvisLine, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = JarvisGreen,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    rotationZ = angle
+                    alpha = if (dimmed) 0.45f else 1f
+                },
+        )
     }
 }
 

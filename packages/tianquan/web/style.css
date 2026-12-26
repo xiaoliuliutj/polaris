@@ -375,29 +375,30 @@ body { overflow: hidden; }
   box-shadow: 0 4px 14px rgba(18, 59, 47, 0.14);
 }
 .scroll-bottom-btn.hidden { display: none; }
-/* 刷新按钮：贴在输入框右上角内侧 */
+/* 刷新按钮：悬在会话右下角，和「回到最下方」叠成一列 */
 .chat-refresh-fab {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 24px;
-  height: 24px;
+  right: 18px;
+  bottom: 58px;
+  z-index: 6;
+  width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: none;
+  border: 1px solid rgba(18, 59, 47, 0.14);
   border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
+  background: var(--card);
+  color: var(--green);
   line-height: 1;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  box-shadow: 0 4px 14px rgba(18, 59, 47, 0.14);
 }
-.chat-refresh-fab svg { width: 15px; height: 15px; display: block; }
+.chat-refresh-fab svg { width: 17px; height: 17px; display: block; }
 .chat-refresh-fab:active { background: #f1eee4; }
-.chat-refresh-fab.spinning { animation: chat-refresh-spin 0.8s linear infinite; pointer-events: none; opacity: 0.7; }
-#composer.voice-mode .chat-refresh-fab { display: none; }
+.chat-refresh-fab.spinning { animation: chat-refresh-spin 0.8s linear infinite; pointer-events: none; opacity: 0.7; transform-origin: 50% 50%; }
 @keyframes chat-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .older-loading {
   flex: 0 0 auto;
@@ -422,7 +423,7 @@ body { overflow: hidden; }
 
 .msg {
   position: relative;
-  max-width: 80%;
+  max-width: 72%;
   padding: 8px 11px;
   border-radius: 12px;
   font-size: 14px;
@@ -1075,7 +1076,6 @@ body.viewer-open { overflow: hidden; }
   border-top: 1px solid var(--line);
 }
 .composer-field {
-  position: relative;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -1086,7 +1086,7 @@ body.viewer-open { overflow: hidden; }
   min-height: 38px;
   max-height: 104px;
   resize: none;
-  padding: 8px 30px 8px 10px;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);

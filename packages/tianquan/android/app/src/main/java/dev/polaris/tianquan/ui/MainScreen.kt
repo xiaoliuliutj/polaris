@@ -71,7 +71,7 @@ fun MainScreen(
     unread: Int,
     onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: suspend () -> Unit,
     contextInfo: JSONObject?,
     onRefreshContext: () -> Unit,
     onSessionSwitched: () -> Unit,

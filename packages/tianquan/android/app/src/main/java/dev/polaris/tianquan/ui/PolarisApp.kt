@@ -377,12 +377,10 @@ fun PolarisApp() {
                 }
             },
             onRefresh = {
-                scope.launch {
-                    loadSession()
-                    loadMood()
-                    loadContext()
-                    loadSettings()
-                }
+                loadSession()
+                loadMood()
+                loadContext()
+                loadSettings()
             },
             contextInfo = contextInfo,
             onRefreshContext = { scope.launch { loadContext() } },
