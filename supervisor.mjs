@@ -14,6 +14,7 @@ import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { computeTreeHash } from './packages/shared/release.mjs'
+import { fetchArtifactRelease, fetchGitRelease } from './scripts/deploy-source.mjs'
 
 const ROOT = import.meta.dirname
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
@@ -246,7 +247,82 @@ async function deploy(dir) {
     throw new Error('健康检查失败，已回滚到 ' + prev)
   }
   event('deploy_ok', { release: state.current })
+  pruneReleases()
   return { current: state.current, health: h }
+}
+
+/** 清理旧 release：保留 current、previous 以及最近 deploy.keepReleases 个 */
+function pruneReleases() {
+  const keepN = Math.max(1, Number(CONFIG.deploy?.keepReleases) || 3)
+  let entries = []
+  try {
+    entries = fs.readdirSync(RELEASES, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/.test(e.name))
+      .map((e) => e.name)
+      .sort()
+      .reverse()
+  } catch {
+    return
+  }
+  const protectedPaths = new Set([state.current, state.previous].filter(Boolean).map((rel) => path.resolve(ROOT, rel)))
+  const protectedCount = entries.filter((name) => protectedPaths.has(path.join(RELEASES, name))).length
+  let keepExtra = Math.max(0, keepN - protectedCount)
+  for (const name of entries) {
+    const full = path.join(RELEASES, name)
+    if (protectedPaths.has(full)) continue
+    if (keepExtra > 0) { keepExtra -= 1; continue }
+    try {
+      fs.rmSync(full, { recursive: true, force: true })
+      event('release_pruned', { name })
+    } catch {}
+  }
+}
+
+/** 从 git 仓库拉取并部署（deploy.source = git）：git clone → build-release → deploy(dir) */
+async function deployFromGit(params = {}) {
+  const channel = params.channel || CONFIG.deploy?.channel || 'stable'
+  const repo = params.repo || CONFIG.deploy?.repo || undefined
+  event('deploy_git_begin', { ref: params.ref || null, channel, repo: repo || null })
+  let job
+  try {
+    job = fetchGitRelease({
+      repo,
+      ref: params.ref,
+      channel,
+      root: ROOT,
+      log: (...args) => log('[supervisor]', ...args),
+    })
+    const result = await deploy(job.releaseDir)
+    event('deploy_git_ok', { ref: job.ref, commit: job.commit, version: job.version })
+    return { ...result, ref: job.ref, commit: job.commit, version: job.version }
+  } catch (err) {
+    event('deploy_git_failed', { error: String(err.message || err) })
+    throw err
+  } finally {
+    try { job?.cleanup?.() } catch {}
+  }
+}
+
+/** 下载 artifact（release .tar.gz）并部署（deploy.source = artifact） */
+async function deployFromArtifact(params = {}) {
+  if (!params.url) throw new Error('缺少 url')
+  event('deploy_artifact_begin', { url: params.url, sha256: params.sha256 || null })
+  let job
+  try {
+    job = fetchArtifactRelease({
+      url: params.url,
+      sha256: params.sha256 || '',
+      log: (...args) => log('[supervisor]', ...args),
+    })
+    const result = await deploy(job.releaseDir)
+    event('deploy_artifact_ok', { url: params.url, sha256: job.sha256 })
+    return { ...result, sha256: job.sha256 }
+  } catch (err) {
+    event('deploy_artifact_failed', { error: String(err.message || err) })
+    throw err
+  } finally {
+    try { job?.cleanup?.() } catch {}
+  }
 }
 
 async function rollback() {
@@ -299,6 +375,10 @@ async function handleControl(method, params = {}) {
     case 'deploy':
       if (!params.dir) throw new Error('缺少 dir')
       return deploy(params.dir)
+    case 'deployFromGit':
+      return deployFromGit(params)
+    case 'deployFromArtifact':
+      return deployFromArtifact(params)
     case 'stop':
       setTimeout(async () => {
         await stopChild()
@@ -372,6 +452,14 @@ const control = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url === '/deploy') {
       const body = await readBody(req)
       return send(200, { ok: true, ...(await handleControl('deploy', body)) })
+    }
+    if (req.method === 'POST' && url === '/deployFromGit') {
+      const body = await readBody(req)
+      return send(200, { ok: true, ...(await handleControl('deployFromGit', body)) })
+    }
+    if (req.method === 'POST' && url === '/deployFromArtifact') {
+      const body = await readBody(req)
+      return send(200, { ok: true, ...(await handleControl('deployFromArtifact', body)) })
     }
     if (req.method === 'POST' && url === '/stop') {
       const result = await handleControl('stop')

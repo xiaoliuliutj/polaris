@@ -7,6 +7,8 @@
  *   node polaris.mjs status
  *   node polaris.mjs restart
  *   node polaris.mjs deploy <release目录>
+ *   node polaris.mjs deploy-git [ref]           git 拉取构建并部署（ref=分支/tag，默认按配置 channel）
+ *   node polaris.mjs deploy-artifact <url> [sha256]  下载 artifact（.tar.gz）并部署
  *   node polaris.mjs rollback
  *   node polaris.mjs logs [行数]
  */
@@ -28,7 +30,7 @@ const CONTROL_SOCKET = CONFIG.server.controlSocket
     ? `\\\\.\\pipe\\${INSTANCE}-control`
     : path.join(path.resolve(ROOT, CONFIG.paths.dataDir || 'data'), 'control.sock')
 
-function httpRequest(method, urlPath, body) {
+function httpRequest(method, urlPath, body, timeoutMs = 60000) {
   return new Promise((resolve) => {
     const data = body ? JSON.stringify(body) : ''
     const req = http.request({
@@ -36,7 +38,7 @@ function httpRequest(method, urlPath, body) {
       port: CONTROL_PORT,
       path: urlPath,
       method,
-      timeout: 60000,
+      timeout: timeoutMs,
       headers: data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {},
     }, (res) => {
       let buf = ''
@@ -53,7 +55,7 @@ function httpRequest(method, urlPath, body) {
   })
 }
 
-function socketRequest(method, params = {}) {
+function socketRequest(method, params = {}, timeoutMs = 65000) {
   return new Promise((resolve) => {
     const socket = net.createConnection(CONTROL_SOCKET)
     let buffer = ''
@@ -64,7 +66,7 @@ function socketRequest(method, params = {}) {
       try { socket.destroy() } catch {}
       resolve(value)
     }
-    const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), 65000)
+    const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), timeoutMs)
     timer.unref?.()
     socket.on('connect', () => {
       const id = String(Date.now())
@@ -89,12 +91,12 @@ function socketRequest(method, params = {}) {
   })
 }
 
-async function control(method, params = {}) {
-  const viaSocket = await socketRequest(method, params)
+async function control(method, params = {}, timeoutMs = 65000) {
+  const viaSocket = await socketRequest(method, params, timeoutMs)
   const connectionErrors = new Set(['ECONNREFUSED', 'ENOENT', 'ENOTSUP', 'EACCES', 'timeout'])
   if (viaSocket.ok || !connectionErrors.has(viaSocket.error)) return viaSocket
   const httpMethod = method === 'status' ? 'GET' : 'POST'
-  return httpRequest(httpMethod, '/' + method, params)
+  return httpRequest(httpMethod, '/' + method, params, timeoutMs)
 }
 
 async function isRunning() {
@@ -179,6 +181,27 @@ async function cmdDeploy(dir) {
   console.log('部署成功喵。当前版本：', r.data.current, '健康：', r.data.health?.ok ? '正常' : '异常')
 }
 
+async function cmdDeployGit(ref) {
+  console.log('正在从 git 拉取并构建 release（可能要一两分钟）…')
+  const r = await control('deployFromGit', { ref: ref || null }, 15 * 60 * 1000)
+  if (!r.ok) {
+    console.error('部署失败：', r.error || JSON.stringify(r.data))
+    process.exit(1)
+  }
+  console.log('部署成功喵。当前版本：', r.data.current, `ref=${r.data.ref} commit=${r.data.commit} version=${r.data.version}`, '健康：', r.data.health?.ok ? '正常' : '异常')
+}
+
+async function cmdDeployArtifact(url, sha256) {
+  if (!url) return console.error('用法: node polaris.mjs deploy-artifact <url> [sha256]')
+  console.log('正在下载 artifact 并部署…')
+  const r = await control('deployFromArtifact', { url, sha256: sha256 || '' }, 15 * 60 * 1000)
+  if (!r.ok) {
+    console.error('部署失败：', r.error || JSON.stringify(r.data))
+    process.exit(1)
+  }
+  console.log('部署成功喵。当前版本：', r.data.current, '健康：', r.data.health?.ok ? '正常' : '异常')
+}
+
 async function cmdRollback() {
   const r = await control('rollback')
   if (!r.ok) {
@@ -195,15 +218,17 @@ function cmdLogs(n = 60) {
   console.log(lines.slice(-n).join('\n'))
 }
 
-const [cmd, arg] = process.argv.slice(2)
+const [cmd, ...rest] = process.argv.slice(2)
 switch (cmd) {
   case 'start': await cmdStart(); break
   case 'stop': await cmdStop(); break
   case 'status': await cmdStatus(); break
   case 'restart': await cmdRestart(); break
-  case 'deploy': await cmdDeploy(arg); break
+  case 'deploy': await cmdDeploy(rest[0]); break
+  case 'deploy-git': await cmdDeployGit(rest[0]); break
+  case 'deploy-artifact': await cmdDeployArtifact(rest[0], rest[1]); break
   case 'rollback': await cmdRollback(); break
-  case 'logs': cmdLogs(arg ? Number(arg) : 60); break
+  case 'logs': cmdLogs(rest[0] ? Number(rest[0]) : 60); break
   default:
     console.log(`Polaris CLI（原型）
 
@@ -213,6 +238,8 @@ switch (cmd) {
   node polaris.mjs status           查看状态
   node polaris.mjs restart          重启服务
   node polaris.mjs deploy <目录>    部署新版本（健康检查+自动回滚）
+  node polaris.mjs deploy-git [ref] 从 git 拉取构建并部署（默认按 deploy.channel）
+  node polaris.mjs deploy-artifact <url> [sha256]  下载 artifact 并部署
   node polaris.mjs rollback         回滚上一版
   node polaris.mjs logs [行数]      查看服务日志`)
 }

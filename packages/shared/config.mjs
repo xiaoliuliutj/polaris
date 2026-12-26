@@ -50,6 +50,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     temperature: 0.7,
     timeoutMs: 120000,
     fallbackModels: [],
+    stream: true,
   },
   scheduler: {
     tickMs: 30000,
@@ -67,6 +68,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   deploy: {
     source: 'git',
     channel: 'stable',
+    repo: 'https://github.com/xiaoliuliutj/polaris.git',
     keepReleases: 3,
     drainTimeoutMs: 60000,
     healthTimeoutMs: 30000,
@@ -144,6 +146,17 @@ function intInRange(value, min, max) {
   return Number.isInteger(value) && value >= min && value <= max
 }
 
+function isValidTimezoneName(tz) {
+  const name = String(tz || '').trim()
+  if (!name) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: name }).format(new Date())
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function validateConfig(config) {
   const errors = []
 
@@ -161,8 +174,13 @@ export function validateConfig(config) {
   if (!['sdk', 'custom'].includes(config.agent.engine)) errors.push('agent.engine 必须是 sdk | custom')
   if (!intInRange(config.agent.maxToolCalls, 1, 1000)) errors.push('agent.maxToolCalls 必须是 1~1000')
   if (!intInRange(config.agent.turnTimeoutMs, 1000, 3600000)) errors.push('agent.turnTimeoutMs 必须是 1s~1h')
+  if (typeof config.model.stream !== 'boolean') errors.push('model.stream 必须是布尔值')
+  if (!isValidTimezoneName(config.scheduler?.timezone)) {
+    errors.push('scheduler.timezone 必须是合法的 IANA 时区名（如 Asia/Shanghai）')
+  }
   if (!['git', 'artifact'].includes(config.deploy.source)) errors.push('deploy.source 必须是 git | artifact')
   if (!['stable', 'latest'].includes(config.deploy.channel)) errors.push('deploy.channel 必须是 stable | latest')
+  if (config.deploy.repo !== undefined && typeof config.deploy.repo !== 'string') errors.push('deploy.repo 必须是字符串')
   if (!intInRange(config.deploy.keepReleases, 1, 100)) errors.push('deploy.keepReleases 必须是 1~100')
   if (!intInRange(config.compat.minSupportedProtocol, 1, 999)) errors.push('compat.minSupportedProtocol 必须是正整数')
   if (!intInRange(config.limits.maxActiveRuns, 1, 100)) errors.push('limits.maxActiveRuns 必须是 1~100')

@@ -57,11 +57,11 @@ const auth = new AuthStore(DATA)
 const sessions = new SessionStore(DATA)
 const memory = new MemoryStore(DATA)
 const runStore = new RunStore(DATA)
-const scheduleStore = new ScheduleStore(DATA)
-const cronStore = new CronStore(DATA)
+const scheduleStore = new ScheduleStore(DATA, { timezone: config.scheduler.timezone })
+const cronStore = new CronStore(DATA, { timezone: config.scheduler.timezone })
 const deliveryStore = new DeliveryStore(DATA, { queueMax: config.delivery.queueMax })
 const taskStore = new TaskStore(DATA)
-const approvals = new ApprovalManager({ timeoutMs: config.agent.approvalTimeoutMs })
+const approvals = new ApprovalManager({ timeoutMs: config.agent.approvalTimeoutMs, dataDir: DATA })
 const files = new FileStore(DATA, { maxUploadMb: config.storage.maxUploadMb })
 const usageStore = new UsageStore(DATA)
 const interrupted = runStore.scanInterrupted()
@@ -69,6 +69,23 @@ if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} runn
 const interruptedTasks = taskStore.scanInterrupted()
 if (interruptedTasks.length) console.log(`[tianshu] marked ${interruptedTasks.length} task(s) interrupted`)
 const events = new EventHub()
+const expiredApprovals = approvals.recoverOnBoot()
+if (expiredApprovals.length) {
+  console.log(`[tianshu] marked ${expiredApprovals.length} pending approval(s) expired after restart`)
+  for (const rec of expiredApprovals) {
+    sessions.append(rec.userId, 'default', {
+      type: 'system',
+      role: 'system',
+      text: `审批已失效（服务重启）：${rec.tool}（Run ${rec.runId} 已中断）`,
+      meta: { approvalId: rec.approvalId, runId: rec.runId, resolution: 'SERVICE_RESTART' },
+    })
+    deliveryStore.enqueue(rec.userId, {
+      kind: 'approval-expired',
+      content: `审批已失效（服务重启）：${rec.tool}`,
+      meta: { approvalId: rec.approvalId, runId: rec.runId },
+    })
+  }
+}
 const locks = new WorkspaceLockManager({ ttlMs: 60000 })
 const devices = new DeviceManager({
   locks,

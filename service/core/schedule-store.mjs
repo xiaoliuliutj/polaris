@@ -8,20 +8,23 @@ import path from 'node:path'
 import { userDir, ensureUserDirs } from './paths.mjs'
 import { readJson, writeJson } from './json-store.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
+import { parseLocalDateTime } from './tz.mjs'
 
 function nowIso() {
   return new Date().toISOString()
 }
 
-function parseDate(value, field) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) throw new Error(`${field} 不是合法时间`)
-  return date
-}
-
 export class ScheduleStore {
-  constructor(dataDir) {
+  constructor(dataDir, { timezone = 'Asia/Shanghai' } = {}) {
     this.dataDir = dataDir
+    this.timezone = timezone
+  }
+
+  /** 无时区的本地时间（YYYY-MM-DD HH:mm）按配置时区解释；带时区的 ISO 按绝对时刻 */
+  _parseDate(value, field) {
+    const date = parseLocalDateTime(value, this.timezone)
+    if (Number.isNaN(date.getTime())) throw new Error(`${field} 不是合法时间`)
+    return date
   }
 
   _file(userId) {
@@ -53,7 +56,7 @@ export class ScheduleStore {
   create(userId, { title, startAt, remindBeforeMinutes = 0, notes = '', priority = 'normal' } = {}) {
     const name = String(title || '').trim()
     if (!name) throw new Error('日程标题不能为空')
-    const start = parseDate(startAt, 'startAt')
+    const start = this._parseDate(startAt, 'startAt')
     const before = Math.max(0, Math.min(Number(remindBeforeMinutes) || 0, 10080))
     const item = {
       id: newId('sch'),
@@ -80,7 +83,7 @@ export class ScheduleStore {
     if (!item) return null
     if (patch.title !== undefined) item.title = String(patch.title).trim()
     if (patch.startAt !== undefined) {
-      const start = parseDate(patch.startAt, 'startAt')
+      const start = this._parseDate(patch.startAt, 'startAt')
       item.startAt = start.toISOString()
       item.remindAt = new Date(start.getTime() - (item.remindBeforeMinutes || 0) * 60000).toISOString()
       item.remindedAt = null

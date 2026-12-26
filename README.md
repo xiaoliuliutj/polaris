@@ -78,10 +78,14 @@ node scripts/preflight.mjs        # 语法/配置/入口
 node scripts/smoke.mjs            # 会话/记忆/多用户/用量/Web
 node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
 node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
+node scripts/smoke-scheduler-tz.mjs     # 时区（scheduler.timezone 生效）
 node scripts/smoke-approval.mjs   # 工具审批
+node scripts/smoke-approval-restart.mjs # 审批持久化（重启恢复）
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
 node scripts/smoke-locks.mjs      # 工作区写锁
 node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
+node scripts/smoke-model-stream.mjs     # custom 引擎 SSE 真流式
+node scripts/smoke-deploy-source.mjs    # 部署来源 git / artifact
 node scripts/smoke-sdk.mjs        # Claude Code SDK 真实链路（有模型环境才跑）
 ```
 
@@ -121,6 +125,8 @@ node scripts/smoke-sdk.mjs        # Claude Code SDK 真实链路（有模型环�
 ```bash
 node scripts/build-release.mjs           # 输出 dist/polaris-<version>
 node polaris.mjs deploy dist/polaris-<version>
+node polaris.mjs deploy-git [ref]        # 从 git 拉取构建并部署（默认按 deploy.channel）
+node polaris.mjs deploy-artifact <url> [sha256]  # 下载 artifact（.tar.gz）并部署
 node polaris.mjs rollback
 ```
 

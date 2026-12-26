@@ -10,37 +10,21 @@ import path from 'node:path'
 import { userDir, ensureUserDirs } from './paths.mjs'
 import { readJson, writeJson } from './json-store.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
+import { cronNextRun } from './tz.mjs'
 
 function nowIso() {
   return new Date().toISOString()
 }
 
-export function computeNextRun(schedule, from = new Date()) {
-  const base = new Date(from)
-  if (schedule.type === 'every') {
-    const minutes = Math.max(1, Number(schedule.minutes) || 60)
-    return new Date(base.getTime() + minutes * 60000).toISOString()
-  }
-  const hour = Math.max(0, Math.min(23, Number(schedule.hour) || 0))
-  const minute = Math.max(0, Math.min(59, Number(schedule.minute) || 0))
-  const next = new Date(base)
-  next.setSeconds(0, 0)
-  next.setHours(hour, minute, 0, 0)
-  if (schedule.type === 'weekly') {
-    const target = Math.max(0, Math.min(6, Number(schedule.dayOfWeek) || 0))
-    let delta = (target - next.getDay() + 7) % 7
-    if (delta === 0 && next.getTime() <= base.getTime()) delta = 7
-    next.setDate(next.getDate() + delta)
-    return next.toISOString()
-  }
-  // daily
-  if (next.getTime() <= base.getTime()) next.setDate(next.getDate() + 1)
-  return next.toISOString()
+/** 下一次触发时刻：按配置时区（IANA 名称）解释 hour/minute/dayOfWeek，默认 Asia/Shanghai */
+export function computeNextRun(schedule, from = new Date(), timezone = 'Asia/Shanghai') {
+  return cronNextRun(schedule, from, timezone)
 }
 
 export class CronStore {
-  constructor(dataDir) {
+  constructor(dataDir, { timezone = 'Asia/Shanghai' } = {}) {
     this.dataDir = dataDir
+    this.timezone = timezone
   }
 
   _file(userId) {
@@ -76,7 +60,7 @@ export class CronStore {
       prompt: text,
       enabled: !!enabled,
       schedule: { ...schedule },
-      nextRunAt: computeNextRun(schedule),
+      nextRunAt: computeNextRun(schedule, new Date(), this.timezone),
       lastRunAt: null,
       lastResult: null,
       createdAt: nowIso(),
@@ -96,7 +80,7 @@ export class CronStore {
     if (patch.enabled !== undefined) item.enabled = !!patch.enabled
     if (patch.schedule !== undefined) {
       item.schedule = { ...patch.schedule }
-      item.nextRunAt = computeNextRun(item.schedule)
+      item.nextRunAt = computeNextRun(item.schedule, new Date(), this.timezone)
     }
     this._write(userId, data)
     return item
@@ -123,7 +107,7 @@ export class CronStore {
     if (!item) return null
     item.lastRunAt = at.toISOString()
     item.lastResult = result
-    item.nextRunAt = computeNextRun(item.schedule, at)
+    item.nextRunAt = computeNextRun(item.schedule, at, this.timezone)
     this._write(userId, data)
     return item
   }

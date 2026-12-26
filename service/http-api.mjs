@@ -391,7 +391,10 @@ export function createHttpHandler({
       // ---- 审批 ----
       if (route === 'GET /api/approvals') {
         const user = requireUser()
-        return sendJson(res, 200, okEnvelope({ approvals: approvals.list(user.id) }))
+        return sendJson(res, 200, okEnvelope({
+          approvals: approvals.list(user.id),
+          recent: typeof approvals.recent === 'function' ? approvals.recent(user.id, 20) : [],
+        }))
       }
 
       if (req.method === 'POST' && url.pathname.endsWith('/decision') && url.pathname.startsWith('/api/approvals/')) {

@@ -49,6 +49,51 @@ function chunkText(text, size = 120) {
   return chunks
 }
 
+/**
+ * 流式输出时过滤记忆标签：把 [MEMORY:type:content] 拦住不外发（口径与 MemoryStore.extractTags 一致）。
+ * 可能是标签开头的尾部片段先缓存；未闭合的片段在流结束 flush 时原样吐出。
+ */
+function createMemoryTagFilter(emit) {
+  const OPEN = '[MEMORY:'
+  let pending = ''
+  function drain(flush) {
+    let out = ''
+    while (pending.length) {
+      const start = pending.indexOf(OPEN)
+      if (start < 0) {
+        if (flush) { out += pending; pending = ''; break }
+        let keep = 0
+        const maxKeep = Math.min(pending.length, OPEN.length - 1)
+        for (let n = maxKeep; n >= 1; n--) {
+          if (OPEN.startsWith(pending.slice(pending.length - n))) { keep = n; break }
+        }
+        out += pending.slice(0, pending.length - keep)
+        pending = pending.slice(pending.length - keep)
+        break
+      }
+      out += pending.slice(0, start)
+      const end = pending.indexOf(']', start + OPEN.length)
+      if (end < 0) {
+        if (flush) { out += pending; pending = ''; break }
+        pending = pending.slice(start)
+        break
+      }
+      const inner = pending.slice(start + OPEN.length, end)
+      if (/^(preference|session_summary|fact|project_file|schedule):/.test(inner)) {
+        pending = pending.slice(end + 1)
+      } else {
+        out += OPEN
+        pending = pending.slice(start + OPEN.length)
+      }
+    }
+    if (out) emit(out)
+  }
+  return {
+    push(delta) { pending += delta; drain(false) },
+    flush() { drain(true) },
+  }
+}
+
 export class ConversationService {
   constructor({ config, root, dataDir, sessions, memory, model, tools, devices, runStore, approvals, usageStore, emit }) {
     this.config = config
@@ -225,13 +270,34 @@ export class ConversationService {
           status: 'running',
         })
         let result
+        let streamedDelta = false
         try {
-          result = await this.model.complete({
-            system,
-            messages: modelMessages,
-            tools: this.tools.schemas(),
-            signal: controller.signal,
-          })
+          const useStream = this.config.model?.stream !== false && typeof this.model.stream === 'function'
+          if (useStream) {
+            const tagFilter = createMemoryTagFilter((chunk) => {
+              if (!chunk) return
+              streamedDelta = true
+              this.emit(userId, 'text.delta', { runId, sessionId, text: chunk })
+            })
+            try {
+              result = await this.model.stream({
+                system,
+                messages: modelMessages,
+                tools: this.tools.schemas(),
+                signal: controller.signal,
+                onDelta: (delta) => tagFilter.push(delta),
+              })
+            } finally {
+              tagFilter.flush()
+            }
+          } else {
+            result = await this.model.complete({
+              system,
+              messages: modelMessages,
+              tools: this.tools.schemas(),
+              signal: controller.signal,
+            })
+          }
           this.runStore?.finishStep(userId, runId, llmStep?.stepId, {
             status: 'ok',
             resultSummary: `in=${result.usage?.input || 0} out=${result.usage?.output || 0} tools=${result.toolCalls?.length || 0}`,
@@ -252,8 +318,10 @@ export class ConversationService {
         const textOut = cleaned.text
         if (textOut) {
           finalText = textOut
-          for (const chunk of chunkText(textOut)) {
-            this.emit(userId, 'text.delta', { runId, sessionId, text: chunk })
+          if (!streamedDelta) {
+            for (const chunk of chunkText(textOut)) {
+              this.emit(userId, 'text.delta', { runId, sessionId, text: chunk })
+            }
           }
         }
 

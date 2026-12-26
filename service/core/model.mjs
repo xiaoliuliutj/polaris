@@ -58,9 +58,45 @@ async function readJsonResponse(res) {
   return body
 }
 
+/**
+ * 解析 SSE 响应流：OpenAI 兼容与 Anthropic 都是 `data: {...}` 单行 JSON（Anthropic 另有 `event: xxx`）。
+ * yield { event, json }；遇到 `data: [DONE]` 结束；结束时释放 reader。
+ */
+async function* readSse(res) {
+  const reader = res.body?.getReader()
+  if (!reader) throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, '模型响应不支持流式读取')
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let eventName = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        let line = buffer.slice(0, index)
+        buffer = buffer.slice(index + 1)
+        if (line.endsWith('\r')) line = line.slice(0, -1)
+        if (!line.trim()) { eventName = ''; continue }
+        if (line.startsWith('event:')) { eventName = line.slice(6).trim(); continue }
+        if (!line.startsWith('data:')) continue
+        const data = line.slice(5).trim()
+        if (!data) continue
+        if (data === '[DONE]') return
+        let json = null
+        try { json = JSON.parse(data) } catch { continue }
+        yield { event: eventName, json }
+      }
+    }
+  } finally {
+    try { await reader.cancel() } catch {}
+  }
+}
+
 /** ---------------- mock ---------------- */
 function createMockAdapter(config) {
-  return {
+  const adapter = {
     id: 'mock',
     async complete({ messages }) {
       const hasToolResult = messages.some((m) => m.role === 'tool')
@@ -99,7 +135,20 @@ function createMockAdapter(config) {
         usage: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 },
       }
     },
+    // 真流式：把整段回复切成小块逐段回调（冒烟 / 离线验证 text.delta 用）
+    async stream({ system, messages, tools, signal, onDelta }) {
+      const result = await adapter.complete({ system, messages, tools, signal })
+      if (result.text && onDelta) {
+        const size = 24
+        for (let i = 0; i < result.text.length; i += size) {
+          onDelta(result.text.slice(i, i + size))
+          await new Promise((resolve) => setTimeout(resolve, 5))
+        }
+      }
+      return result
+    },
   }
+  return adapter
 }
 
 /** ---------------- OpenAI 兼容 ---------------- */
@@ -171,6 +220,70 @@ function createOpenAiAdapter(config) {
           },
           raw: body,
         }
+      } catch (err) {
+        throw err instanceof AppError ? err : mapFetchError(err)
+      } finally {
+        t.cleanup()
+      }
+    },
+    // 真流式（SSE）：delta.content 逐块回调 onDelta；delta.tool_calls 按 index 累积 name/arguments
+    async stream({ system, messages, tools, signal, onDelta }) {
+      const t = timeoutSignal(signal, config.model.timeoutMs)
+      try {
+        const res = await fetch(joinUrl(config.model.baseUrl, '/chat/completions'), {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model: config.model.model,
+            messages: toOpenAiMessages(system, messages),
+            tools: (tools || []).map((tool) => ({
+              type: 'function',
+              function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+            })),
+            temperature: config.model.temperature,
+            max_tokens: config.model.maxTokens,
+            stream: true,
+            stream_options: { include_usage: true },
+          }),
+          signal: t.signal,
+        })
+        if (!res.ok) await readJsonResponse(res)
+        let text = ''
+        const toolCalls = new Map() // index -> { id, name, argsText }
+        let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        for await (const ev of readSse(res)) {
+          const body = ev.json
+          if (body?.usage) {
+            usage = {
+              input: body.usage.prompt_tokens || usage.input || 0,
+              output: body.usage.completion_tokens || usage.output || 0,
+              cacheRead: body.usage.prompt_tokens_details?.cached_tokens || 0,
+              cacheWrite: 0,
+            }
+          }
+          const delta = body?.choices?.[0]?.delta || {}
+          if (delta.content) {
+            text += delta.content
+            onDelta?.(delta.content)
+          }
+          for (const tc of delta.tool_calls || []) {
+            const idx = tc.index ?? 0
+            const cur = toolCalls.get(idx) || { id: '', name: '', argsText: '' }
+            if (tc.id) cur.id = tc.id
+            if (tc.function?.name) cur.name += tc.function.name
+            if (tc.function?.arguments) cur.argsText += tc.function.arguments
+            toolCalls.set(idx, cur)
+          }
+        }
+        const calls = [...toolCalls.values()].map((c) => {
+          let args = {}
+          try { args = JSON.parse(c.argsText || '{}') } catch {}
+          return { id: c.id || newId('call'), name: c.name, args }
+        }).filter((c) => c.name)
+        return { text, toolCalls: calls, usage }
       } catch (err) {
         throw err instanceof AppError ? err : mapFetchError(err)
       } finally {
@@ -256,6 +369,74 @@ function createAnthropicAdapter(config) {
           },
           raw: body,
         }
+      } catch (err) {
+        throw err instanceof AppError ? err : mapFetchError(err)
+      } finally {
+        t.cleanup()
+      }
+    },
+    // 真流式（SSE）：content_block_delta 的 text_delta 逐块回调；input_json_delta 拼 tool_use 参数
+    async stream({ system, messages, tools, signal, onDelta }) {
+      const t = timeoutSignal(signal, config.model.timeoutMs)
+      try {
+        const res = await fetch(joinUrl(config.model.baseUrl, '/messages'), {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            ...(apiKey ? { 'x-api-key': apiKey } : {}),
+          },
+          body: JSON.stringify({
+            model: config.model.model,
+            system,
+            messages: toAnthropicMessages(messages),
+            tools: (tools || []).map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              input_schema: tool.inputSchema,
+            })),
+            max_tokens: config.model.maxTokens,
+            temperature: config.model.temperature,
+            stream: true,
+          }),
+          signal: t.signal,
+        })
+        if (!res.ok) await readJsonResponse(res)
+        let text = ''
+        const blocks = new Map() // index -> { type, id, name, argsText }
+        let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        for await (const ev of readSse(res)) {
+          const body = ev.json
+          const type = body?.type || ev.event
+          if (type === 'message_start') {
+            const u = body?.message?.usage || {}
+            usage.input = u.input_tokens || 0
+            usage.cacheRead = u.cache_read_input_tokens || 0
+            usage.cacheWrite = u.cache_creation_input_tokens || 0
+          } else if (type === 'content_block_start') {
+            const cb = body.content_block || {}
+            blocks.set(body.index, { type: cb.type, id: cb.id || '', name: cb.name || '', argsText: '' })
+          } else if (type === 'content_block_delta') {
+            const d = body.delta || {}
+            if (d.type === 'text_delta' && d.text) {
+              text += d.text
+              onDelta?.(d.text)
+            } else if (d.type === 'input_json_delta' && d.partial_json) {
+              const cur = blocks.get(body.index)
+              if (cur) cur.argsText += d.partial_json
+            }
+          } else if (type === 'message_delta') {
+            if (body.usage?.output_tokens) usage.output = body.usage.output_tokens
+          }
+        }
+        const toolCalls = []
+        for (const b of blocks.values()) {
+          if (b.type !== 'tool_use') continue
+          let args = {}
+          try { args = JSON.parse(b.argsText || '{}') } catch {}
+          toolCalls.push({ id: b.id || newId('call'), name: b.name, args })
+        }
+        return { text, toolCalls, usage }
       } catch (err) {
         throw err instanceof AppError ? err : mapFetchError(err)
       } finally {

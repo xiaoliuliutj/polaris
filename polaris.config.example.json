@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "instance": { "name": "polaris-local" },
+  "instance": {
+    "name": "polaris-local"
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 17780,
@@ -26,7 +28,9 @@
     "maxToolCalls": 100,
     "maxHistoryMessages": 80,
     "maxContextChars": 120000,
-    "requireApprovalTools": ["exec.run"],
+    "requireApprovalTools": [
+      "exec.run"
+    ],
     "approvalTimeoutMs": 300000
   },
   "model": {
@@ -37,7 +41,8 @@
     "maxTokens": 2048,
     "temperature": 0.7,
     "timeoutMs": 120000,
-    "fallbackModels": []
+    "fallbackModels": [],
+    "stream": true
   },
   "scheduler": {
     "tickMs": 30000,
@@ -57,7 +62,8 @@
     "channel": "stable",
     "keepReleases": 3,
     "drainTimeoutMs": 60000,
-    "healthTimeoutMs": 30000
+    "healthTimeoutMs": 30000,
+    "repo": "https://github.com/xiaoliuliutj/polaris.git"
   },
   "compat": {
     "minSupportedProtocol": 1

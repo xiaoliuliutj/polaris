@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -15,20 +15,20 @@
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
-| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检、本地 socket 控制口、drain 软排空 |
+| Supervisor | ✅ 可用 | 守护、崩溃退避、deploy/rollback/restart、健康检查、部署前预检、本地 socket 控制口、drain 软排空、git/artifact 部署来源 |
 | 认证与配对 | ✅ 可用 | setup/login/logout、邀请码注册、8 位配对码、设备令牌哈希、WS auth |
 | 会话存储 | ✅ 可用 | 每用户默认会话、JSONL 消息、seq、messageId 幂等 |
 | 长期记忆 | ✅ 可用 | JSONL、类型分组、`[MEMORY:...]` 提取、memory.add/list 工具 |
 | Prompt/人设/设置 | ✅ 可用 | 规则/人设/记忆/设备/工具分段；persona 与 settings API |
 | Agent 引擎 | ✅ 可用 | **默认 Claude Code SDK**（`agent.engine=sdk`，需 Anthropic 兼容模型）；`custom` 为离线/OpenAI 兼容回退 |
-| 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic |
+| 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic，SSE 真流式（`model.stream`） |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
-| 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发 |
+| 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发；按 `scheduler.timezone` 换算 |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
-| 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝 |
+| 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
@@ -143,13 +143,15 @@ android → 协议（HTTP/WS），不 import Node 代码
 
 `agent.engine = custom`（或 `model.provider != anthropic` 时自动回退）：
 
-- `service/core/model.mjs`：`complete({ system, messages, tools, signal })`
-- `service/core/conversation.mjs` 的自定义 tool loop
-- 支持 mock / OpenAI 兼容 / Anthropic；mock 用于离线冒烟
+- `service/core/model.mjs`：`complete({ system, messages, tools, signal })`（整段）与 `stream({ system, messages, tools, signal, onDelta })`（SSE 真流式；`model.stream=false` 关闭）
+- `service/core/conversation.mjs` 的自定义 tool loop；流式时 `onDelta` 实时 emit `text.delta`（过滤 `[MEMORY:...]` 标签不外发），非流式回退按 120 字切块
+- 支持 mock / OpenAI 兼容 / Anthropic；mock 用于离线冒烟（`stream` 分块逐段回调）
 
 ```js
 client.complete({ system, messages, tools, signal })
 // → { text, toolCalls: [{ id, name, args }], usage: { input, output, cacheRead, cacheWrite } }
+await client.stream({ system, messages, tools, signal, onDelta })
+// → 同上；流式过程通过 onDelta(text) 增量回调（OpenAI 兼容 / Anthropic 的 SSE）
 ```
 
 ### 3.2 工具注册（service/core/tools.mjs）
@@ -221,7 +223,7 @@ conversation.runTurn({
 
 1. 追加用户消息（幂等）
 2. 读取最近 N 条历史 → 转模型消息
-3. 模型调用 → 文本分段 emit `text.delta`
+3. 模型调用 → 流式（custom SSE / SDK partial）实时 emit `text.delta`（非流式回退按 120 字切块）
 4. 有工具调用 → emit `tool.call` → 执行 → 落盘 tool 消息 → emit `tool.result` → 继续模型
 5. 无工具调用 → 落盘 assistant 消息 → emit `turn.finished`
 6. 任何异常 → 落盘 system 错误消息 → emit `turn.failed`
@@ -255,6 +257,7 @@ scheduler.start/stop/tick/flush(userId)
 - 日程到点 → 对话回合 `[日程提醒] …` + 投递
 - 定时任务到点 → 对话回合，结果写回 `lastResult` + 投递
 - 客户端连上时 `scheduler.flush(userId)` 补发离线投递
+- 时区：`scheduler.timezone`（IANA 名称，默认 `Asia/Shanghai`）生效——`service/core/tz.mjs` 把无时区本地时间（`YYYY-MM-DD HH:mm` / `YYYY-MM-DD`）与 daily/weekly 的 `hour/minute/dayOfWeek` 都按配置时区换算，与进程本地时区无关；`ScheduleStore` / `CronStore` 构造时传入 `{ timezone }`
 
 ### 3.8 Task（service/core/task-store + tasks.mjs）
 
@@ -275,10 +278,13 @@ taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 const { approval, wait } = approvals.create({ userId, runId, tool, args })
 const decision = await wait       // { approved, reason }
 approvals.decide(userId, approvalId, approve)
-approvals.list(userId)
+approvals.list(userId)            // 待审批（内存等待中）
+approvals.recent(userId, limit)   // 最近记录（含已结束，新的在前）
+approvals.recoverOnBoot()         // 启动恢复：遗留 pending → expired
 ```
 
 `agent.requireApprovalTools` 里列出的工具执行前会挂起；超时按拒绝处理。
+审批记录落盘 `data/users/<uid>/approvals.json`（`pending|approved|denied|expired` + `resolution`）；服务重启后 `recoverOnBoot()` 把遗留 pending 标 `expired`（`resolution=SERVICE_RESTART`），往会话写一条 system 提示并投递 `approval-expired`；`GET /api/approvals` 返回 `{ approvals, recent }`。
 
 ### 3.10 文件 / 用量
 
@@ -315,6 +321,10 @@ computeTreeHash(releaseDir)     // packages/shared/release.mjs
 - `data/schema.json` 记录 `schemaVersion` 与已应用迁移；升级前备份到 `data/backups/pre-migrate-*`
 - `build-release.mjs` 生成 `manifest.json`（含 `treeHash`）；supervisor 部署前校验，不一致拒绝
 - 手动迁移：`node scripts/migrate.mjs --data <data目录>`
+- 部署来源（`scripts/deploy-source.mjs`）：`fetchGitRelease({ repo, ref, channel, root })`（clone → package-lock 变化时 `npm ci --omit=dev` → `build-release`）与 `fetchArtifactRelease({ url, sha256 })`（下载 → sha256 校验 → 解包找 release）
+  - supervisor 控制口：`deployFromGit { ref?, channel? }`、`deployFromArtifact { url, sha256? }` → 产物交给现有 `deploy(dir)`（manifest treeHash 校验 → 预检 → 切换 → 健康检查/失败回滚）
+  - 通道映射：`deploy.channel=latest → main`、`stable → stable`，显式 `ref`（分支/tag）优先；`deploy.repo` 可配仓库地址
+  - 部署成功后按 `deploy.keepReleases` 清理旧 release（保留 current/previous 及最近 N 个）
 
 ---
 
@@ -475,6 +485,9 @@ logs/
 
 - 离线/OpenAI 兼容：`agent.engine=custom`，`model.provider=mock|openai|anthropic`
 - `model.provider=mock` 时不调用外部模型，用于冒烟
+- `model.stream`（默认 `true`）：custom 引擎 SSE 真流式；`false` 回退整段响应 + 120 字切块
+- `scheduler.timezone`：IANA 时区名（默认 `Asia/Shanghai`），无时区本地时间与 daily/weekly 定时都按它解释
+- `deploy.repo`：git 部署仓库地址（默认 `https://github.com/xiaoliuliutj/polaris.git`）；`deploy.channel`：`latest`→main、`stable`→stable；`deploy.keepReleases`：保留 release 数
 
 ---
 
@@ -537,20 +550,26 @@ node scripts/preflight.mjs        # 语法/配置/入口
 node scripts/smoke.mjs            # 会话/记忆/多用户/用量/Web
 node scripts/smoke-device.mjs     # Tianji 配对 + 工具调用
 node scripts/smoke-scheduler.mjs  # 日程/定时任务/Run/Task
+node scripts/smoke-scheduler-tz.mjs # 时区（scheduler.timezone 生效）
 node scripts/smoke-approval.mjs   # 工具审批
+node scripts/smoke-approval-restart.mjs # 审批持久化（重启恢复）
 node scripts/smoke-files.mjs      # 文件上传/下载/生成
 node scripts/smoke-locks.mjs      # 工作区写锁
 node scripts/smoke-promote.mjs    # Run 转后台 + 任务恢复
+node scripts/smoke-model-stream.mjs # custom 引擎 SSE 真流式（SSE 解析 + WS text.delta）
+node scripts/smoke-deploy-source.mjs # 部署来源 git / artifact（clone+build / 下载校验解包）
 node scripts/smoke-sdk.mjs        # Claude Code SDK 真实链路（有 Anthropic 兼容环境才跑）
 ```
 
-当前冒烟结果：`smoke` 15/15、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-approval` 6/6、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12、`smoke-sdk` 8/8（有模型环境时）。
+当前冒烟结果：`smoke` 15/15、`smoke-device` 7/7、`smoke-scheduler` 11/11、`smoke-scheduler-tz` 15/15、`smoke-approval` 6/6、`smoke-approval-restart` 12/12、`smoke-files` 6/6、`smoke-locks` 6/6、`smoke-promote` 12/12、`smoke-model-stream` 20/20、`smoke-deploy-source` 7/7、`smoke-sdk` 8/8（有模型环境时）。
 
 ### 7.5 构建 release / 部署 / 回滚
 
 ```bash
 node scripts/build-release.mjs            # 输出 dist/polaris-<version>
 node polaris.mjs deploy dist/polaris-<version>
+node polaris.mjs deploy-git [ref]         # 从 git 拉取构建并部署（默认按 deploy.channel；ref 可为分支/tag）
+node polaris.mjs deploy-artifact <url> [sha256]  # 下载 artifact（.tar.gz）并部署
 node polaris.mjs rollback
 ```
 
@@ -614,21 +633,25 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 9. 已知限制（按优先级）
 
-1. **custom 引擎不是真流式**：`model.mjs` 仍是一次完整响应后按 120 字切块；SDK 引擎已用 `includePartialMessages` 真流式。
-2. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有。
-3. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
-4. **审批是内存态**：服务重启后未决审批丢失，对应 Run 会标中断。
-5. **调度使用进程本地时区**：`scheduler.timezone` 配置尚未真正生效（当前按服务器本地时区）。
-6. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
-7. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
-8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
-9. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
-10. **微信渠道未接**：仅保留适配器设计。
-11. **部署来源**：目前用 `build-release` 目录 + `deploy`；`config.deploy.source=git/artifact` 的自动拉取/下载还没接入。
+1. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有（resume 目前从 prompt 重新执行）。
+2. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
+3. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
+4. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
+5. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
+6. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
+7. **微信渠道未接**：仅保留适配器设计。
 
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 批次 1（流式 / 审批持久化 / 时区 / 部署来源）
+
+- custom 引擎真流式：`model.mjs` 新增 `stream()`（OpenAI 兼容 / Anthropic SSE 解析、tool_calls/usage 增量累积、mock 分块），`conversation.mjs` 流式 emit `text.delta`（过滤 `[MEMORY:...]` 标签）；`model.stream` 开关
+- 审批持久化：`approvals.json` 落盘（pending/approved/denied/expired + resolution）；`recoverOnBoot()` 重启标 expired（SERVICE_RESTART）+ 系统消息 + `approval-expired` 投递；`GET /api/approvals` 返回 `{ approvals, recent }`
+- 时区生效：新增 `service/core/tz.mjs`；`scheduler.timezone` 用于日程本地时间解析与 daily/weekly 定时计算（与进程本地时区无关）；配置校验时区名
+- 部署来源：新增 `scripts/deploy-source.mjs`（git clone + build-release / artifact 下载 + sha256 + 解包）；supervisor `deployFromGit` / `deployFromArtifact`；`deploy.repo` 配置、`deploy.keepReleases` 清理旧 release；CLI `deploy-git` / `deploy-artifact`
+- 新增冒烟：`smoke-scheduler-tz`、`smoke-approval-restart`、`smoke-model-stream`、`smoke-deploy-source`
 
 ### 2026-12-04 v0.3.1（Claude Code SDK Agent）
 
