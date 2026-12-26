@@ -17,6 +17,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -120,9 +121,51 @@ class PolarisClient(private val prefs: AppPrefs) {
 
     suspend fun deleteJson(path: String): Result<JSONObject> = request("DELETE", path)
 
-    /** 发消息（v1：REST；clientMessageId 作幂等键；回复走 WS 的 assistant 事件） */
-    suspend fun sendChat(text: String, clientMessageId: String): Result<JSONObject> =
-        postJson("/api/v1/session/message", JSONObject().put("text", text).put("clientMessageId", clientMessageId))
+    /** 发消息（v1：REST；clientMessageId 作幂等键；attachmentIds 为已上传附件的 id；回复走 WS 的 assistant 事件） */
+    suspend fun sendChat(text: String, clientMessageId: String, attachmentIds: List<String> = emptyList()): Result<JSONObject> {
+        val body = JSONObject().put("text", text).put("clientMessageId", clientMessageId)
+        if (attachmentIds.isNotEmpty()) {
+            val arr = JSONArray()
+            attachmentIds.forEach { arr.put(it) }
+            body.put("attachmentIds", arr)
+        }
+        return postJson("/api/v1/session/message", body)
+    }
+
+    /** 上传附件（v1: POST /api/v1/upload，原始字节 + X-File-Name 头）→ { id, fileName, mime, size, url } */
+    suspend fun uploadAttachment(fileName: String, mime: String, bytes: ByteArray): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(baseUrl() + "/api/v1/upload")
+                    .header("authorization", "Bearer ${prefs.token}")
+                    .header("x-file-name", URLEncoder.encode(fileName, "UTF-8"))
+                    .post(bytes.toRequestBody((mime.ifBlank { "application/octet-stream" }).toMediaType()))
+                    .build()
+                http.newCall(request).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+                    if (!res.isSuccessful || (json.has("ok") && !json.optBoolean("ok"))) {
+                        error(errorMessage(json, res.code))
+                    }
+                    json
+                }
+            }
+        }
+
+    /** 下载媒体（v1: /api/v1/media/<id>?token=）→ 原图字节 */
+    suspend fun fetchMedia(mediaId: String): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = baseUrl() + "/api/v1/media/" + URLEncoder.encode(mediaId, "UTF-8") +
+                    "?token=" + URLEncoder.encode(prefs.token, "UTF-8")
+                val request = Request.Builder().url(url).get().build()
+                http.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) error("媒体下载失败（HTTP ${res.code}）")
+                    res.body?.bytes() ?: ByteArray(0)
+                }
+            }
+        }
 
     // ---- 北极星原生接口（v1 没有对应能力：设备配对） ----
 

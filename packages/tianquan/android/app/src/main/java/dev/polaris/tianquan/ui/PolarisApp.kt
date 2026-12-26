@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.native.NativeTools
 import dev.polaris.tianquan.notify.NotifyService
 import kotlinx.coroutines.delay
@@ -50,6 +51,7 @@ private fun parseV1Message(obj: JSONObject): ChatMessage? {
         ts = parseIsoMillis(obj.optString("ts")),
         tag = obj.optString("tag", ""),
         cronSummary = obj.optString("cronSummary", ""),
+        attachments = MessageAttachment.listFromJson(obj.optJSONArray("attachments")),
     )
 }
 
@@ -290,11 +292,11 @@ fun PolarisApp() {
             tab = tab,
             onTabChange = { tab = it },
             unread = unread,
-            onSend = { text ->
+            onSend = { text, attachments ->
                 val messageId = UUID.randomUUID().toString()
-                messages.add(ChatMessage(id = messageId, role = "user", text = text))
+                messages.add(ChatMessage(id = messageId, role = "user", text = text, attachments = attachments))
                 scope.launch {
-                    client.sendChat(text, messageId).onFailure { err ->
+                    client.sendChat(text, messageId, attachments.map { it.id }).onFailure { err ->
                         running = null
                         messages.add(
                             ChatMessage(

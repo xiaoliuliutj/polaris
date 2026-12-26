@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.net.PolarisClient
 import org.json.JSONObject
 
@@ -68,7 +69,7 @@ fun MainScreen(
     tab: String,
     onTabChange: (String) -> Unit,
     unread: Int,
-    onSend: (String) -> Unit,
+    onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
     onAssistantNameChange: (String) -> Unit,
@@ -89,6 +90,7 @@ fun MainScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 "chat" -> ChatScreen(
+                    client = client,
                     messages = messages,
                     connected = connected,
                     assistantName = assistantName,

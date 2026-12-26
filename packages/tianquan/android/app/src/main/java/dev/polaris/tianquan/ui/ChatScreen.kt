@@ -1,5 +1,10 @@
 package dev.polaris.tianquan.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -7,10 +12,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -50,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +70,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -77,7 +89,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.data.MessageAttachment
+import dev.polaris.tianquan.net.PolarisClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /* ---------------- 心情与颜色（与 /app/ 前端一致） ---------------- */
@@ -109,6 +126,7 @@ private fun moodColor(m: Double): Color {
 
 @Composable
 fun ChatScreen(
+    client: PolarisClient,
     messages: List<ChatMessage>,
     connected: Boolean,
     assistantName: String,
@@ -120,7 +138,7 @@ fun ChatScreen(
     hasMore: Boolean,
     loadingOlder: Boolean,
     onLoadOlder: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
     onOpenPersona: () -> Unit,
@@ -128,19 +146,65 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var voiceMode by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    var pendingAttachments by remember { mutableStateOf<List<MessageAttachment>>(emptyList()) }
+    var uploading by remember { mutableStateOf(false) }
+    var viewerAttachment by remember { mutableStateOf<MessageAttachment?>(null) }
     val listState = rememberLazyListState()
 
     fun submit() {
         val text = input.trim()
-        if (text.isNotEmpty()) {
-            onSend(text)
+        if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
+            onSend(text, pendingAttachments)
             input = ""
+            pendingAttachments = emptyList()
         }
     }
+
+    // 选中的图片/文件 → 上传到天枢 → 进入待发送附件列表
+    fun uploadPicked(uri: Uri?) {
+        if (uri == null) return
+        if (pendingAttachments.size >= 3) {
+            showToast(context, "最多添加 3 个附件")
+            return
+        }
+        val resolver = context.contentResolver
+        val name = displayNameOf(context, uri)
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        scope.launch {
+            uploading = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    showToast(context, "读取文件失败")
+                    return@launch
+                }
+                client.uploadAttachment(name, mime, bytes).onSuccess { json ->
+                    val id = json.optString("id")
+                    val att = MessageAttachment(
+                        id = id,
+                        mediaId = id,
+                        fileName = json.optString("fileName").ifBlank { name },
+                        mime = json.optString("mime").ifBlank { mime },
+                        size = json.optLong("size", bytes.size.toLong()),
+                        kind = kindOfMime(mime),
+                    )
+                    pendingAttachments = pendingAttachments + att
+                }.onFailure { showToast(context, "上传失败：${it.message ?: "未知错误"}") }
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uploadPicked(uri) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uploadPicked(uri) }
 
     // 只有末尾消息变化才滚到底；往前插入更早消息时不动位置
     var scrolledOnce by remember { mutableStateOf(false) }
@@ -211,16 +275,28 @@ fun ChatScreen(
                             }
                         }
                         items(messages, key = { it.id }) { message ->
-                            MessageBubble(message, onCopy = {
-                                clipboard.setText(AnnotatedString(message.text))
-                                showToast(context, "已复制")
-                            })
+                            MessageBubble(
+                                message,
+                                client = client,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    showToast(context, "已复制")
+                                },
+                                onOpenImage = { viewerAttachment = it },
+                            )
                         }
                     }
                 }
             }
             if (running != null) {
                 RunStatusBar(running, onInterrupt)
+            }
+            if (pendingAttachments.isNotEmpty() || uploading) {
+                PendingAttachmentBar(
+                    items = pendingAttachments,
+                    uploading = uploading,
+                    onRemove = { att -> pendingAttachments = pendingAttachments.filter { it.id != att.id } },
+                )
             }
             ComposerBar(
                 input = input,
@@ -229,6 +305,7 @@ fun ChatScreen(
                 onFocusChange = { inputFocused = it },
                 voiceMode = voiceMode,
                 onToggleVoice = { voiceMode = !voiceMode },
+                hasAttachments = pendingAttachments.isNotEmpty() || uploading,
                 onSend = { submit() },
                 onOpenAttach = { showAttachSheet = true },
                 onVoiceTalk = { showToast(context, "语音输入暂未接入") },
@@ -242,13 +319,21 @@ fun ChatScreen(
             onDismiss = { showAttachSheet = false },
             onPick = { label ->
                 showAttachSheet = false
-                showToast(context, "$label 暂未接入")
+                when (label) {
+                    "图片" -> imagePicker.launch("image/*")
+                    "文件" -> filePicker.launch(arrayOf("*/*"))
+                    else -> showToast(context, "$label 暂未接入")
+                }
             },
         )
     }
 
     if (approval != null) {
         ApprovalDialog(approval = approval, onDecision = onApprovalDecision)
+    }
+
+    viewerAttachment?.let { att ->
+        ImageViewerDialog(client, att) { viewerAttachment = null }
     }
 }
 
@@ -405,7 +490,12 @@ private fun MoodBadge(mood: Double, special: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: ChatMessage, onCopy: () -> Unit) {
+private fun MessageBubble(
+    message: ChatMessage,
+    client: PolarisClient,
+    onCopy: () -> Unit,
+    onOpenImage: (MessageAttachment) -> Unit,
+) {
     val isUser = message.role == "user"
     val isSmall = message.role == "tool" || message.role == "system"
 
@@ -463,14 +553,53 @@ private fun MessageBubble(message: ChatMessage, onCopy: () -> Unit) {
                 }
             }
             val textColor = if (isUser) JarvisUserText else JarvisText
+            if (message.attachments.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    message.attachments.forEach { att ->
+                        if (att.kind == "image") {
+                            MediaThumb(
+                                client = client,
+                                mediaId = att.mediaId,
+                                modifier = Modifier
+                                    .width(150.dp)
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenImage(att) },
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("📄", fontSize = 12.sp)
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    att.fileName,
+                                    fontSize = 12.sp,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 190.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (message.text.isNotBlank()) Spacer(Modifier.height(6.dp))
+            }
             if (isUser) {
-                Text(
-                    text = message.text.ifBlank { "" },
-                    color = textColor,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
-                )
-            } else {
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        color = textColor,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                    )
+                }
+            } else if (message.text.isNotBlank()) {
                 MarkdownText(
                     text = message.text,
                     color = textColor,
@@ -549,6 +678,7 @@ private fun ComposerBar(
     onFocusChange: (Boolean) -> Unit,
     voiceMode: Boolean,
     onToggleVoice: () -> Unit,
+    hasAttachments: Boolean,
     onSend: () -> Unit,
     onOpenAttach: () -> Unit,
     onVoiceTalk: () -> Unit,
@@ -605,7 +735,7 @@ private fun ComposerBar(
                     },
                 )
                 Spacer(Modifier.width(4.dp))
-                if (input.isNotBlank()) {
+                if (input.isNotBlank() || hasAttachments) {
                     val shape = RoundedCornerShape(10.dp)
                     Box(
                         Modifier
@@ -775,6 +905,138 @@ private fun ApprovalDialog(approval: JSONObject, onDecision: (Boolean) -> Unit) 
             GhostButton("拒绝", onClick = { onDecision(false) })
             Spacer(Modifier.width(8.dp))
             PrimaryButton("允许", onClick = { onDecision(true) })
+        }
+    }
+}
+
+/* ---------------- 附件：上传 / 预览 / 图片查看 ---------------- */
+
+private fun kindOfMime(mime: String): String {
+    val m = mime.lowercase()
+    return when {
+        m.startsWith("image/") -> "image"
+        m.startsWith("video/") -> "video"
+        m.startsWith("audio/") -> "audio"
+        else -> "file"
+    }
+}
+
+private fun displayNameOf(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = c.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "附件"
+}
+
+@Composable
+private fun MediaThumb(client: PolarisClient, mediaId: String, modifier: Modifier = Modifier) {
+    var bitmap by remember(mediaId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(mediaId) { mutableStateOf(false) }
+    LaunchedEffect(mediaId) {
+        client.fetchMedia(mediaId).onSuccess { bytes ->
+            val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            if (decoded != null) bitmap = decoded.asImageBitmap() else failed = true
+        }.onFailure { failed = true }
+    }
+    Box(modifier.background(Color(0x14000000), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(bitmap = bmp, contentDescription = "图片", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Text(if (failed) "🖼️" else "加载中…", fontSize = 11.sp, color = JarvisMuted)
+        }
+    }
+}
+
+@Composable
+private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onDismiss: () -> Unit) {
+    var bitmap by remember(att.mediaId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(att.mediaId) { mutableStateOf(false) }
+    LaunchedEffect(att.mediaId) {
+        client.fetchMedia(att.mediaId).onSuccess { bytes ->
+            val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            if (decoded != null) bitmap = decoded.asImageBitmap() else failed = true
+        }.onFailure { failed = true }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xE6000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = bitmap
+            when {
+                bmp != null -> Image(
+                    bitmap = bmp,
+                    contentDescription = att.fileName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                )
+                failed -> Text("图片加载失败", color = Color.White, fontSize = 14.sp)
+                else -> Text("加载中…", color = Color.White, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentBar(items: List<MessageAttachment>, uploading: Boolean, onRemove: (MessageAttachment) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { att ->
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(JarvisCard)
+                        .border(1.dp, JarvisLine, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (att.kind == "image") "🖼️" else "📄", fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        att.fileName,
+                        fontSize = 12.sp,
+                        color = JarvisText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "✕",
+                        fontSize = 12.sp,
+                        color = JarvisMuted,
+                        modifier = Modifier.clickable { onRemove(att) },
+                    )
+                }
+            }
+            if (uploading) Text("上传中…", fontSize = 12.sp, color = JarvisMuted)
         }
     }
 }
