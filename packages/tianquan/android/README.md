@@ -19,14 +19,14 @@ Kotlin + Jetpack Compose 原生 App，不是 WebView 套壳。
 
 ## 构建
 
-需要 Android Studio / Android SDK 35 + JDK 17：
+需要 Android SDK 35 + JDK 17+：
 
 ```bash
 cd packages/tianquan/android
 ./gradlew assembleDebug
 ```
 
-> 当前开发机没有 Android SDK，因此本目录未在 CI 编译；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，首次编译请在 Android Studio 里跑一遍。
+产物：`app/build/outputs/apk/debug/app-debug.apk`。工程含 Gradle wrapper（8.10.2），AGP 8.7.3 + Kotlin 2.0.21；已在 Android SDK 35（build-tools 35.0.0）+ JDK 21 下编译通过。
 
 ## 配置
 
@@ -43,7 +43,7 @@ cd packages/tianquan/android
 
 - 未用 Room；消息缓存是 JSON 字符串。
 - 未实现 APK 自更新与安装引导。
-- 未在真机编译验证。
+- 已编译通过，尚未在真机安装验证。
 - 应用前台时仍可能收到服务通知（尚未做前后台去重）。
 
 ## 下一步
