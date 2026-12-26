@@ -6,9 +6,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,7 +62,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +123,7 @@ fun ChatScreen(
     onApprovalDecision: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
     var voiceMode by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
@@ -175,7 +180,10 @@ fun ChatScreen(
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
                         items(messages, key = { it.id }) { message ->
-                            MessageBubble(message)
+                            MessageBubble(message, onCopy = {
+                                clipboard.setText(AnnotatedString(message.text))
+                                showToast(context, "已复制")
+                            })
                         }
                     }
                 }
@@ -364,8 +372,9 @@ private fun MoodBadge(mood: Double, special: String) {
 
 /* ---------------- 消息气泡 ---------------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(message: ChatMessage, onCopy: () -> Unit) {
     val isUser = message.role == "user"
     val isSmall = message.role == "tool" || message.role == "system"
 
@@ -377,6 +386,7 @@ private fun MessageBubble(message: ChatMessage) {
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier
+                    .combinedClickable(onClick = {}, onLongClick = onCopy)
                     .background(Color(0xFFEFECE1), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
@@ -402,6 +412,7 @@ private fun MessageBubble(message: ChatMessage) {
         Column(
             modifier = bubbleModifier
                 .widthIn(max = 300.dp)
+                .combinedClickable(onClick = {}, onLongClick = onCopy)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
             if (!isUser && message.tag == "cron") {
