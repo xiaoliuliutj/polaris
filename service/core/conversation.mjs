@@ -13,6 +13,7 @@ import { ERROR_CODES, AppError, makeError, toAppError } from '../../packages/sha
 import { newId, newTraceId } from '../../packages/shared/ids.mjs'
 import { buildSystemPrompt } from './prompt.mjs'
 import { runSdkAgent } from './agent-sdk.mjs'
+import { createModelClient } from './model.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -95,13 +96,14 @@ function createMemoryTagFilter(emit) {
 }
 
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
+  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
     this.sessions = sessions
     this.memory = memory
     this.model = model
+    this.modelStore = modelStore
     this.tools = tools
     this.devices = devices
     this.runStore = runStore || null
@@ -110,7 +112,6 @@ export class ConversationService {
     this.emit = emit || (() => {})
     this.getUserRole = typeof getUserRole === 'function' ? getUserRole : () => 'user'
     this.queues = new Map()
-    this.useSdk = config.agent.engine !== 'custom' && config.model.provider === 'anthropic'
     this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
   }
 
@@ -209,12 +210,56 @@ export class ConversationService {
     return current
   }
 
-  async _runTurn(input) {
-    if (this.useSdk) return this._runSdkTurn(input)
-    return this._runCustomTurn(input)
+  /**
+   * 本回合使用的对话模型运行时：
+   *   - 用户自己配置的 chat 模型（启用、带 Key、优先级最高）优先
+   *   - 没有时：owner / maintainer / main 回退全局 config.model；其他用户提示去 App 设置里配置
+   * 引擎按模型自适应：SDK 引擎只在模型是 Anthropic 兼容时走 SDK，其余走自定义工具循环
+   */
+  _resolveChatRuntime(userId) {
+    const base = this.config
+    let userModel = null
+    try { userModel = this.modelStore ? this.modelStore.resolveChat(userId) : null } catch {}
+    if (!userModel) {
+      const role = this.getUserRole(userId)
+      const canUseGlobal = role === 'owner' || role === 'maintainer' || role === 'main'
+      if (!canUseGlobal) {
+        const hasConfig = !!this.modelStore?.list(userId).some((m) => m.capability === 'chat' && m.enabled !== false)
+        const message = hasConfig
+          ? '你的对话模型还没有配置 API Key，请在 App 设置 → 模型与能力里补上。'
+          : '当前账号还没有配置对话模型 API，请在 App 设置 → 模型与能力里添加自己的模型。'
+        const fail = async () => { throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, message) }
+        return {
+          engine: 'custom',
+          config: base,
+          client: { id: 'unconfigured', complete: fail, stream: fail },
+        }
+      }
+    }
+    const modelCfg = userModel
+      ? {
+          ...base.model,
+          provider: userModel.provider || 'anthropic',
+          baseUrl: userModel.baseUrl || '',
+          model: userModel.model || '',
+          apiKey: userModel.apiKey || '',
+        }
+      : { ...base.model }
+    const config = userModel ? { ...base, model: modelCfg } : base
+    if (base.agent.engine !== 'custom' && modelCfg.provider === 'anthropic') {
+      return { engine: 'sdk', config }
+    }
+    const client = userModel ? createModelClient(config) : this.model
+    return { engine: 'custom', config, client }
   }
 
-  async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }) {
+  async _runTurn(input) {
+    const runtime = this._resolveChatRuntime(input.userId)
+    if (runtime.engine === 'sdk') return this._runSdkTurn(input, runtime)
+    return this._runCustomTurn(input, runtime)
+  }
+
+  async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }, runtime) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
         sessionId,
@@ -283,13 +328,13 @@ export class ConversationService {
 
         const llmStep = this.runStore?.addStep(userId, runId, {
           type: 'llm',
-          name: this.model.id || 'model',
+          name: runtime.client.id || 'model',
           status: 'running',
         })
         let result
         let streamedDelta = false
         try {
-          const useStream = this.config.model?.stream !== false && typeof this.model.stream === 'function'
+          const useStream = runtime.config.model?.stream !== false && typeof runtime.client.stream === 'function'
           if (useStream) {
             const tagFilter = createMemoryTagFilter((chunk) => {
               if (!chunk) return
@@ -297,7 +342,7 @@ export class ConversationService {
               this.emit(userId, 'text.delta', { runId, sessionId, text: chunk })
             })
             try {
-              result = await this.model.stream({
+              result = await runtime.client.stream({
                 system,
                 messages: modelMessages,
                 tools: this.tools.schemas(),
@@ -308,7 +353,7 @@ export class ConversationService {
               tagFilter.flush()
             }
           } else {
-            result = await this.model.complete({
+            result = await runtime.client.complete({
               system,
               messages: modelMessages,
               tools: this.tools.schemas(),
@@ -508,7 +553,7 @@ export class ConversationService {
       this.usageStore?.record(userId, {
         runId,
         messageId: lastAssistant?.messageId || null,
-        model: this.model.id || 'unknown',
+        model: runtime.client.id || 'unknown',
         usage,
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
@@ -555,7 +600,7 @@ export class ConversationService {
     }
   }
 
-  async _runSdkTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }) {
+  async _runSdkTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }, runtime) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
         sessionId,
@@ -604,7 +649,7 @@ export class ConversationService {
       })
 
       const result = await runSdkAgent({
-        config: this.config,
+        config: runtime.config,
         dataDir: this.dataDir,
         userId,
         role: this.getUserRole(userId),
@@ -658,7 +703,7 @@ export class ConversationService {
       this.usageStore?.record(userId, {
         runId,
         messageId: lastAssistant?.messageId || null,
-        model: this.config.model.model || 'sdk',
+        model: runtime.config.model.model || 'sdk',
         usage: result.usage,
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })

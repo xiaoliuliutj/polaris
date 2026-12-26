@@ -73,6 +73,7 @@ fun SettingsScreen(
     var voiceReply by remember { mutableStateOf(false) }
     var notifyOn by remember { mutableStateOf(true) }
     var devices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var models by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var personaContent by remember { mutableStateOf<String?>(null) }
     var personaStatusStyle by remember { mutableStateOf("auto") }
     var personaStatusSuffix by remember { mutableStateOf("") }
@@ -99,6 +100,7 @@ fun SettingsScreen(
                 if (name.isNotBlank()) onAssistantNameChange(name)
                 testMode = settings.optBoolean("testMode", true)
                 voiceReply = settings.optBoolean("voiceReply", false)
+                models = data.optJSONArray("models")?.objects() ?: emptyList()
             }
             client.getJson("/api/v1/devices").onSuccess { devices = it.optJSONArray("devices")?.objects() ?: emptyList() }
             client.getJson("/api/v1/persona").onSuccess {
@@ -281,11 +283,7 @@ fun SettingsScreen(
 
         /* 模型与能力 */
         Spacer(Modifier.height(20.dp))
-        SectionHead("模型与能力", trailing = {
-            GhostButton("添加模型", onClick = { showToast(context, "北极星暂不支持在网页管理模型配置") })
-        })
-        HintText("LLM 配置整段 JSON 加密保存；普通用户需要配置自己的配置才能聊天；Owner/主会话可回退全局模型。")
-        EmptyNote("还没有用户模型配置；普通用户需要先配置自己的模型 API。点右上角添加。", Modifier.padding(vertical = 12.dp))
+        ModelSection(client = client, models = models, onChanged = { loadAll() })
 
         /* 登录设备 */
         Spacer(Modifier.height(12.dp))

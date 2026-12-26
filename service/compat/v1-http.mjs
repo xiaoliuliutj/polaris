@@ -246,6 +246,7 @@ export function createV1Handler(deps) {
     approvals,
     files,
     usageStore,
+    modelStore,
     conversation,
     devices,
     tools,
@@ -542,7 +543,7 @@ export function createV1Handler(deps) {
       // ---------- 设置 / 人设 / 心情 / 设备 ----------
       if (req.method === 'GET' && p === '/api/v1/settings') {
         const user = requireUser(req)
-        return reply(200, { settings: withSettingsDefaults(readSettings(dataDir, user.id)), models: [] })
+        return reply(200, { settings: withSettingsDefaults(readSettings(dataDir, user.id)), models: modelStore.list(user.id) })
       }
 
       if (req.method === 'PUT' && p === '/api/v1/settings') {
@@ -554,9 +555,47 @@ export function createV1Handler(deps) {
         return reply(200, { settings: withSettingsDefaults(next) })
       }
 
-      if (p.startsWith('/api/v1/settings/models')) {
-        requireUser(req)
-        return reply(400, { ok: false, error: '北极星暂不支持在网页管理模型配置' })
+      // ---------- 模型与能力（设置 → 模型与能力） ----------
+      if (req.method === 'GET' && p === '/api/v1/settings/models') {
+        const user = requireUser(req)
+        return reply(200, { ok: true, models: modelStore.list(user.id) })
+      }
+
+      if (req.method === 'POST' && p === '/api/v1/settings/models') {
+        const user = requireUser(req)
+        const body = await readJsonBody(req)
+        try {
+          const model = modelStore.upsert(user.id, body)
+          return reply(200, { ok: true, model })
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
+        }
+      }
+
+      const modelRest = p.startsWith('/api/v1/settings/models/') ? p.slice('/api/v1/settings/models/'.length) : ''
+      if (modelRest && modelRest.endsWith('/test') && req.method === 'POST') {
+        const user = requireUser(req)
+        const id = decodeURIComponent(modelRest.slice(0, -'/test'.length))
+        const result = await modelStore.testConnection(user.id, id)
+        return reply(200, result)
+      }
+
+      if (modelRest && !modelRest.includes('/') && req.method === 'PUT') {
+        const user = requireUser(req)
+        const id = decodeURIComponent(modelRest)
+        const body = await readJsonBody(req)
+        try {
+          const model = modelStore.upsert(user.id, { ...body, id })
+          return reply(200, { ok: true, model })
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
+        }
+      }
+
+      if (modelRest && !modelRest.includes('/') && req.method === 'DELETE') {
+        const user = requireUser(req)
+        const removed = modelStore.remove(user.id, decodeURIComponent(modelRest))
+        return reply(200, { ok: removed })
       }
 
       if (req.method === 'GET' && p === '/api/v1/persona') {

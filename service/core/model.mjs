@@ -12,6 +12,7 @@
  */
 import { ERROR_CODES, AppError, makeError } from '../../packages/shared/errors.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
+import { resolveModelKey } from '../../packages/shared/config.mjs'
 
 function joinUrl(base, suffix) {
   if (!base) return suffix
@@ -180,7 +181,7 @@ function toOpenAiMessages(system, messages) {
 }
 
 function createOpenAiAdapter(config) {
-  const apiKey = process.env[config.model.apiKeyEnv || 'POLARIS_MODEL_KEY'] || ''
+  const apiKey = resolveModelKey(config) || ''
   return {
     id: 'openai',
     async complete({ system, messages, tools, signal }) {
@@ -325,7 +326,7 @@ function toAnthropicMessages(messages) {
 }
 
 function createAnthropicAdapter(config) {
-  const apiKey = process.env[config.model.apiKeyEnv || 'POLARIS_MODEL_KEY'] || ''
+  const apiKey = resolveModelKey(config) || ''
   return {
     id: 'anthropic',
     async complete({ system, messages, tools, signal }) {
@@ -448,9 +449,20 @@ function createAnthropicAdapter(config) {
   }
 }
 
+const MODEL_ADAPTERS = new Map([
+  ['mock', createMockAdapter],
+  ['openai', createOpenAiAdapter],
+  ['anthropic', createAnthropicAdapter],
+])
+
+/** 已支持的模型 provider（新增 provider 只需在 MODEL_ADAPTERS 注册 adapter） */
+export function listModelProviders() {
+  return [...MODEL_ADAPTERS.keys()]
+}
+
 export function createModelClient(config) {
-  const provider = config.model.provider
-  if (provider === 'openai') return createOpenAiAdapter(config)
-  if (provider === 'anthropic') return createAnthropicAdapter(config)
-  return createMockAdapter(config)
+  const provider = config.model?.provider || 'mock'
+  const create = MODEL_ADAPTERS.get(provider)
+  if (!create) throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, `不支持的模型 provider：${provider}`)
+  return create(config)
 }

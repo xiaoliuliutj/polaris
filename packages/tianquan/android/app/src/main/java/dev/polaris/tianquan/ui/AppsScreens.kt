@@ -169,7 +169,7 @@ private fun FilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PillChooser(options: List<Pair<String, String>>, value: String, onSelect: (String) -> Unit) {
+internal fun PillChooser(options: List<Pair<String, String>>, value: String, onSelect: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         options.chunked(4).forEach { rowItems ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

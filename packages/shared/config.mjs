@@ -204,9 +204,10 @@ export function validateConfig(config) {
   return errors
 }
 
-/** 解析模型 API Key：只从环境变量读，避免密钥进主配置。 */
+/** 解析模型 API Key：运行时注入的 apiKey（用户模型配置）优先，否则从环境变量读，避免密钥进主配置。 */
 export function resolveModelKey(config, env = process.env) {
   if (config.model.provider === 'mock') return null
+  if (config.model.apiKey) return String(config.model.apiKey)
   const key = env[config.model.apiKeyEnv || 'POLARIS_MODEL_KEY'] || ''
   return key || null
 }
