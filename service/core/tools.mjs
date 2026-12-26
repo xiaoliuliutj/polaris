@@ -91,6 +91,7 @@ export class ToolRegistry {
       {},
       [],
       async () => su.status(),
+      { ownerOnly: true },
     )
     add(
       'self.check',
@@ -98,6 +99,7 @@ export class ToolRegistry {
       { ref: { type: 'string', description: '分支名，默认当前分支' } },
       [],
       async (args) => su.check({ ref: args.ref }),
+      { ownerOnly: true },
     )
     add(
       'self.list',
@@ -105,6 +107,7 @@ export class ToolRegistry {
       { path: { type: 'string', description: '相对项目根的路径，默认 .' } },
       [],
       async (args) => su.list({ path: args.path }),
+      { ownerOnly: true },
     )
     add(
       'self.read',
@@ -112,6 +115,7 @@ export class ToolRegistry {
       { path: { type: 'string', description: '相对项目根的文件路径' } },
       ['path'],
       async (args) => su.read({ path: args.path }),
+      { ownerOnly: true },
     )
     add(
       'self.write',
@@ -123,7 +127,7 @@ export class ToolRegistry {
       },
       ['path', 'content'],
       async (args, ctx) => su.write({ path: args.path, content: args.content, expectedHash: args.expectedHash, by: ctx.userId || null }),
-      { approval: true },
+      { approval: true, ownerOnly: true },
     )
     add(
       'self.update',
@@ -142,7 +146,7 @@ export class ToolRegistry {
         runId: ctx.runId || null,
         by: ctx.userId || null,
       }),
-      { approval: true },
+      { approval: true, ownerOnly: true },
     )
   }
 
@@ -222,8 +226,12 @@ export class ToolRegistry {
 
   async execute(name, args = {}, ctx = {}) {
     if (this.local.has(name)) {
+      const def = this.local.get(name)
+      if (def.ownerOnly && ctx.role !== 'owner') {
+        throw makeError(ERROR_CODES.AUTH_FORBIDDEN, `工具 ${name} 仅 owner 可用`)
+      }
       try {
-        const data = await this.local.get(name).handler(args, ctx)
+        const data = await def.handler(args, ctx)
         return { ok: true, data }
       } catch (err) {
         throw err

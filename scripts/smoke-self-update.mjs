@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
-import { SelfUpdateManager } from '../service/core/self-update.mjs'
+import { SelfUpdateManager, resolveSelfUpdatePaths } from '../service/core/self-update.mjs'
 import { ToolRegistry } from '../service/core/tools.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-selfupdate-smoke-'))
@@ -23,17 +23,28 @@ function writeFile(rel, content) {
 
 writeFile('service/index.mjs', 'export const version = 1\n')
 writeFile('service/demo.mjs', 'export const demo = 1\n')
+writeFile('service/auth.mjs', 'export const auth = 1\n')
+writeFile('service/core/approvals.mjs', 'export const approvals = 1\n')
+writeFile('service/core/self-update.mjs', 'export const selfUpdate = 1\n')
 writeFile('docs/note.md', '# note\n')
 writeFile('supervisor.mjs', '// immutable core\n')
+writeFile('polaris.mjs', '// immutable cli\n')
+writeFile('core/release.mjs', 'export const core = 1\n')
 writeFile('polaris.config.json', '{"server":{"port":1}}\n')
 writeFile('.env', 'SECRET=should-never-be-read\n')
 writeFile('config/credentials.json', '{"token":"secret"}\n')
 writeFile('package.json', '{"name":"fake"}\n')
 writeFile('data/state.json', JSON.stringify({ current: 'releases/1', previous: 'releases/0' }))
-writeFile('scripts/build-release.mjs', `
+// 核心自带构建脚本（self.update local 只走 core/build-release.mjs --source <工作区> <输出目录>）
+writeFile('core/build-release.mjs', `
 import fs from 'node:fs'
 import path from 'node:path'
-const out = process.argv[2]
+const argv = process.argv.slice(2)
+const sourceIdx = argv.findIndex((a) => a === '--source')
+const source = sourceIdx >= 0 ? argv[sourceIdx + 1] : ''
+const rest = argv.filter((_, i) => i !== sourceIdx && i !== sourceIdx + 1)
+const out = rest[rest.length - 1]
+if (!source || !fs.existsSync(path.join(source, 'service', 'index.mjs'))) process.exit(2)
 fs.mkdirSync(path.join(out, 'service'), { recursive: true })
 fs.writeFileSync(path.join(out, 'service', 'index.mjs'), 'export const built = true\\n')
 fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ component: 'service', version: 'test' }))
@@ -88,6 +99,7 @@ const fakeConv = {
 
 const manager = new SelfUpdateManager({
   root,
+  coreDir: path.join(root, 'core'),
   config: { server: { controlPort } },
   dataDir,
   getConversation: () => fakeConv,
@@ -113,6 +125,25 @@ async function waitFor(fn, ms = 4000, interval = 50) {
 }
 
 try {
+  /* 0. 两层路径解析：核心目录 vs 可写源码工作区 */
+  const cloudBase = path.join(tmp, 'cloudbase')
+  const cloudRel = path.join(cloudBase, 'releases', '2026-01-01T00-00-00')
+  fs.mkdirSync(path.join(cloudBase, 'core'), { recursive: true })
+  fs.writeFileSync(path.join(cloudBase, 'core', 'build-release.mjs'), '// core\n')
+  fs.mkdirSync(cloudRel, { recursive: true })
+  const p1 = resolveSelfUpdatePaths({ releaseRoot: cloudRel, config: { _root: cloudBase }, env: {} })
+  check('resolve：云端布局 workspace=<base>/src、core=<base>/core', p1.workspace === path.join(cloudBase, 'src') && p1.coreDir === path.join(cloudBase, 'core'), JSON.stringify(p1))
+  const pEnv = resolveSelfUpdatePaths({ releaseRoot: cloudRel, config: { _root: cloudBase }, env: { POLARIS_SOURCE_DIR: path.join(tmp, 'mysrc') } })
+  check('resolve：POLARIS_SOURCE_DIR 覆盖工作区', pEnv.workspace === path.join(tmp, 'mysrc'))
+  const pCfg = resolveSelfUpdatePaths({ releaseRoot: cloudRel, config: { _root: cloudBase, selfUpdate: { workspace: 'work' } }, env: {} })
+  check('resolve：config.selfUpdate.workspace 覆盖默认', pCfg.workspace === path.join(cloudBase, 'work'))
+  const devBase = path.join(tmp, 'devbase')
+  fs.mkdirSync(path.join(devBase, 'core'), { recursive: true })
+  fs.mkdirSync(path.join(devBase, '.git'))
+  fs.writeFileSync(path.join(devBase, 'core', 'build-release.mjs'), '// core\n')
+  const p2 = resolveSelfUpdatePaths({ releaseRoot: devBase, config: { _root: devBase }, env: {} })
+  check('resolve：仓库根直接运行时 workspace=仓库根、core=core/', p2.workspace === devBase && p2.coreDir === path.join(devBase, 'core'), JSON.stringify(p2))
+
   /* 1. status */
   const st = await manager.status()
   check('status 读取 release 与 supervisor 健康', st.release === 'releases/1' && st.previous === 'releases/0' && st.healthy === true, JSON.stringify(st))
@@ -132,9 +163,15 @@ try {
 
   /* 3. 写边界与乐观锁 */
   check('self.write 拒绝 supervisor.mjs', await expectError(() => manager.write({ path: 'supervisor.mjs', content: 'x' }), '不可变核心'))
+  check('self.write 拒绝 polaris.mjs', await expectError(() => manager.write({ path: 'polaris.mjs', content: 'x' }), '不可变核心'))
+  check('self.write 拒绝 core/ 核心文件', await expectError(() => manager.write({ path: 'core/build-release.mjs', content: 'x' }), '不可变核心'))
   check('self.write 拒绝 polaris.config.json', await expectError(() => manager.write({ path: 'polaris.config.json', content: '{}' }), '受限'))
   check('self.write 拒绝 scripts/build-release.mjs', await expectError(() => manager.write({ path: 'scripts/build-release.mjs', content: 'x' }), '不可变核心'))
   check('self.write 拒绝 package.json', await expectError(() => manager.write({ path: 'package.json', content: '{}' }), '不可变核心'))
+  check('self.write 拒绝安全层 service/auth.mjs', await expectError(() => manager.write({ path: 'service/auth.mjs', content: 'x' }), '安全层'))
+  check('self.write 拒绝安全层 service/core/approvals.mjs', await expectError(() => manager.write({ path: 'service/core/approvals.mjs', content: 'x' }), '安全层'))
+  check('self.write 拒绝安全层 service/core/self-update.mjs', await expectError(() => manager.write({ path: 'service/core/self-update.mjs', content: 'x' }), '安全层'))
+  check('self.read 可读安全层（只读）', manager.read({ path: 'service/auth.mjs' }).content.includes('auth = 1'))
   check('self.write 拒绝 ../ 穿越', await expectError(() => manager.write({ path: '../evil.mjs', content: 'x' })))
   check('self.write expectedHash 不一致拒绝', await expectError(() => manager.write({ path: 'service/demo.mjs', content: 'export const demo = 2\n', expectedHash: 'deadbeef' }), 'expectedHash'))
   const w1 = manager.write({ path: 'service/demo.mjs', content: 'export const demo = 2\n', expectedHash: readOk.sha256, by: 'u1' })
@@ -142,14 +179,21 @@ try {
   const w2 = manager.write({ path: 'docs/new.md', content: '# new\n' })
   check('self.write 可新建 docs 下文件', w2.ok && fs.existsSync(path.join(root, 'docs/new.md')))
 
-  /* 4. 工具注册表与审批标记 */
+  /* 4. 工具注册表、owner 校验与审批标记 */
   const registry = new ToolRegistry({ devices: { list: () => [], call: async () => ({}) }, memory: {}, files: null, config: { limits: {} }, selfUpdate: manager })
   const names = registry.schemas().map((t) => t.name)
   check('注册 self.* 工具', ['self.status', 'self.check', 'self.list', 'self.read', 'self.write', 'self.update'].every((n) => names.includes(n)), names.join(','))
   check('self.write / self.update 内置强制审批', registry.requiresApproval('self.write') === true && registry.requiresApproval('self.update') === true)
   check('只读 self.* 不要求审批', registry.requiresApproval('self.read') === false && registry.requiresApproval('self.status') === false)
-  const execRead = await registry.execute('self.read', { path: 'service/demo.mjs' }, { userId: 'u1', runId: 'r0' })
-  check('registry.execute(self.read) 正常', execRead.ok === true && execRead.data.content.includes('demo = 2'))
+  const execRead = await registry.execute('self.read', { path: 'service/demo.mjs' }, { userId: 'u1', role: 'owner', runId: 'r0' })
+  check('registry.execute(self.read) owner 正常', execRead.ok === true && execRead.data.content.includes('demo = 2'))
+  check('非 owner 调用 self.read 被拒', await expectError(() => registry.execute('self.read', { path: 'service/demo.mjs' }, { userId: 'u2', role: 'user' }), '仅 owner'))
+  check('无 role 上下文调用 self.write 被拒', await expectError(() => registry.execute('self.write', { path: 'docs/x.md', content: 'x' }, { userId: 'u1' }), '仅 owner'))
+
+  const st2 = await manager.status()
+  check('status 暴露 workspace/coreDir 两层路径', st2.workspace === root && st2.coreDir === path.join(root, 'core') && st2.workspaceExists === true, JSON.stringify({ w: st2.workspace, c: st2.coreDir }))
+  const listSecurity = manager.list({ path: 'service' })
+  check('self.list 标记安全层为 readonly', listSecurity.entries.find((e) => e.name === 'auth.mjs')?.readonly === true)
 
   /* 5. 对话回合中调用 → 延后到回合结束再部署 */
   fakeConv.active = 1
@@ -199,6 +243,7 @@ try {
   /* 8. git 状态与远端检查（真实临时 git 仓库） */
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   writeFile('.gitignore', '.env\nconfig/\ndata/\nreleases/\nlogs/\ndist/\nnode_modules/\n')
+  writeFile('scripts/build-release.mjs', '// 项目里旧脚本路径的构建文件（工作区里也不该被 self.update 执行）\nexport {}\n')
   git(root, ['init', '-b', 'main'])
   git(root, ['config', 'user.email', 'smoke@example.com'])
   git(root, ['config', 'user.name', 'smoke'])

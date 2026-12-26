@@ -47,9 +47,14 @@
 
 ```
 polaris/
+├─ core/                       # 不可变核心（人工维护、只读）：supervisor 的依赖与构建工具
+│  ├─ release.mjs              # 发布目录 treeHash（不依赖 packages/shared）
+│  ├─ preflight.mjs            # 部署前静态检查（supervisor 调用）
+│  ├─ deploy-source.mjs        # git / artifact 部署来源（clone → 核心构建 → release）
+│  └─ build-release.mjs        # 用核心脚本从源码目录构建 release（核心不随 release 发布）
 ├─ polaris.mjs                 # CLI：start/stop/status/restart/deploy/rollback/logs
 ├─ supervisor.mjs              # 不可变核心：守护 + 部署（控制口 127.0.0.1）
-├─ service/                    # Tianshu
+├─ service/                    # Tianshu（可进化外层）
 │  ├─ index.mjs                # 组合根：装配 HTTP/WS/存储/模型/工具
 │  ├─ http-api.mjs             # REST 路由（auth/pair/session/run/task/schedule/cron/approval/file/usage）
 │  ├─ auth.mjs                 # 用户、邀请码、会话令牌、设备配对、设备令牌
@@ -322,27 +327,33 @@ service → supervisor: { type:'svc.response', id, ok, data:{drained, activeRuns
 
 ```js
 runMigrations(dataDir)          // service/core/migrate.mjs
-computeTreeHash(releaseDir)     // packages/shared/release.mjs
+computeTreeHash(releaseDir)     // core/release.mjs（核心自带；不依赖 packages/shared）
 ```
 
 - `data/schema.json` 记录 `schemaVersion` 与已应用迁移；升级前备份到 `data/backups/pre-migrate-*`
-- `build-release.mjs` 生成 `manifest.json`（含 `treeHash`）；supervisor 部署前校验，不一致拒绝
+- 核心自带 `core/build-release.mjs`（`--source <源码目录> [输出目录]`）生成 `manifest.json`（含 `treeHash`），release 不含 `core/` 与 `scripts/`；supervisor 部署前用 `core/preflight.mjs` 预检并校验 treeHash，不一致拒绝
 - 手动迁移：`node scripts/migrate.mjs --data <data目录>`
-- 部署来源（`scripts/deploy-source.mjs`）：`fetchGitRelease({ repo, ref, channel, root })`（clone → package-lock 变化时 `npm ci --omit=dev` → `build-release`）与 `fetchArtifactRelease({ url, sha256 })`（下载 → sha256 校验 → 解包找 release）
+- 部署来源（`core/deploy-source.mjs`）：`fetchGitRelease({ repo, ref, channel, root, coreDir })`（clone → package-lock 变化时 `npm ci --omit=dev` → 用核心 `core/build-release.mjs --source <clone>` 构建，不执行被部署仓库里的构建脚本）与 `fetchArtifactRelease({ url, sha256 })`（下载 → sha256 校验 → 解包找 release）
   - supervisor 控制口：`deployFromGit { ref?, channel? }`、`deployFromArtifact { url, sha256? }` → 产物交给现有 `deploy(dir)`（manifest treeHash 校验 → 预检 → 切换 → 健康检查/失败回滚）
   - 通道映射：`deploy.channel=latest → main`、`stable → stable`，显式 `ref`（分支/tag）优先；`deploy.repo` 可配仓库地址
   - 部署成功后按 `deploy.keepReleases` 清理旧 release（保留 current/previous 及最近 N 个）
+  - `scripts/build-release.mjs`、`scripts/preflight.mjs`、`scripts/deploy-source.mjs` 仅保留兼容转发，实现都在 `core/`
 
-### 3.13 自更新（`service/core/self-update.mjs`，对照 Jarvis 自更新逻辑）
+### 3.13 自更新（`service/core/self-update.mjs`，两层边界）
 
-- 工具（local，登记在 `tools.mjs`）：
-  - `self.status` / `self.check` / `self.list` / `self.read`：只读；`self.check` 用 `git ls-remote` 看远端分支是否领先本地
-  - `self.write`：改源码，只允许 `service/`、`packages/`、`web/`、`docs/`；`supervisor.mjs`、`polaris.mjs`、`scripts/`、`polaris.config.json`、`.env`、`data/`、`releases/`、`logs/`、`config/` 拒绝读写；支持 `expectedHash` 乐观锁
+**两层**：不可变核心（项目根 `supervisor.mjs` / `polaris.mjs` / `core/` / `scripts/` / 配置 / `data` / `releases` / `logs`，部署机额外用 systemd `ReadOnlyPaths` 锁成只读）＋ 可进化外层（源码工作区 `workspace`：`service/`、`packages/`、`web/`、`docs/`）。release 只是外层的构建产物，只由 supervisor 切换/回滚，从不包含核心。
+
+- 目录解析 `resolveSelfUpdatePaths({ releaseRoot, config })`：
+  - `workspace`：`POLARIS_SOURCE_DIR` > `selfUpdate.workspace` > 自动（仓库根直接运行时用仓库根；部署机 release 运行时用 `<项目根>/src`）
+  - `coreDir`：`<项目根>/core`（核心构建脚本只读调用，不执行工作区里的构建脚本）
+- 工具（local，登记在 `tools.mjs`，全部 `ownerOnly: true`，非 owner 调用报 `AUTH_FORBIDDEN`；ctx.role 由 `conversation.mjs` 经 `auth.getUserById` 注入，custom/SDK 两条链路一致）：
+  - `self.status` / `self.check` / `self.list` / `self.read`：只读；`self.check` 在 workspace 用 `git ls-remote` 看远端分支是否领先本地
+  - `self.write`：改工作区源码，只允许 `service/`、`packages/`、`web/`、`docs/`；`core/`、`scripts/`、`supervisor.mjs`、`polaris.mjs`、`package.json`、`polaris.config.json`、`.env`、`data/`、`releases/`、`logs/`、`config/` 拒绝写入；安全层只读名单 `service/auth.mjs`、`service/core/approvals.mjs`、`service/core/self-update.mjs` 拒绝写入；支持 `expectedHash` 乐观锁
   - `self.update`：`action=deploy|rollback`、`mode=local|git`、`ref`；`self.write` 与 `self.update` 带内置 `approval: true`，即使没写进 `agent.requireApprovalTools` 也强制走审批（`tools.requiresApproval` 在 custom 与 SDK 两条工具循环里都生效）
-- 生效链路：`mode=local` → `build-release.mjs`（内含 preflight 静态检查）→ supervisor `deploy(dir)`（manifest treeHash 校验 → 预检 → `svc.drain` → 重启 → 健康检查 → 失败自动回滚）；`mode=git` → supervisor `deployFromGit { ref }`；`rollback` → supervisor `rollback`
+- 生效链路：`mode=local` → 核心 `core/build-release.mjs --source <workspace>`（内含 preflight）→ supervisor `deploy(dir)`（manifest treeHash 校验 → 预检 → `svc.drain` → 重启 → 健康检查 → 失败自动回滚）；`mode=git` → supervisor `deployFromGit { ref }`（核心自带构建）；`rollback` → supervisor `rollback`
 - 时机：在对话回合里调用 `self.update` 时不在回合中间部署，挂到 `conversation.onRunFinished(runId)` 上，等本轮回复落盘、`activeRuns=0` 后再调 supervisor（对应 Jarvis restart 工具等当前回合结束再重启）
 - 记录：更新前写 `data/self-update.json` 的 `pending`；新版本重启后 `reconcileOnBoot()` 读取 `data/events.jsonl` 的 `deploy_ok / deploy_failed / deploy_rollback / rollback` 归档成 `last`
-- 边界：supervisor 与配置属于不可变核心，只能由人/CLI 改；业务层（service/packages/web/docs）可自改、自部署
+- 边界：核心（`core/`、supervisor、scripts、配置）只读且不随 release 发布；`self.write` 拒绝核心与安全层；部署机 systemd 单元用 `ReadOnlyPaths` 对核心文件做系统层只读兜底
 
 ---
 
@@ -701,6 +712,16 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 自更新两层边界（核心只读 / 外层可进化）
+
+- 新增不可变核心目录 `core/`：`release.mjs`（treeHash）、`preflight.mjs`、`build-release.mjs`、`deploy-source.mjs`；`supervisor.mjs` 改为只 import `core/`，不再依赖 `packages/shared` 与 `scripts/`；`scripts/*` 保留兼容转发
+- `core/build-release.mjs --source <源码目录>`：核心自带构建（预检用 `core/preflight.mjs`），release 不含 `core/`/`scripts/`；`fetchGitRelease` 改用核心构建，不执行被部署仓库里的 `scripts/`
+- 自更新工作区与核心分离：`resolveSelfUpdatePaths` 解析 `workspace`（`POLARIS_SOURCE_DIR` > `selfUpdate.workspace` > 仓库根/`<项目根>/src`）与 `coreDir`；`self.update mode=local` 用核心构建脚本从 workspace 构建
+- 安全层只读：`self.write` 拒绝 `service/auth.mjs`、`service/core/approvals.mjs`、`service/core/self-update.mjs`；`self.list` 标记 `readonly`
+- owner 专属：`self.*` 工具标 `ownerOnly`，`ToolRegistry.execute` 校验 `ctx.role`；`ConversationService` 经 `auth.getUserById` 把角色注入 custom/SDK 工具上下文
+- 新增 `auth.getUserById`；`config.selfUpdate.workspace`（示例配置，默认自动）
+- 冒烟：`smoke-self-update` 扩到 46 项（路径解析、core/安全层拒绝、owner 校验）；`smoke-deploy-source` 8 项（验证不执行被部署仓库构建脚本）
 
 ### 2026-12-26 安卓端切到 v1 接口
 

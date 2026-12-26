@@ -10,8 +10,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { computeTreeHash } from '../packages/shared/release.mjs'
-import { fetchGitRelease, fetchArtifactRelease, resolveChannelRef } from './deploy-source.mjs'
+import { computeTreeHash } from '../core/release.mjs'
+import { fetchGitRelease, fetchArtifactRelease, resolveChannelRef } from '../core/deploy-source.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let passed = 0
@@ -33,7 +33,7 @@ try {
   // 构造最小可构建的 git 仓库（复制仓库必需文件，不复制 node_modules / data 等）
   const repoDir = path.join(tmp, 'fixture-repo')
   fs.mkdirSync(repoDir, { recursive: true })
-  const COPY = ['service', 'packages/shared', 'packages/tianji', 'web', 'package.json', 'polaris.config.example.json', 'README.md', 'docs/IMPLEMENTATION.md', 'scripts/build-release.mjs', 'scripts/preflight.mjs']
+  const COPY = ['service', 'packages/shared', 'packages/tianji', 'web', 'package.json', 'polaris.config.example.json', 'README.md', 'docs/IMPLEMENTATION.md']
   for (const rel of COPY) {
     const from = path.join(ROOT, rel)
     if (!fs.existsSync(from)) continue
@@ -41,6 +41,10 @@ try {
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.cpSync(from, to, { recursive: true })
   }
+  // 被部署仓库自带的 scripts/ 构建脚本绝不能被核心执行（执行了就失败）
+  fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true })
+  fs.writeFileSync(path.join(repoDir, 'scripts', 'build-release.mjs'), 'process.exit(97)\n')
+  fs.writeFileSync(path.join(repoDir, 'scripts', 'preflight.mjs'), 'process.exit(97)\n')
   git(['init'], repoDir)
   git(['config', 'user.email', 'smoke@polaris.local'], repoDir)
   git(['config', 'user.name', 'smoke'], repoDir)
@@ -57,6 +61,7 @@ try {
   const hash = computeTreeHash(job.releaseDir).hash
   check('git 来源：manifest.treeHash 与内容一致', manifest.treeHash === hash, `${manifest.treeHash} vs ${hash}`)
   check('git 来源：commit / ref 信息', job.ref === 'main' && /^[0-9a-f]{4,}$/.test(job.commit || ''), `${job.ref} ${job.commit}`)
+  check('git 来源：构建只用核心自带脚本（未执行被部署仓库 scripts/）', fs.existsSync(path.join(job.releaseDir, 'service', 'index.mjs')))
 
   // 2) artifact 来源：把上面的 release 打成 tar.gz（相对路径 + cwd，避开 GNU tar 的盘符问题）
   const tarFile = path.join(tmp, 'artifact.tar.gz')

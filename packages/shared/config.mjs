@@ -73,6 +73,10 @@ export const DEFAULT_CONFIG = Object.freeze({
     drainTimeoutMs: 60000,
     healthTimeoutMs: 30000,
   },
+  selfUpdate: {
+    // 可写源码工作区（相对项目根或绝对路径）；留空=自动（仓库根/项目根/src）
+    workspace: '',
+  },
   compat: {
     minSupportedProtocol: 1,
   },

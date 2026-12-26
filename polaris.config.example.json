@@ -68,6 +68,9 @@
   "compat": {
     "minSupportedProtocol": 1
   },
+  "selfUpdate": {
+    "workspace": ""
+  },
   "limits": {
     "maxActiveRuns": 3,
     "maxActiveTasksPerDevice": 2,

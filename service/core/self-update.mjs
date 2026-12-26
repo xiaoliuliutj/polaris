@@ -1,20 +1,25 @@
 /**
- * Polaris 自更新（对照 Jarvis 的自更新逻辑：改自己的代码 → 校验 → 重启生效）
+ * Polaris 自更新（两层边界：不可变核心 + 可进化外层）
+ *
+ * 两层：
+ *   - 不可变核心（人工维护、只读）：项目根 supervisor.mjs / polaris.mjs / core/ / scripts/ / 配置 / data / releases / logs
+ *   - 可进化外层（源码工作区 root，如 /opt/polaris/src 或本地仓库根）：service/ packages/ web/ docs/
  *
  * 分工：
  *   - 源码读写：self.list / self.read / self.write
- *       · 读：项目内源码可读；.env / config / data / releases / logs / node_modules 等不可读
- *       · 写：只允许 service/ packages/ web/ docs/（业务层可自进化；supervisor.mjs、polaris.mjs、
- *         scripts/、polaris.config.json 等属不可变核心，拒绝写入），支持 expectedHash 乐观锁
+ *       · 读：工作区源码可读；.env / config / data / releases / logs / node_modules 等不可读
+ *       · 写：只允许 service/ packages/ web/ docs/（core/、scripts/、supervisor.mjs、polaris.mjs、
+ *         package.json、配置等属不可变核心，拒绝写入）；service/auth.mjs、service/core/approvals.mjs、
+ *         service/core/self-update.mjs 属安全层，只读；支持 expectedHash 乐观锁
  *   - 生效：self.update
- *       · action=deploy, mode=local：用当前项目源码 build-release（内含 preflight 静态检查）→
+ *       · action=deploy, mode=local：用核心自带 core/build-release.mjs 从工作区构建（内含 preflight）→
  *         交给 supervisor deploy（manifest 校验 → 预检 → svc.drain 排空 → 重启 → 健康检查 → 失败自动回滚）
- *       · action=deploy, mode=git：supervisor deployFromGit（clone → build-release → deploy）
+ *       · action=deploy, mode=git：supervisor deployFromGit（clone → 核心 build-release → deploy）
  *       · action=rollback：supervisor rollback（回滚上一版）
  *   - 时机：在对话回合里调用时，不阻塞当前回复，挂到 onRunFinished 上，等回复落盘后再执行
- *     （对应 Jarvis restart 工具「等当前回合结束、消息落盘后重启」）
  *   - 结果追溯：更新前写 data/self-update.json pending；服务重启后 reconcileOnBoot 读
  *     data/events.jsonl 里的 deploy_ok / deploy_failed / deploy_rollback / rollback 归档为 last
+ *   - 权限：self.* 工具仅 owner 可用（tools.mjs ownerOnly），写/更新另经审批
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -26,6 +31,12 @@ import { execFileSync } from 'node:child_process'
 const MUTABLE_PREFIXES = ['service/', 'packages/', 'web/', 'docs/']
 const PROTECTED_SEGMENTS = new Set([
   'node_modules', '.git', 'data', 'releases', 'logs', 'dist', 'config',
+])
+// 安全层：只读（可读不可写），不进自进化范围
+const SECURITY_READONLY = new Set([
+  'service/auth.mjs',
+  'service/core/approvals.mjs',
+  'service/core/self-update.mjs',
 ])
 const MAX_READ_BYTES = 512 * 1024
 const MAX_WRITE_BYTES = 1024 * 1024
@@ -66,9 +77,31 @@ function controlRequest(port, method, pathname, body, timeoutMs = 120000) {
   })
 }
 
+/**
+ * 解析自更新用到的两个目录：
+ *   - workspace：可写的源码工作区（self.write 写这里；self.update local 从这里构建）
+ *       env POLARIS_SOURCE_DIR > config.selfUpdate.workspace > 默认
+ *       默认：直接以仓库根运行时（有 .git 且带 core/）用仓库根，否则用 <项目根>/src
+ *   - coreDir：不可变核心目录（core/build-release.mjs 所在处，只读使用）
+ *       <项目根>/core 优先，其次 <release 根>/core
+ */
+export function resolveSelfUpdatePaths({ releaseRoot, config = {}, env = process.env } = {}) {
+  const base = path.resolve(config?._root || releaseRoot)
+  const coreCandidates = [path.join(base, 'core'), path.join(path.resolve(releaseRoot), 'core')]
+  const coreDir = coreCandidates.find((dir) => fs.existsSync(path.join(dir, 'build-release.mjs'))) || coreCandidates[0]
+  let workspace = ''
+  if (env.POLARIS_SOURCE_DIR) workspace = path.resolve(env.POLARIS_SOURCE_DIR)
+  else if (config?.selfUpdate?.workspace) workspace = path.resolve(base, config.selfUpdate.workspace)
+  else if (fs.existsSync(path.join(base, '.git')) && fs.existsSync(path.join(base, 'core', 'build-release.mjs'))) workspace = base
+  else if (fs.existsSync(path.join(path.resolve(releaseRoot), '.git')) && fs.existsSync(path.join(path.resolve(releaseRoot), 'core', 'build-release.mjs'))) workspace = path.resolve(releaseRoot)
+  else workspace = path.join(base, 'src')
+  return { workspace: path.resolve(workspace), coreDir: path.resolve(coreDir), projectRoot: base }
+}
+
 export class SelfUpdateManager {
   constructor({
     root,
+    coreDir = null,
     config = {},
     dataDir,
     getConversation = () => null,
@@ -78,6 +111,7 @@ export class SelfUpdateManager {
     if (!root) throw new Error('SelfUpdateManager 缺少 root')
     if (!dataDir) throw new Error('SelfUpdateManager 缺少 dataDir')
     this.root = path.resolve(root)
+    this.coreDir = path.resolve(coreDir || path.join(this.root, 'core'))
     this.config = config || {}
     this.dataDir = path.resolve(dataDir)
     this.getConversation = getConversation
@@ -118,6 +152,10 @@ export class SelfUpdateManager {
     return false
   }
 
+  _isSecurityReadonly(norm) {
+    return SECURITY_READONLY.has(norm)
+  }
+
   _assertReadable(norm) {
     if (this._isProtected(norm)) throw new Error(`受限路径不可读取：${norm}`)
   }
@@ -125,8 +163,9 @@ export class SelfUpdateManager {
   _assertWritable(norm) {
     if (!norm) throw new Error('缺少 path')
     if (this._isProtected(norm)) throw new Error(`受限路径不可修改：${norm}`)
+    if (this._isSecurityReadonly(norm)) throw new Error(`安全层只读，不可修改：${norm}`)
     if (!MUTABLE_PREFIXES.some((prefix) => norm.startsWith(prefix))) {
-      throw new Error('只允许修改 service/、packages/、web/、docs/ 下的文件（supervisor 与配置属不可变核心）')
+      throw new Error('只允许修改 service/、packages/、web/、docs/ 下的文件（core/、scripts/、supervisor 与配置属不可变核心）')
     }
   }
 
@@ -143,6 +182,7 @@ export class SelfUpdateManager {
       const childRel = norm ? `${norm}/${entry.name}` : entry.name
       const item = { name: entry.name, type: entry.isDirectory() ? 'dir' : 'file' }
       if (this._isProtected(childRel)) item.protected = true
+      else if (this._isSecurityReadonly(childRel)) item.readonly = true
       return item
     }).slice(0, 500)
     return { path: norm || '.', entries }
@@ -306,6 +346,9 @@ export class SelfUpdateManager {
       supervisor: control?.supervisorPid ?? null,
       service: control?.serviceControl || null,
       controlError: control?.error || null,
+      workspace: this.root,
+      workspaceExists: fs.existsSync(this.root),
+      coreDir: this.coreDir,
       git: this.gitInfo(),
       pending: meta.pending || null,
       lastUpdate: meta.last || null,
@@ -396,6 +439,12 @@ export class SelfUpdateManager {
   }
 
   async _deployVersion(meta) {
+    if (meta.mode !== 'git') {
+      if (!fs.existsSync(this.root)) throw new Error(`源码工作区不存在：${this.root}`)
+      if (!fs.existsSync(path.join(this.coreDir, 'build-release.mjs'))) {
+        throw new Error(`核心构建脚本缺失：${path.join(this.coreDir, 'build-release.mjs')}`)
+      }
+    }
     this._beginPending(meta)
     this.log(`self-update begin: ${meta.mode}${meta.ref ? ' ' + meta.ref : ''} by=${meta.by || '-'}`)
     if (meta.mode === 'git') {
@@ -405,9 +454,9 @@ export class SelfUpdateManager {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-selfupdate-'))
     const out = path.join(tmp, 'release')
     try {
-      // 1) 本地构建（build-release 内部跑 preflight 静态检查）
-      execFileSync(process.execPath, [path.join(this.root, 'scripts', 'build-release.mjs'), out], {
-        cwd: this.root,
+      // 1) 核心自带 build-release 从工作区构建（内部跑 preflight 静态检查；不执行工作区里的构建脚本）
+      execFileSync(process.execPath, [path.join(this.coreDir, 'build-release.mjs'), '--source', this.root, out], {
+        cwd: this.coreDir,
         stdio: 'pipe',
         timeout: 300000,
       })

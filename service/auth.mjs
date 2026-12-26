@@ -157,6 +157,10 @@ export class AuthStore {
     return this.users.find((u) => u.id === record.userId) || null
   }
 
+  getUserById(id) {
+    return this.users.find((u) => u.id === id) || null
+  }
+
   createSession(userId) {
     const token = randomToken()
     this.sessions[sha256(token)] = { userId, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS }

@@ -95,7 +95,7 @@ function createMemoryTagFilter(emit) {
 }
 
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, runStore, approvals, usageStore, emit }) {
+  constructor({ config, root, dataDir, sessions, memory, model, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
@@ -108,6 +108,7 @@ export class ConversationService {
     this.approvals = approvals || null
     this.usageStore = usageStore || null
     this.emit = emit || (() => {})
+    this.getUserRole = typeof getUserRole === 'function' ? getUserRole : () => 'user'
     this.queues = new Map()
     this.useSdk = config.agent.engine !== 'custom' && config.model.provider === 'anthropic'
     this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
@@ -415,6 +416,7 @@ export class ConversationService {
 
               toolResult = await this.tools.execute(call.name, call.args || {}, {
                 userId,
+                role: this.getUserRole(userId),
                 sessionId,
                 sourceDevice,
                 defaultDeviceId: meta.defaultDeviceId || null,
@@ -603,6 +605,7 @@ export class ConversationService {
         config: this.config,
         dataDir: this.dataDir,
         userId,
+        role: this.getUserRole(userId),
         sessionId,
         runId,
         sourceDevice,

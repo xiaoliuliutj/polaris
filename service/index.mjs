@@ -39,7 +39,7 @@ import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
 import { createModelClient } from './core/model.mjs'
-import { SelfUpdateManager } from './core/self-update.mjs'
+import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
 
 const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
@@ -96,14 +96,18 @@ const devices = new DeviceManager({
 })
 const model = createModelClient(config)
 // 自更新管理器（工具执行时才用到 conversation，闭包延迟取）
+// 两层边界：coreDir 是不可变核心（只读调用 build-release）；root 是可写源码工作区（self.write/构建来源）
 let conversationRef = null
+const selfPaths = resolveSelfUpdatePaths({ releaseRoot: ROOT, config })
 const selfUpdate = new SelfUpdateManager({
-  root: ROOT,
+  root: selfPaths.workspace,
+  coreDir: selfPaths.coreDir,
   config,
   dataDir: DATA,
   getConversation: () => conversationRef,
   log: (...args) => console.log('[self-update]', ...args),
 })
+console.log(`[tianshu] self-update workspace=${selfPaths.workspace} core=${selfPaths.coreDir}`)
 try { selfUpdate.reconcileOnBoot() } catch {}
 const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate })
 const conversation = new ConversationService({
@@ -118,6 +122,7 @@ const conversation = new ConversationService({
   runStore,
   approvals,
   usageStore,
+  getUserRole: (userId) => auth.getUserById?.(userId)?.role || 'user',
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
 conversationRef = conversation

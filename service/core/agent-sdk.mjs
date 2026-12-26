@@ -70,6 +70,7 @@ export async function runSdkAgent({
   config,
   dataDir,
   userId,
+  role = 'user',
   sessionId,
   runId,
   sourceDevice,
@@ -92,7 +93,7 @@ export async function runSdkAgent({
     )
   }
 
-  const ctx = { userId, sessionId, runId, sourceDevice, defaultDeviceId, messageId: null }
+  const ctx = { userId, role, sessionId, runId, sourceDevice, defaultDeviceId, messageId: null }
   let toolCalls = 0
   let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let activeSessionId = meta?.agentSessionId || null

@@ -13,8 +13,8 @@ import http from 'node:http'
 import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { computeTreeHash } from './packages/shared/release.mjs'
-import { fetchArtifactRelease, fetchGitRelease } from './scripts/deploy-source.mjs'
+import { computeTreeHash } from './core/release.mjs'
+import { fetchArtifactRelease, fetchGitRelease } from './core/deploy-source.mjs'
 
 const ROOT = import.meta.dirname
 const CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'polaris.config.json'), 'utf8'))
@@ -69,7 +69,7 @@ function releasePath(rel) {
 /** 部署前静态检查：语法/配置/入口。失败拒绝切换。 */
 function runPreflight(target = ROOT) {
   try {
-    const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'preflight.mjs'), '--root', target], {
+    const out = execFileSync(process.execPath, [path.join(ROOT, 'core', 'preflight.mjs'), '--root', target], {
       cwd: ROOT,
       stdio: 'pipe',
       timeout: 120000,
@@ -290,6 +290,7 @@ async function deployFromGit(params = {}) {
       ref: params.ref,
       channel,
       root: ROOT,
+      coreDir: path.join(ROOT, 'core'),
       log: (...args) => log('[supervisor]', ...args),
     })
     const result = await deploy(job.releaseDir)

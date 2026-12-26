@@ -9,7 +9,7 @@
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| **Supervisor** | `supervisor.mjs` | 不可变核心：守护、崩溃重启、deploy/rollback/restart、健康检查、部署前预检 |
+| **Supervisor**（不可变核心） | `supervisor.mjs` + `core/` | 守护、崩溃重启、deploy/rollback/restart、健康检查、部署前预检，以及核心自带的构建/哈希/部署来源工具；不随 release 发布，不可自改 |
 | **Tianshu**（天枢） | `service/` | 云端服务：HTTP + WebSocket，认证、配对、会话、记忆、Claude Code SDK Agent、工具路由、执行会话 |
 | **Tianji**（天玑） | `packages/tianji/` | Windows 执行器：配对、出站长连、fs/exec 工具、执行会话（流式） |
 | **Tianquan**（天权） | `packages/tianquan/` | 控制端：CLI 调试端 + Android 原生 App（Kotlin + Compose，会话/任务/日程/审批/设置/设备） |
