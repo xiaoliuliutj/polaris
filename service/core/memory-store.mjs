@@ -32,7 +32,7 @@ export class MemoryStore {
     return readJsonl(this._file(userId))
   }
 
-  add(userId, { type = 'fact', content, source = null, refs = [] } = {}) {
+  add(userId, { type = 'fact', content, source = null, refs = [], data = undefined } = {}) {
     const text = String(content || '').trim()
     if (!text) return null
     const allowed = TYPE_ORDER.includes(type) ? type : 'fact'
@@ -40,6 +40,7 @@ export class MemoryStore {
     if (existing) {
       existing.lastMentioned = nowIso()
       existing.mentions = (existing.mentions || 1) + 1
+      if (data !== undefined) existing.data = data
       this._rewrite(userId, this.list(userId).map((m) => (m.id === existing.id ? existing : m)))
       return existing
     }
@@ -49,12 +50,23 @@ export class MemoryStore {
       content: text,
       source,
       refs,
+      ...(data !== undefined ? { data } : {}),
       mentions: 1,
       lastMentioned: nowIso(),
       createdAt: nowIso(),
     }
     appendJsonl(this._file(userId), entry)
     return entry
+  }
+
+  /** 用新条目替换满足条件的记忆（保留其他条目顺序）；日程归档用 */
+  replaceWhere(userId, predicate, nextEntries = []) {
+    const rows = this.list(userId)
+    const kept = rows.filter((m) => !predicate(m))
+    const next = [...kept, ...nextEntries]
+    if (JSON.stringify(next) === JSON.stringify(rows)) return false
+    this._rewrite(userId, next)
+    return true
   }
 
   remove(userId, id) {

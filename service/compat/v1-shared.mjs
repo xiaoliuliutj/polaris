@@ -94,6 +94,16 @@ export function mapSchedule(item) {
     status: item.status || 'pending',
     outcome: item.outcome || '',
     reminderSentAt: item.remindedAt || null,
+    estimatedMinutes: Number(item.estimatedMinutes) || null,
+    expectedDoneAt: item.expectedDoneAt || null,
+    autoComplete: !!item.autoComplete,
+    confirmCount: Number(item.confirmCount) || 0,
+    confirmSkipCount: Number(item.confirmSkipCount) || 0,
+    lastConfirmAt: item.lastConfirmAt || null,
+    nextConfirmAt: item.nextConfirmAt || null,
+    confirmSource: item.confirmSource || '',
+    confirmStoppedAt: item.confirmStoppedAt || null,
+    doneAt: item.doneAt || null,
     createdAt: item.createdAt || null,
   }
 }

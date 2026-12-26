@@ -21,6 +21,16 @@ import { appDir } from './paths.mjs'
 import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
 import { kindOfFile } from './media-type.mjs'
+import { prepareState } from './state.mjs'
+import { formatUserContextLine } from './user-context.mjs'
+
+/** 模型输出只有 [SILENT] 控制标记 / 空文本 → 视为静默跳过（定时任务/确认回合用） */
+function isSilentText(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return true
+  const stripped = raw.replace(/\[SILENT(:[^\]]*)?\]/gi, '').replace(/[「」"'\s]/g, '')
+  return !stripped
+}
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -120,7 +130,7 @@ function buildCompactTranscript(rows) {
 }
 
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, contextStore = null, files = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
+  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, contextStore = null, files = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null, scheduleStore = null }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
@@ -137,8 +147,35 @@ export class ConversationService {
     this.usageStore = usageStore || null
     this.emit = emit || (() => {})
     this.getUserRole = typeof getUserRole === 'function' ? getUserRole : () => 'user'
+    this.scheduleStore = scheduleStore
     this.queues = new Map()
     this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
+  }
+
+  /** 每轮注入的内部状态（心情状态机）+ 主人状态（位置/活动/可打扰） */
+  _turnContext(userId, sessionId, { isChat = true, now = new Date() } = {}) {
+    let recentAssistant = []
+    try {
+      recentAssistant = this.sessions.history(userId, sessionId, { limit: 10 })
+        .filter((m) => m.type === 'assistant' && m.text)
+        .slice(-3)
+        .map((m) => m.text)
+    } catch {}
+    let stateLine = ''
+    try {
+      stateLine = prepareState(this.dataDir, userId, { isChat, now, recentAssistant }).line.trim()
+    } catch (err) {
+      console.warn('[state] prepareState failed:', err?.message || err)
+    }
+    let userContextLine = ''
+    try {
+      let schedules = []
+      if (this.scheduleStore) schedules = this.scheduleStore.list(userId, { includeDone: true, includeCancelled: true })
+      userContextLine = formatUserContextLine(this.dataDir, userId, { now, schedules }).trim()
+    } catch (err) {
+      console.warn('[user-context] format failed:', err?.message || err)
+    }
+    return { stateLine, userContextLine }
   }
 
   cancelRun(userId, runId) {
@@ -496,6 +533,7 @@ export class ConversationService {
     const interactiveChannel = channel === 'app' || channel === 'client'
     let voiceText = ''
     const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
+    const ctxInfo = this._turnContext(userId, sessionId, { isChat: interactiveChannel })
 
     const userMessage = this.sessions.append(userId, sessionId, {
       type: 'user',
@@ -567,6 +605,8 @@ export class ConversationService {
           devices: devicesSnap,
           channel,
           voiceReply: voiceReplyOn,
+          stateLine: ctxInfo.stateLine,
+          userContextLine: ctxInfo.userContextLine,
         }) + handoffSuffix
         lastSystem = system
 
@@ -625,7 +665,7 @@ export class ConversationService {
           + (Number(result.usage?.output) || 0)
 
         const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
-        const textOut = cleaned.text
+        const textOut = channel === 'scheduler' && isSilentText(cleaned.text) ? '' : cleaned.text
         if (textOut) {
           finalText = textOut
           if (!streamedDelta) {
@@ -911,6 +951,7 @@ export class ConversationService {
       const voiceReplyOn = this._voiceReplyEnabled(userId)
       const interactiveChannel = channel === 'app' || channel === 'client'
       const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
+      const ctxInfo = this._turnContext(userId, sessionId, { isChat: interactiveChannel })
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
@@ -920,6 +961,8 @@ export class ConversationService {
         devices: this.devices.snapshot(userId),
         channel,
         voiceReply: voiceReplyOn,
+        stateLine: ctxInfo.stateLine,
+        userContextLine: ctxInfo.userContextLine,
       }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
       const attachmentNotes = await this._describeAttachments(userId, attachments, text)
@@ -962,7 +1005,8 @@ export class ConversationService {
       })
 
       const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
-      const split = splitVoiceText(cleaned.text, { hideVoice: voiceReplyOn })
+      const cleanedText = channel === 'scheduler' && isSilentText(cleaned.text) ? '' : cleaned.text
+      const split = splitVoiceText(cleanedText, { hideVoice: voiceReplyOn })
       const voiceText = split.voiceText
       const lastAssistant = this.sessions.append(userId, sessionId, {
         type: 'assistant',
