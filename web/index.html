@@ -5,6 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Polaris</title>
   <link rel="stylesheet" href="/style.css" />
+  <style>
+    /* 消息复制标记：悬停/聚焦时显示，触摸设备常显 */
+    .msg { position: relative; }
+    .msg .msg-copy {
+      position: absolute;
+      top: -9px;
+      right: -9px;
+      border: 1px solid var(--line-strong);
+      background: var(--white);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1;
+      padding: 4px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      opacity: 0;
+      transition: opacity .12s ease, color .12s ease, border-color .12s ease;
+    }
+    .msg:hover .msg-copy,
+    .msg .msg-copy:focus-visible,
+    .msg .msg-copy.copied { opacity: 1; }
+    .msg .msg-copy:hover { color: var(--green); border-color: var(--green-3); }
+    @media (hover: none) { .msg .msg-copy { opacity: .8; } }
+  </style>
 </head>
 <body>
   <div id="login" class="login-shell hidden">
@@ -104,5 +130,90 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
+  <script>
+    /* 消息复制标记：给每条 .msg 加一个「复制」按钮，点击复制消息正文 */
+    (function () {
+      'use strict'
+      var list = document.getElementById('messages')
+      if (!list) return
+
+      function nodeText(node) {
+        if (node.nodeType === 3) return node.nodeValue
+        if (node.nodeType !== 1) return ''
+        var tag = node.tagName
+        if (tag === 'BR') return '\n'
+        if (tag === 'PRE') return node.textContent
+        var out = ''
+        for (var i = 0; i < node.childNodes.length; i++) out += nodeText(node.childNodes[i])
+        return out
+      }
+
+      function messageText(el) {
+        var clone = el.cloneNode(true)
+        var extra = clone.querySelectorAll('.role, .msg-copy')
+        for (var i = 0; i < extra.length; i++) extra[i].remove()
+        return nodeText(clone).trim()
+      }
+
+      function fallbackCopy(text) {
+        var ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        var ok = false
+        try { ok = document.execCommand('copy') } catch (e) {}
+        ta.remove()
+        return ok
+      }
+
+      function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+          return navigator.clipboard.writeText(text).then(
+            function () { return true },
+            function () { return fallbackCopy(text) }
+          )
+        }
+        return Promise.resolve(fallbackCopy(text))
+      }
+
+      function feedback(btn, ok) {
+        btn.textContent = ok ? '已复制' : '复制失败'
+        btn.classList.toggle('copied', ok)
+        clearTimeout(btn._resetTimer)
+        btn._resetTimer = setTimeout(function () {
+          btn.textContent = '复制'
+          btn.classList.remove('copied')
+        }, 1400)
+      }
+
+      function decorate(el) {
+        if (el.querySelector(':scope > .msg-copy')) return
+        var btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'msg-copy'
+        btn.textContent = '复制'
+        btn.title = '复制这条消息'
+        btn.setAttribute('aria-label', '复制这条消息')
+        btn.addEventListener('click', function (ev) {
+          ev.stopPropagation()
+          var text = messageText(el)
+          if (!text) return
+          copyText(text).then(function (ok) { feedback(btn, ok) })
+        })
+        el.appendChild(btn)
+      }
+
+      function scan() {
+        var nodes = list.querySelectorAll('.msg')
+        for (var i = 0; i < nodes.length; i++) decorate(nodes[i])
+      }
+
+      new MutationObserver(scan).observe(list, { childList: true, subtree: true })
+      scan()
+    })()
+  </script>
 </body>
 </html>
