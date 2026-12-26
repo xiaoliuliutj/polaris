@@ -852,11 +852,11 @@ private fun MoodBadge(mood: Double, special: String) {
     val shape = RoundedCornerShape(9.dp)
     Column(
         Modifier
-            .widthIn(min = 92.dp)
+            .widthIn(min = 76.dp)
             .clip(shape)
             .background(Color.White.copy(alpha = 0.05f))
             .border(1.dp, color, shape)
-            .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 3.dp),
+            .padding(start = 7.dp, end = 7.dp, top = 2.dp, bottom = 3.dp),
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(emoji, fontSize = 11.sp)
@@ -866,7 +866,7 @@ private fun MoodBadge(mood: Double, special: String) {
             Text(degree, color = Color(0xFFE8F0EB).copy(alpha = 0.72f), fontSize = 9.5.sp, lineHeight = 13.sp)
         }
         Spacer(Modifier.height(2.dp))
-        Canvas(Modifier.fillMaxWidth().height(7.dp)) {
+        Canvas(Modifier.width(52.dp).height(7.dp)) {
             val trackH = 3.dp.toPx()
             val top = (size.height - trackH) / 2f
             drawRoundRect(

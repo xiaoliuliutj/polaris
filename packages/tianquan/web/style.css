@@ -58,10 +58,10 @@ body { overflow: hidden; }
   display: inline-flex;
   flex-direction: row;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
-  padding: 3px 10px;
+  padding: 2px 8px;
   font-size: 10.5px;
   line-height: 1.25;
   color: #e8f0eb;
@@ -82,9 +82,9 @@ body { overflow: hidden; }
 .mood-badge .mood-label { overflow: hidden; text-overflow: ellipsis; }
 .mood-badge .mood-degree { font-size: 9.5px; opacity: 0.72; font-variant-numeric: tabular-nums; }
 .mood-badge .mood-track {
-  flex: 1 1 48px;
-  min-width: 34px;
-  max-width: 72px;
+  flex: 0 1 42px;
+  min-width: 26px;
+  max-width: 42px;
   position: relative;
   display: block;
   height: 4px;
@@ -124,8 +124,7 @@ body { overflow: hidden; }
 .dot.offline { background: #c25b4d; box-shadow: 0 0 0 3px rgba(194, 91, 77, 0.18); }
 @media (max-width: 520px) {
   #topbar { padding-left: 12px; padding-right: 12px; }
-  .mood-badge { order: 4; flex: 1 1 100%; }
-  .mood-badge .mood-track { max-width: none; }
+  .mood-badge { order: 4; flex: 0 1 auto; }
 }
 
 .context-bar {
