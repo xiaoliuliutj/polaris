@@ -5,12 +5,13 @@
  * 握手：{ type:'hello', deviceId, name, caps, protocol }
  * 工具：call → result
  * 执行：exec.start / exec.* → exec.stdout/stderr/exit
+ * 事件：device_event（手机端通知监听 / 短信到达等主动上报）→ onDeviceEvent 回调
  */
 import { PROTOCOL_VERSION, MSG } from '../../packages/shared/protocol.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachDeviceChannel({ conn, auth, devices, events, config }) {
+export function attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent = null }) {
   let authed = false
   let deviceId = null
   let userId = null
@@ -94,6 +95,26 @@ export function attachDeviceChannel({ conn, auth, devices, events, config }) {
 
     if (msg.type === MSG.RESULT) {
       devices.handleResult(conn, msg)
+      return
+    }
+
+    // 设备主动上报的事件（通知监听 / 短信到达等）：{ type:'device_event', kind, app, package, title, text, at }
+    if (msg.type === MSG.DEVICE_EVENT) {
+      try {
+        devices.touch(conn)
+        if (typeof onDeviceEvent === 'function') {
+          const event = {
+            id: String(msg.id || ''),
+            kind: String(msg.kind || ''),
+            package: String(msg.package || ''),
+            app: String(msg.app || ''),
+            title: String(msg.title || '').slice(0, 200),
+            text: String(msg.text || '').slice(0, 2000),
+            at: Number(msg.at) || Date.now(),
+          }
+          if (event.kind) onDeviceEvent({ userId, deviceId, event })
+        }
+      } catch {}
       return
     }
 

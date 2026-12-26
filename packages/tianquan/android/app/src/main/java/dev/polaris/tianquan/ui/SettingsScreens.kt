@@ -1,8 +1,12 @@
 package dev.polaris.tianquan.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,10 +48,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.native.AppUpdater
 import dev.polaris.tianquan.net.PolarisClient
+import dev.polaris.tianquan.notify.DeviceEventNotificationListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,6 +83,22 @@ fun SettingsScreen(
     var testMode by remember { mutableStateOf(true) }
     var voiceReply by remember { mutableStateOf(false) }
     var notifyOn by remember { mutableStateOf(true) }
+    var listenerAccess by remember { mutableStateOf(DeviceEventNotificationListener.isEnabled(context)) }
+    var smsGranted by remember { mutableStateOf(hasSmsPermissions(context)) }
+    val smsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        smsGranted = hasSmsPermissions(context)
+        if (!smsGranted && result.isNotEmpty()) showToast(context, "短信权限未全部授予")
+    }
+    LaunchedEffect(Unit) {
+        // 从系统设置页返回后自动刷新权限状态（不轮询重组，只在变化时更新）
+        while (true) {
+            delay(1200)
+            val la = DeviceEventNotificationListener.isEnabled(context)
+            if (la != listenerAccess) listenerAccess = la
+            val sg = hasSmsPermissions(context)
+            if (sg != smsGranted) smsGranted = sg
+        }
+    }
     var devices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var models by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var personaContent by remember { mutableStateOf<String?>(null) }
@@ -367,7 +389,9 @@ fun SettingsScreen(
             RowDivider()
             SettingRow("精确闹钟（看门狗）", "—")
             RowDivider()
-            SettingRow("通知监听（票务行程）", "—")
+            SettingRow("通知监听（票务 / 邮件 / 支付通知）", if (listenerAccess) "已开启" else "未开启")
+            RowDivider()
+            SettingRow("短信权限（读取 + 接收）", if (smsGranted) "已授权" else "未授权")
         }
         Spacer(Modifier.height(8.dp))
         val keepaliveButtons: List<Pair<String, () -> Unit>> = listOf(
@@ -381,6 +405,9 @@ fun SettingsScreen(
             "精确闹钟" to { showToast(context, "请到系统设置里允许精确闹钟") },
             "通知使用权" to {
                 openSystem(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            "短信权限" to {
+                smsPermLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
             },
             "应用设置" to {
                 openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
@@ -396,7 +423,7 @@ fun SettingsScreen(
             }
         }
         HintText("一加/ColorOS：允许自启动、关联启动、后台活动；最近任务里锁定 Jarvis。")
-        HintText("开启「通知使用权」后，Jarvis 能自动读取 12306 等 App 的出票通知并同步行程、建提醒。")
+        HintText("开启「通知使用权」后，Polaris 能自动读取 12306 等 App 的出票通知并建行程提醒、邮箱通知触发邮件检查、微信/支付宝/银行 App 支付通知自动记账；授予短信权限后，新到的银行短信会自动记账。")
         GhostButton("发送测试通知", onClick = onSendTestNotification, modifier = Modifier.fillMaxWidth())
 
         /* 语音回复 */
@@ -1020,4 +1047,11 @@ fun PersonaDialog(client: PolarisClient, onDismiss: () -> Unit) {
             })
         }
     }
+}
+
+/** 短信读取 + 接收权限是否都授予（读取给 android_sms 工具用；接收给短信到达 device_event 用） */
+private fun hasSmsPermissions(context: android.content.Context): Boolean {
+    val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+    val receive = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+    return read && receive
 }

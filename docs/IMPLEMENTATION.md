@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -24,6 +24,7 @@
 | 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic，SSE 真流式（`model.stream`） |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | 工具管理 | ✅ 可用 | 内置 + 用户工具（`data/tools/<owner>/<name>` stdio MCP，`_meta` CRUD）+ 外接工具（内置 android-native / mcp / http，`data/external-tools.json`）；provider SPI（`tool-providers/`）；每用户启停/配置 `app/tools.json`；设置页 `/api/v1/tools` 与天权 0.1.19 工具页 |
+| 账本 / 设备被动事件 | ✅ 可用 | `ledger` 工具（summary / list / add / update / delete / budget / chart）；支付通知 / 银行短信 device_event 自动记账（去重合并 + 分类 + 预算提醒）；每月 1 号账本月报；安卓通知监听 + 短信到达 → device_event（天权 0.1.20）；`android_app_status`（android.app.status） |
 | 扩展系统工具 | ✅ 可用 | 天气 `weather_query`、高德 `amap`、日历/节日 `cn_calendar` / `festival_query`、笔记 `notes.add/read/task_done`、文件生成 `file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`、表情包 `abstract_image` + 表情库（个人/家庭共享）、`image_understand` / `video_understand`、`email`（IMAP）；天玑桌面设备工具（仅 owner） |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式；桌面工具 screenshot / mouse_control / keyboard_control / input_session / browser_control（Windows） |
 | 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
@@ -215,7 +216,7 @@ registry.execute(name, args, ctx)   // → { ok, data }
 - 状态/上下文/日程工具（local）：`state`（心情状态机 event/set/get/reload）、`user_context`（主人状态 get/update）、`schedule.add / schedule.list / schedule.update / schedule.delete`（登记在传了 `scheduleStore` 时）
 - `_meta` 工具管理（local）：`action` = `list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool`
   - 用户工具：`data/tools/<ownerId>/<name>/{manifest.json,index.mjs}`（完整 stdio MCP server；创建/更新时 `node --check` 语法检查 + MCP 客户端拉取 `inputSchema` 存入 manifest）；所有用户可用，只有创建者或 owner/main 可改删；`access=owner` 仅主人可用；工具名全局唯一（不能与系统/外接工具重名）
-  - 外接工具：内置 `android_location / android_alarm / android_sms / android_notification`（已接入设备通道）+ `android_app_status`（待接入 available:false）；自定义 `provider=mcp`（stdio 命令或 Streamable HTTP，创建/更新时发现 `impl.tool` 与 `inputSchema`）或 `provider=http`（`url/method/headers/query/body/timeoutMs`，支持 `{{args.x}}` / `{{config.x}}` 占位符，非 2xx 转工具错误）；定义存 `data/external-tools.json`（0600，只存覆盖/新增）；只有 owner/main 可管理，普通用户只能在设置里启停
+  - 外接工具：内置 `android_location / android_alarm / android_sms / android_notification / android_app_status`（已接入设备通道）；自定义 `provider=mcp`（stdio 命令或 Streamable HTTP，创建/更新时发现 `impl.tool` 与 `inputSchema`）或 `provider=http`（`url/method/headers/query/body/timeoutMs`，支持 `{{args.x}}` / `{{config.x}}` 占位符，非 2xx 转工具错误）；定义存 `data/external-tools.json`（0600，只存覆盖/新增）；只有 owner/main 可管理，普通用户只能在设置里启停
   - provider 注册表（SPI）：`service/core/tool-providers/`，按 `def.provider` 分发执行（`local-mcp` / `android-native` / `mcp` / `http`）；新增 provider 只加模块并登记
   - 每用户启停/配置：`data/users/<uid>/app/tools.json`（0600）`{ enabled, config, secrets }`；用户工具执行时 `config+secrets` 合并为 `POLARIS_TOOL_CONFIG` 传给子进程；子进程环境剔除父进程敏感变量，注入 `POLARIS_USER_ID/PRINCIPAL_ID/ROLE/DATA_DIR/USER_DIR/TOOL_OWNER_ID`
   - `schemas/hints` 按用户启停 + `access=owner` 过滤；`execute` 对已停用/待接入/仅主人工具分别拒绝（`TOOL_DENIED` / `TOOL_EXEC_FAILED` / `AUTH_FORBIDDEN`）
@@ -225,6 +226,9 @@ registry.execute(name, args, ctx)   // → { ok, data }
   - `abstract_image` 生成仅 owner/main；个人表情库 `data/users/<uid>/stickers/`、家庭共享库 `data/shared-stickers/`（疑似个人信息强制私有）
   - `video_understand` 用 ffmpeg/ffprobe（`POLARIS_FFMPEG_DIR` → `/opt/polaris/tools/ffmpeg/bin` → PATH），抽帧后多图请求 `config.multimodal.videoUnderstanding`；对话入站视频附件也会自动走同一流程
   - 设备工具新增（仅 owner，需天玑 PC 执行器在线）：`screenshot`、`mouse_control`、`keyboard_control`、`input_session`、`browser_control`；截图/浏览器 shot 返回的 `imageBase64` 由服务端转存为用户文件并作为图片消息发出（`_postProcessDeviceMedia`），返回的 `fileId` 可直接给 `image_understand`
+- 账本工具（local，批次 4）：`ledger`（summary / list / add / update / delete / budget / chart）；chart 用 `@napi-rs/canvas` 生成 PNG 并作为图片消息发回；账本存 `data/users/<uid>/app/ledger.json`（LedgerStore）
+- device_event 路由（批次 4）：`service/channels/device.mjs` 收 `device_event` → `service/core/device-events.mjs`：`sms_received` / `payment_notification` → `notify-ledger.mjs` 自动记账（出行类 / 超预算才投递提醒）；`ticket_notification` / `email_notification` → 走对话回合（channel=device-event，[SILENT] 不投递）
+- 账本月报（批次 4）：`Scheduler.checkLedgerMonthlyBrief` 每月 1 号 10:00 后生成上月简报（delivery kind=ledger-monthly；`lastBriefMonth` 防重复；上月没账目跳过）
 - 新增工具：登记 schema +（local handler / device 能力名 / provider）
 
 ### 3.3 设备路由（service/core/devices.mjs）
@@ -477,6 +481,7 @@ computeTreeHash(releaseDir)     // core/release.mjs（核心自带；不依赖 p
 认证：`auth`（设备令牌）→ `hello`（deviceId/name/caps/platform/protocol）→ 心跳 10s。
 
 - 服务端 → 设备：`call`、`exec.start/write/cancel/status`
+- 设备 → 服务端：`device_event`（通知监听 / 短信到达上报：`{ type:"device_event", id, kind, package, app, title, text, at }`）
 - 设备 → 服务端：`result`、`exec.started/stdout/stderr/exit/status`
 
 ### 4.3 REST
@@ -597,7 +602,7 @@ data/
     user-context.json     # 主人状态（位置/活动/作息）
     delivery.json
     files/{index.json,inbox,outbox,sent,screenshots}/
-    app/{settings.json,models.json,tools.json,usage/}   # tools.json: 每用户启停/配置/密钥（0600）
+    app/{settings.json,models.json,tools.json,ledger.json,usage/}   # tools.json: 每用户启停/配置/密钥（0600）；ledger.json: 账本（entries/recentEvents/budget/lastBriefMonth）
     notes/                # 每用户笔记（tasks.md / schedule.md / <tag>.md）
     stickers/             # 个人表情库（index.json + sb_*.png，永久保留）
     files/video-frames/   # 视频理解抽帧（7 天 / 最近 30 批清理）
@@ -798,6 +803,18 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 批次 4：账本工具 + 自动记账 / 月报 + 安卓被动事件（通知监听 / 短信 device_event）
+
+- 新增 `service/core/notify-ledger.mjs`：解析支付通知/银行短信（金额/方向/商户/渠道/用途分类）、同来源 2 分钟去重、跨来源 5 分钟合并、预算超支每月只提醒一次；手动补录/修改/删除/筛选/预算/月报文本
+- 新增 `service/core/ledger-chart.mjs`：@napi-rs/canvas 渲染账单 PNG（分类环形图 + 近 6 月趋势 + 预算进度）
+- `tools.mjs` 注册 `ledger` 工具（summary / list / add / update / delete / budget / chart；chart 作为图片消息发回）；`tool-catalog.mjs` 补 `ledger` 元数据
+- `packages/shared/protocol.mjs` 新增 `device_event`；`service/channels/device.mjs` 收到 device_event 交给 `onDeviceEvent` 回调
+- 新增 `service/core/device-events.mjs`：sms_received / payment_notification → 自动记账（投递出行/预算提醒）；ticket_notification → 对话回合自动建行程提醒；email_notification → 对话回合检查新邮件（[SILENT] 不投递）
+- `scheduler.mjs` 新增 `checkLedgerMonthlyBrief`：每月 1 号 10:00 后发上月账本月报（delivery kind=ledger-monthly；lastBriefMonth 防重复；上月没账目跳过）
+- `external-tools.mjs`：`android_app_status` 接入（available:true，设备工具 android.app.status）
+- 天权安卓 0.1.20（versionCode 21）：新增 `DeviceEventNotificationListener`（票务/邮件/支付通知监听）、`SmsPushReceiver`（短信到达）、`DeviceEvents` 队列（断线留存、hello_ack 补发）；`DeviceClient.sendDeviceEvent` + `android.app.status`；设置页显示通知使用权/短信权限状态并可申请短信权限；DeviceClient 合并为应用级单实例
+- 冒烟：`scripts/smoke-notify-ledger.mjs` 51 项；`smoke-tools-manage` / `smoke-app-v1` 随 android_app_status 接入更新断言
 
 ### 2026-12-26 部署与字体修复（批次 3 收尾）
 
