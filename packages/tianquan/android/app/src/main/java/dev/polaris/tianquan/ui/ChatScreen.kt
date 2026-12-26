@@ -614,26 +614,30 @@ private fun ChatTopBar(
                 .clickable { showContextDialog = true },
         ) {
             if (contextData == null) {
-                Row(Modifier.fillMaxSize()) {
-                    Spacer(Modifier.weight(3f))
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0x8CF2EFE4)))
-                    Spacer(Modifier.weight(1f))
-                }
+                // 空状态：只有轨道和下面的 75% 阈值线
             } else {
                 val denom = if (contextData.maxTokens > 0) contextData.maxTokens.toFloat() else maxOf(contextData.totalTokens, 1).toFloat()
                 val used = contextData.visible.sumOf { it.tokens }
                 val freeWeight = if (contextData.maxTokens > 0) maxOf(denom - used, 0f) else 0f
                 Row(Modifier.fillMaxSize()) {
                     contextData.visible.forEach { item ->
+                        // 各段和空闲都用同一单位（token 数）作权重；空闲权重如果没换算成同一单位，
+                        // 会把彩色段挤成 0 宽，整条就只剩轨道背景（空白）
                         Box(
                             Modifier
-                                .weight(maxOf(item.tokens, 1).toFloat() / denom)
+                                .weight(maxOf(item.tokens, 1).toFloat())
                                 .fillMaxHeight()
                                 .background(item.color),
                         )
                     }
                     if (freeWeight > 0f) Spacer(Modifier.weight(freeWeight))
                 }
+            }
+            // 75% 压缩阈值线（对齐 /app/ 前端 .context-threshold，有数据/空状态都显示）
+            Row(Modifier.fillMaxSize()) {
+                Spacer(Modifier.weight(3f))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0x8CF2EFE4)))
+                Spacer(Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(3.dp))
