@@ -257,6 +257,9 @@ try {
   check('gitInfo 返回分支/提交', gi.branch === 'main' && gi.commit?.length >= 7 && gi.dirtyCount === 0, JSON.stringify(gi))
   const chk = manager.check()
   check('self.check 已同步 → upToDate', chk.upToDate === true && chk.ref === 'main' && chk.local === chk.remote, JSON.stringify(chk))
+  const gitDefault = await manager.requestUpdate({ action: 'deploy', mode: 'git', by: 'u1' })
+  const gitDefaultReq = requests.filter((r) => r.url === '/deployFromGit').pop()
+  check('git 模式不传 ref → 默认当前分支 main', gitDefault.ok === true && gitDefaultReq?.body?.ref === 'main', JSON.stringify(gitDefaultReq?.body))
   // 另起一个 clone 推一条新提交，本地应看到落后
   const other = path.join(tmp, 'other')
   execFileSync('git', ['clone', '-b', 'main', bare, other], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })

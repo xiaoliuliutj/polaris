@@ -445,10 +445,17 @@ export class SelfUpdateManager {
         throw new Error(`核心构建脚本缺失：${path.join(this.coreDir, 'build-release.mjs')}`)
       }
     }
-    this._beginPending(meta)
-    this.log(`self-update begin: ${meta.mode}${meta.ref ? ' ' + meta.ref : ''} by=${meta.by || '-'}`)
-    if (meta.mode === 'git') {
-      const res = await this._control('POST', '/deployFromGit', meta.ref ? { ref: meta.ref } : {}, 900000)
+    // git 模式未指定 ref 时默认用源码工作区当前分支（避免落到配置里的 stable 通道/旧 main）
+    let gitRef = meta.ref || ''
+    if (meta.mode === 'git' && !gitRef) {
+      const info = this.gitInfo()
+      if (info.branch && info.branch !== 'HEAD') gitRef = info.branch
+    }
+    const effective = { ...meta, ref: gitRef || null }
+    this._beginPending(effective)
+    this.log(`self-update begin: ${effective.mode}${gitRef ? ' ' + gitRef : ''} by=${effective.by || '-'}`)
+    if (effective.mode === 'git') {
+      const res = await this._control('POST', '/deployFromGit', gitRef ? { ref: gitRef } : {}, 900000)
       return { ok: true, ...res }
     }
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-selfupdate-'))

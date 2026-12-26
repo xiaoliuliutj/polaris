@@ -349,8 +349,8 @@ computeTreeHash(releaseDir)     // core/release.mjs（核心自带；不依赖 p
 - 工具（local，登记在 `tools.mjs`，全部 `ownerOnly: true`，非 owner 调用报 `AUTH_FORBIDDEN`；ctx.role 由 `conversation.mjs` 经 `auth.getUserById` 注入，custom/SDK 两条链路一致）：
   - `self.status` / `self.check` / `self.list` / `self.read`：只读；`self.check` 在 workspace 用 `git ls-remote` 看远端分支是否领先本地
   - `self.write`：改工作区源码，只允许 `service/`、`packages/`、`web/`、`docs/`；`core/`、`scripts/`、`supervisor.mjs`、`polaris.mjs`、`package.json`、`polaris.config.json`、`.env`、`data/`、`releases/`、`logs/`、`config/` 拒绝写入；安全层只读名单 `service/auth.mjs`、`service/core/approvals.mjs`、`service/core/self-update.mjs` 拒绝写入；支持 `expectedHash` 乐观锁
-  - `self.update`：`action=deploy|rollback`、`mode=local|git`、`ref`；`self.write` 与 `self.update` 带内置 `approval: true`，即使没写进 `agent.requireApprovalTools` 也强制走审批（`tools.requiresApproval` 在 custom 与 SDK 两条工具循环里都生效）
-- 生效链路：`mode=local` → 核心 `core/build-release.mjs --source <workspace>`（内含 preflight）→ supervisor `deploy(dir)`（manifest treeHash 校验 → 预检 → `svc.drain` → 重启 → 健康检查 → 失败自动回滚）；`mode=git` → supervisor `deployFromGit { ref }`（核心自带构建）；`rollback` → supervisor `rollback`
+  - `self.update`：`action=deploy|rollback`、`mode=local|git`、`ref`（mode=git 不传 ref 时默认用工作区当前分支）；`self.write` 与 `self.update` 带内置 `approval: true`，即使没写进 `agent.requireApprovalTools` 也强制走审批（`tools.requiresApproval` 在 custom 与 SDK 两条工具循环里都生效）
+- 生效链路：`mode=local` → 核心 `core/build-release.mjs --source <workspace>`（内含 preflight）→ supervisor `deploy(dir)`（manifest treeHash 校验 → 预检 → `svc.drain` → 重启 → 健康检查 → 失败自动回滚）；`mode=git` → supervisor `deployFromGit { ref }`（核心自带构建；ref 缺省取工作区当前分支，不落到配置的 stable 通道）；`rollback` → supervisor `rollback`
 - 时机：在对话回合里调用 `self.update` 时不在回合中间部署，挂到 `conversation.onRunFinished(runId)` 上，等本轮回复落盘、`activeRuns=0` 后再调 supervisor（对应 Jarvis restart 工具等当前回合结束再重启）
 - 记录：更新前写 `data/self-update.json` 的 `pending`；新版本重启后 `reconcileOnBoot()` 读取 `data/events.jsonl` 的 `deploy_ok / deploy_failed / deploy_rollback / rollback` 归档成 `last`
 - 边界：核心（`core/`、supervisor、scripts、配置）只读且不随 release 发布；`self.write` 拒绝核心与安全层；部署机 systemd 单元用 `ReadOnlyPaths` 对核心文件做系统层只读兜底

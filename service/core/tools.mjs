@@ -136,7 +136,7 @@ export class ToolRegistry {
       {
         action: { type: 'string', enum: ['deploy', 'rollback'], description: '默认 deploy' },
         mode: { type: 'string', enum: ['local', 'git'], description: 'deploy 的来源：local=当前项目源码重建（默认），git=从 git 拉取' },
-        ref: { type: 'string', description: 'mode=git 时的分支或标签名，如 main' },
+        ref: { type: 'string', description: 'mode=git 时的分支或标签名；不填默认源码工作区当前分支' },
       },
       [],
       async (args, ctx) => su.requestUpdate({
