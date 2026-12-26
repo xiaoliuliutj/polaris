@@ -17,6 +17,8 @@ import { attachWebSocket } from './ws-server.mjs'
 import { createHttpHandler } from './http-api.mjs'
 import { attachClientChannel } from './channels/client.mjs'
 import { attachDeviceChannel } from './channels/device.mjs'
+import { createV1Handler } from './compat/v1-http.mjs'
+import { attachV1Channel } from './compat/v1-ws.mjs'
 import { connectControl } from './control-client.mjs'
 import { SessionStore } from './core/session-store.mjs'
 import { MemoryStore } from './core/memory-store.mjs'
@@ -147,6 +149,24 @@ const controlClient = connectControl({
   onDrain: drain,
 })
 
+const v1 = createV1Handler({
+  config,
+  dataDir: DATA,
+  runtime,
+  version,
+  auth,
+  sessions,
+  runStore,
+  scheduleStore,
+  cronStore,
+  approvals,
+  files,
+  usageStore,
+  conversation,
+  devices,
+  tools,
+})
+
 const handler = createHttpHandler({
   config,
   dataDir: DATA,
@@ -168,11 +188,17 @@ const handler = createHttpHandler({
   usageStore,
   conversation,
   devices,
+  v1,
 })
 const server = http.createServer(handler)
 
 attachWebSocket(server, { path: '/ws/client' }, (conn) => {
   attachClientChannel({ conn, auth, events, sessions, devices, conversation, config, scheduler, approvals, runtime })
+})
+
+// /ws：Jarvis App 前端通道（token 在 query 里；事件形状按 /app/ 前端）
+attachWebSocket(server, { path: '/ws' }, (conn, req) => {
+  attachV1Channel({ conn, req, auth, events, runStore, approvals })
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {

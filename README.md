@@ -14,6 +14,7 @@
 | **Tianji**（天玑） | `packages/tianji/` | Windows 执行器：配对、出站长连、fs/exec 工具、执行会话（流式） |
 | **Tianquan**（天权） | `packages/tianquan/` | 控制端：CLI 调试端 + Android 原生 App（Kotlin + Compose，会话/任务/日程/审批/设置/设备） |
 | **PC Web** | `web/` | 浏览器控制台：会话、任务、日程、文件、审批 |
+| **App 前端** | `packages/tianquan/web/` → `/app/` | 拷自 Jarvis App 的前端页面；经 `service/compat/` 的 v1 适配层（`/api/v1/*` + `/ws`）对接北极星 |
 | 共享协议 | `packages/shared/` | 协议、错误模型、配置、ID |
 
 ## 快速开始
@@ -26,7 +27,7 @@ node polaris.mjs status
 # 2. 首次初始化 owner（仅本机）
 node packages/tianquan/cli.mjs setup owner <密码>
 
-# 3. 聊天（也可以用浏览器打开 http://127.0.0.1:17780）
+# 3. 聊天（也可以用浏览器打开 http://127.0.0.1:17780 或 App 前端 http://127.0.0.1:17780/app/）
 node packages/tianquan/cli.mjs chat "你好，Polaris"
 node packages/tianquan/cli.mjs history 20
 

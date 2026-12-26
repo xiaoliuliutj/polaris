@@ -144,10 +144,13 @@ class WSConn {
     this._sendFrame(0x1, Buffer.from(String(text), 'utf8'))
   }
 
-  close() {
+  close(code = 1000) {
     if (this.closed) return
     try {
-      this._sendFrame(0x8, Buffer.alloc(0))
+      // 带 2 字节状态码的 close 帧（如 4401 登录失效），客户端能在 onclose 里读到 event.code
+      const payload = Buffer.alloc(2)
+      payload.writeUInt16BE(Number(code) || 1000, 0)
+      this._sendFrame(0x8, payload)
       this.socket.end()
     } catch {}
     this._closed()

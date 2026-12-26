@@ -95,6 +95,7 @@ export class ScheduleStore {
     }
     if (patch.notes !== undefined) item.notes = String(patch.notes)
     if (patch.outcome !== undefined) item.outcome = String(patch.outcome)
+    if (patch.priority !== undefined) item.priority = String(patch.priority || 'normal')
     if (patch.status !== undefined) item.status = patch.status
     this._write(userId, data)
     return item

@@ -49,7 +49,7 @@ export class CronStore {
     return this._read(userId).items.find((item) => item.id === id) || null
   }
 
-  create(userId, { id = null, prompt, schedule, enabled = true } = {}) {
+  create(userId, { id = null, prompt, summary = '', schedule, enabled = true } = {}) {
     const text = String(prompt || '').trim()
     if (!text) throw new Error('定时任务 prompt 不能为空')
     if (!schedule || !['daily', 'weekly', 'every'].includes(schedule.type)) {
@@ -58,6 +58,7 @@ export class CronStore {
     const item = {
       id: id || newId('cron'),
       prompt: text,
+      summary: String(summary || '').trim().slice(0, 80),
       enabled: !!enabled,
       schedule: { ...schedule },
       nextRunAt: computeNextRun(schedule, new Date(), this.timezone),
@@ -77,6 +78,7 @@ export class CronStore {
     const item = data.items.find((row) => row.id === id)
     if (!item) return null
     if (patch.prompt !== undefined) item.prompt = String(patch.prompt)
+    if (patch.summary !== undefined) item.summary = String(patch.summary || '').trim().slice(0, 80)
     if (patch.enabled !== undefined) item.enabled = !!patch.enabled
     if (patch.schedule !== undefined) {
       item.schedule = { ...patch.schedule }

@@ -1,10 +1,15 @@
 /**
  * 客户端事件广播（按 userId 隔离）
  * 事件格式：{ type, ...data, ts }
+ *
+ * 两条分发路径：
+ *   - clients：WS 连接（add/remove），emit 时发 JSON 帧，计入 hasClients（影响 delivery 投递语义）
+ *   - listeners：进程内订阅（on/off，协议适配层用），emit 时回调事件对象，不改变 hasClients
  */
 export class EventHub {
   constructor() {
     this.clients = new Map() // userId -> Set<ws>
+    this.listeners = new Map() // userId -> Set<fn>
   }
 
   add(userId, ws) {
@@ -19,6 +24,19 @@ export class EventHub {
     if (!set.size) this.clients.delete(userId)
   }
 
+  on(userId, fn) {
+    if (!this.listeners.has(userId)) this.listeners.set(userId, new Set())
+    this.listeners.get(userId).add(fn)
+    return () => this.off(userId, fn)
+  }
+
+  off(userId, fn) {
+    const set = this.listeners.get(userId)
+    if (!set) return
+    set.delete(fn)
+    if (!set.size) this.listeners.delete(userId)
+  }
+
   send(ws, type, data = {}) {
     try {
       ws.send(JSON.stringify({ type, ...data, ts: Date.now() }))
@@ -26,11 +44,19 @@ export class EventHub {
   }
 
   emit(userId, type, data = {}) {
+    const event = { type, ...data, ts: Date.now() }
     const set = this.clients.get(userId)
-    if (!set?.size) return
-    const payload = JSON.stringify({ type, ...data, ts: Date.now() })
-    for (const ws of set) {
-      try { ws.send(payload) } catch {}
+    if (set?.size) {
+      const payload = JSON.stringify(event)
+      for (const ws of set) {
+        try { ws.send(payload) } catch {}
+      }
+    }
+    const listeners = this.listeners.get(userId)
+    if (listeners?.size) {
+      for (const fn of listeners) {
+        try { fn(event) } catch {}
+      }
     }
   }
 

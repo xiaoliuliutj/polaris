@@ -124,6 +124,21 @@ export class ConversationService {
     return this.activeRuns.size
   }
 
+  /** 当前用户在执行的回合（同一会话串行，最多一个）：协议适配层查「进行中」状态与打断用 */
+  activeRun(userId) {
+    for (const [runId, active] of this.activeRuns) {
+      if (active.userId === userId) {
+        return {
+          runId,
+          sessionId: active.sessionId,
+          startedAt: active.startedAt,
+          instruction: active.instruction,
+        }
+      }
+    }
+    return null
+  }
+
   getActiveRun(userId, runId) {
     const active = this.activeRuns.get(runId)
     if (!active || active.userId !== userId) return null
@@ -198,7 +213,7 @@ export class ConversationService {
     return this._runCustomTurn(input)
   }
 
-  async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
+  async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
         sessionId,
@@ -217,6 +232,7 @@ export class ConversationService {
       text: String(text || ''),
       messageId: messageId || null,
       sourceDevice: sourceDevice || null,
+      attachments: Array.isArray(attachments) ? attachments : [],
     })
 
     this.emit(userId, 'turn.started', {
@@ -534,7 +550,7 @@ export class ConversationService {
     }
   }
 
-  async _runSdkTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client' }) {
+  async _runSdkTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
         sessionId,
@@ -553,6 +569,7 @@ export class ConversationService {
       text: String(text || ''),
       messageId: messageId || null,
       sourceDevice: sourceDevice || null,
+      attachments: Array.isArray(attachments) ? attachments : [],
     })
 
     this.emit(userId, 'turn.started', { runId, traceId, sessionId, message: userMessage })

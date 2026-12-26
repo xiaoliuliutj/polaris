@@ -89,6 +89,7 @@ export function createHttpHandler({
   usageStore,
   conversation,
   devices,
+  v1,
 }) {
   return async function handler(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
@@ -136,6 +137,12 @@ export function createHttpHandler({
         res.writeHead(204)
         res.end()
         return
+      }
+
+      // ---- Jarvis App v1 适配层（/app/ 前端说 /api/v1/* 与 /api/file/*）----
+      if (v1 && (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/') || url.pathname.startsWith('/api/file/'))) {
+        const handled = await v1(req, res, url)
+        if (handled) return
       }
 
       if (route === 'GET /health') {

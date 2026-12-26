@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新；2026-12-26 App v1 适配）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -32,6 +32,7 @@
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
+| App v1 适配（`/app/`） | ✅ 可用 | 拷自 Jarvis App 的前端（`packages/tianquan/web`）；`service/compat/` 提供 `/api/v1/*` 与 `/ws` 适配，登录/会话/流式回复/审批/日程/定时/用量/附件 |
 | CLI 控制端 | ✅ 可用 | 登录/配对/聊天/历史/记忆/日程/任务/审批/定时任务 |
 | Android 天权 | 🧱 可编译骨架 | Compose 五页、设备配对、原生工具、前台服务托管 WS/DeviceClient；本机未编译 |
 | Jarvis 数据迁移 | ✅ 可用 | 会话/记忆/人设/日程/定时任务/文件/设置，支持 dry-run |
@@ -56,6 +57,10 @@ polaris/
 │  ├─ channels/
 │  │  ├─ client.mjs            # /ws/client 控制器通道
 │  │  └─ device.mjs            # /ws/device 设备通道
+│  ├─ compat/                  # Jarvis App v1 适配层（/app/ 前端）
+│  │  ├─ v1-http.mjs           # /api/v1/*、/api/file/* 路由
+│  │  ├─ v1-ws.mjs             # /ws 前端通道（token 在 query；事件名照 Jarvis App）
+│  │  └─ v1-shared.mjs         # 消息/审批/日程/定时任务映射
 │  └─ core/
 │     ├─ paths.mjs             # 用户数据路径唯一事实源
 │     ├─ json-store.mjs        # 原子 JSON / JSONL 工具
@@ -90,7 +95,8 @@ polaris/
 │  │  └─ exec.mjs              # 长时执行会话（stdin/取消/超时/流式）
 │  └─ tianquan/
 │     ├─ cli.mjs               # 控制端 CLI（调试/验收用）
-│     └─ android/              # Kotlin + Compose 原生 App（会话/任务/日程/审批/设置/设备）
+│     ├─ android/              # Kotlin + Compose 原生 App（会话/任务/日程/审批/设置/设备）
+│     └─ web/                  # Jarvis App 前端拷贝（/app/ 静态托管）
 ├─ web/                        # PC Web 控制台（零依赖）
 │  ├─ index.html
 │  ├─ app.js
@@ -102,6 +108,7 @@ polaris/
 │  ├─ smoke-scheduler.mjs      # 日程/定时任务/Run/Task 冒烟
 │  ├─ smoke-approval.mjs       # 工具审批冒烟
 │  ├─ smoke-files.mjs          # 文件通道冒烟
+│  ├─ smoke-app-v1.mjs         # /app/ 前端 v1 接口适配冒烟
 │  ├─ build-release.mjs        # 组装可部署 release
 │  └─ import-jarvis.mjs        # Jarvis 存量数据迁移
 ├─ config/                     # 示例规则；真实凭证不入库
@@ -423,6 +430,43 @@ computeTreeHash(releaseDir)     // packages/shared/release.mjs
 
 响应统一信封：成功 `{ ok:true, data }`；失败 `{ ok:false, error:{ code,message,details?,retryable?,traceId? } }`。
 
+### 4.4 Jarvis App v1 适配（`/app/` 前端专用）
+
+`/app/` 前端拷贝自 Jarvis App（`packages/tianquan/web/`），请求 `/api/v1/*` 与 `/ws`。
+适配层在 `service/compat/`，只读/写 Polaris core 服务，**不改变上面 4.1–4.3 的原生协议**。
+v1 的失败响应是 `{ ok:false, error:<文案> }`（前端直接显示 `error` 字符串），成功时字段铺在顶层。
+
+**WS `/ws?token=<token>&device=<deviceId>`**（浏览器 WS 不能带 header，token 放 query；无效 token 以 4401 关闭）
+
+- 服务端 → 客户端：`hello {clientId, owner}`、`turn_status {state: thinking|tool|writing|done, tool?, since?}`、
+  `approval_request {approval}`、`assistant {id, text, timestamp, tag?, cronSummary?}`、`error {text}`
+- 客户端 → 服务端：`ping` → `pong`；发消息、审批决策走 REST
+- 实现：进程内 `events.on(userId)` 订阅 EventHub（不注册进 `clients`，不影响原生 `delivery` 投递语义），
+  把 `turn.started/tool.call/tool.result/text.delta/approval.request/turn.finished/turn.failed` 翻成上面的 v1 事件；
+  `turn.finished` 的助手消息以 `assistant` 整段下发（v1 前端不做 delta 渲染）
+
+**REST `/api/v1/*` 路由**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/auth/login` `/register` `/logout` | 登录返回 `tokenId`；注册需邀请码（`invite`/`code`） |
+| GET/PUT | `/api/v1/me` | 当前用户（`owner`、`nickname`、`testMode`）；PUT 改昵称 |
+| GET | `/api/v1/session/current` | 最近 80 条（过滤 tool 消息）+ `cursor`、`oldestSeq`、`hasMore`、`running`、`owner` |
+| GET | `/api/v1/session/history?before=&limit=` | 更早消息（`seq < before`） |
+| GET | `/api/v1/sync?after=&limit=` | 增量同步（`seq > after`）+ `cursor` |
+| POST | `/api/v1/session/message` | `{text, attachmentIds, clientMessageId}` → `conversation.runTurn`（`clientMessageId` 作 `messageId` 幂等） |
+| POST | `/api/v1/session/interrupt` | 打断当前用户进行中的回合（无进行中 → 409） |
+| POST | `/api/v1/session/compact` `/api/v1/read`、GET `/api/v1/context` | 压缩明确报不支持；已读 no-op；上下文返回 `null` |
+| POST | `/api/v1/upload`、GET `/api/v1/media/:id`、`/api/file/:id`、`/api/v1/file/:id/preview` | 附件上传（`X-File-Name`）与媒体读取（header 或 query token） |
+| GET/PUT | `/api/v1/settings`、GET/PUT `/api/v1/persona`、GET `/api/v1/mood`、GET `/api/v1/devices`、GET `/api/v1/app/version` | 设置/人设读写同 core 文件；心情中性值；设备并入配对表与在线表 |
+| GET | `/api/v1/admin/approvals`、POST `/api/v1/admin/approvals/:id/decide` | 待审批列表与决策（`decision: allow|deny`） |
+| GET | `/api/v1/tasks`、POST `/api/v1/schedules`、PUT/DELETE `/api/v1/schedules/:id`、POST `/api/v1/crons`、PUT/DELETE `/api/v1/crons/:id`、GET `/api/v1/crons/:id/archive` | 应用页：日程与定时任务（v1 的 `{hour,minute}` / `{dayOfWeek,hour,minute}` 映射到 Polaris 的 daily/weekly/every；`at`/`idleHours`/`dayOfMonth` 明确报不支持） |
+| GET | `/api/v1/ledger` | 空月（Polaris 暂无账本） |
+| GET/PUT | `/api/v1/usage/pricing`、GET `/api/v1/usage/summary` `/messages` `/message` | 由 `usage-store` 按月文件聚合；价格存 `app/pricing.json`（按每 1M token，CNY/USD） |
+| GET | `/api/v1/tools`、`/api/v1/tools/:id` | 只读展示 Polaris 内置工具（PUT 明确拒绝对内置工具启停） |
+
+未覆盖（前端会显示空/弱化）：上下文彩条、压缩上下文、网页管理模型、账本、定时任务一次性/空闲/每月规则。
+
 ---
 
 ## 5. 数据布局
@@ -644,6 +688,17 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 App v1 接口适配（`/app/` 前端）
+
+- 新增 `service/compat/`：`v1-http.mjs`（`/api/v1/*`、`/api/file/*`）、`v1-ws.mjs`（`/ws?token=`）、`v1-shared.mjs`（消息/审批/日程/定时任务映射）
+- `/app/`（`packages/tianquan/web`，拷自 Jarvis App 前端）可登录、拉会话、发消息、收 `assistant`、看审批弹窗、管日程/定时任务、查用量、上传附件
+- `EventHub` 增加进程内订阅 `on/off`（不计入 `clients`，不影响 `delivery` 投递语义）
+- `ConversationService` 增加 `activeRun(userId)`；`runTurn` 支持 `attachments` 落盘到用户消息
+- `ws-server` 的 `close(code)` 可带关闭码（v1 无效 token → 4401）
+- `cron-store` 支持 `summary` 字段；`schedule-store.update` 支持 `priority`
+- `build-release` 的 COPY 加入 `packages/tianquan/web`（否则 release 部署后 `/app/` 404）
+- 新增 `scripts/smoke-app-v1.mjs`（`npm run smoke:app-v1`，64 项）；`/app/` 页面已用无头浏览器实测登录/发消息/审批/刷新恢复
 
 ### 2026-12-26 批次 1（流式 / 审批持久化 / 时区 / 部署来源）
 

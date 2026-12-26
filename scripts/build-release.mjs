@@ -21,6 +21,7 @@ const COPY = [
   'service',
   'packages/tianji',
   'packages/shared',
+  'packages/tianquan/web',
   'web',
   'package.json',
   'polaris.config.example.json',
