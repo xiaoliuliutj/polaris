@@ -250,6 +250,8 @@ export function createV1Handler(deps) {
     devices,
     tools,
   } = deps
+  const TZ = config.scheduler?.timezone || 'Asia/Shanghai'
+  const cronView = (job) => mapCron(job, { timezone: TZ })
 
   const requireUser = (req) => {
     const token = bearerToken(req)
@@ -620,7 +622,7 @@ export function createV1Handler(deps) {
       if (req.method === 'GET' && p === '/api/v1/tasks') {
         const user = requireUser(req)
         const schedules = scheduleStore.list(user.id, { includeDone: true, includeCancelled: true }).map(mapSchedule)
-        const crons = cronStore.list(user.id).map(mapCron)
+        const crons = cronStore.list(user.id).map(cronView)
         return reply(200, { now: new Date().toISOString(), schedules, crons })
       }
 
@@ -670,7 +672,7 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const body = await readJsonBody(req)
         let schedule
-        try { schedule = polarisCronSchedule(body.schedule) } catch (err) { return reply(400, { ok: false, error: err.message }) }
+        try { schedule = polarisCronSchedule(body.schedule, TZ) } catch (err) { return reply(400, { ok: false, error: err.message }) }
         const job = cronStore.create(user.id, {
           id: body.id ? String(body.id) : null,
           prompt: body.prompt,
@@ -678,7 +680,7 @@ export function createV1Handler(deps) {
           schedule,
           enabled: body.enabled !== false,
         })
-        return reply(200, { ok: true, cron: mapCron(job) })
+        return reply(200, { ok: true, cron: cronView(job) })
       }
 
       const cronRest = p.startsWith('/api/v1/crons/') ? p.slice('/api/v1/crons/'.length) : ''
@@ -710,11 +712,11 @@ export function createV1Handler(deps) {
         if (body.prompt !== undefined) patch.prompt = body.prompt
         if (body.enabled !== undefined) patch.enabled = body.enabled
         if (body.schedule !== undefined) {
-          try { patch.schedule = polarisCronSchedule(body.schedule) } catch (err) { return reply(400, { ok: false, error: err.message }) }
+          try { patch.schedule = polarisCronSchedule(body.schedule, TZ) } catch (err) { return reply(400, { ok: false, error: err.message }) }
         }
         const job = cronStore.update(user.id, id, patch)
         if (!job) return reply(404, { ok: false, error: '定时任务不存在' })
-        return reply(200, { ok: true, cron: mapCron(job) })
+        return reply(200, { ok: true, cron: cronView(job) })
       }
 
       if (cronRest && !cronRest.includes('/') && req.method === 'DELETE') {

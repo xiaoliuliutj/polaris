@@ -149,6 +149,7 @@ const scheduler = new Scheduler({
   scheduleStore,
   cronStore,
   deliveryStore,
+  sessionStore: sessions,
   conversation,
   events,
 })
