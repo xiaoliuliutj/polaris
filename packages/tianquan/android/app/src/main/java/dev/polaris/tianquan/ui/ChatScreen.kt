@@ -222,7 +222,7 @@ fun ChatScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uploadPicked(uri) }
+    var showImagePicker by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uploadPicked(uri) }
 
     // 按住说话：录音 → 上传 → 作为音频附件直接发出（与 Jarvis App 一致）
@@ -417,10 +417,23 @@ fun ChatScreen(
             onPick = { label ->
                 showAttachSheet = false
                 when (label) {
-                    "图片" -> imagePicker.launch("image/*")
+                    "图片" -> showImagePicker = true
                     "文件" -> filePicker.launch(arrayOf("*/*"))
                     else -> showToast(context, "$label 暂未接入")
                 }
+            },
+        )
+    }
+
+    if (showImagePicker) {
+        // 单条消息最多 3 个附件，选择器里按剩余名额勾选
+        val remain = (3 - pendingAttachments.size).coerceAtLeast(1)
+        ImagePickerDialog(
+            maxCount = remain,
+            onDismiss = { showImagePicker = false },
+            onPicked = { uris ->
+                showImagePicker = false
+                uris.forEach { uploadPicked(it) }
             },
         )
     }
