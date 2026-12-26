@@ -66,6 +66,22 @@ export function moodFile(dataDir, userId) {
   return path.join(userDir(dataDir, userId), 'mood.json')
 }
 
+export function userContextFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'user-context.json')
+}
+
+export function cronHistoryFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'cron-history.md')
+}
+
+export function cronArchiveFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'cron-archive.jsonl')
+}
+
+export function scheduleHistoryFile(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), '日程历史.md')
+}
+
 export function devicesFile(dataDir, userId) {
   return path.join(userDir(dataDir, userId), 'devices.json')
 }

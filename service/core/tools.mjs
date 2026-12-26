@@ -14,6 +14,20 @@ import { readAppRelease } from './app-release.mjs'
 import { generateImage, generateVideo, isCapabilityConfigured } from './multimodal.mjs'
 import { synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 import { kindOfFile } from './media-type.mjs'
+import { stateEvent, stateSet, stateStatus, reloadStateDefinition } from './state.mjs'
+import { ACTIVITY_KEYS, ACTIVITY_TEXT, formatUserContextLine, updateUserContext } from './user-context.mjs'
+import { formatScheduleLine, formatDateTime, formatAdvance } from './schedule-store.mjs'
+
+function parseContextUntil(value) {
+  if (!value) return undefined
+  const t = new Date(String(value).trim().replace(' ', 'T')).getTime()
+  if (!Number.isFinite(t)) return undefined
+  return new Date(t).toISOString()
+}
+
+function hasContextValue(v) {
+  return v !== undefined && v !== null && !(typeof v === 'string' && v.trim() === '')
+}
 
 function fileStamp() {
   const d = new Date()
@@ -70,17 +84,20 @@ export const DEVICE_TOOLS = Object.freeze([
 ])
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
     this.config = config
     this.selfUpdate = selfUpdate
     this.localExec = localExec
+    this.dataDir = dataDir || config?._dataDir || ''
+    this.scheduleStore = scheduleStore
     this.local = new Map()
     this._registerLocalTools()
     this._registerSelfTools()
     this._registerMultimodalTools()
+    this._registerStateTools()
   }
 
   /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
@@ -366,6 +383,231 @@ export class ToolRegistry {
         }
       },
     )
+  }
+
+  /** 心情状态机 / 主人状态 / 日程 工具 */
+  _registerStateTools() {
+    const add = (name, description, properties, required, handler) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+      })
+    }
+    const fail = (err) => makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+
+    add(
+      'state',
+      '心情状态机：action=event 按事件表触发状态变化；set 直接设置属性（mood/energy/affection）；get 查看当前状态；reload 重新加载 state-machine.json 定义。'
+        + '常用事件：praise 被夸/感谢、care 关心、apologize 道歉/哄、headpat 摸头、gift 投喂/礼物、fun_chat 有趣话题/陪玩、promise_kept 兑现承诺、scold 被凶、command 命令式催促、tail_grab 抓尾巴、tease 被逗、boring 反复无聊问题、dirty 嫌脏、jealous 吃醋、wronged 被冤枉、broken_promise 违诺、ignored 被冷落、night_interrupt 夜间打断、wake_for_work 睡眠时段被叫起来干活（切为醒着并撤销打断计罚）、sleep_again 干完活回到回笼觉。'
+        + '本轮有明确情绪事件时调用一次 event；普通任务不用调用。睡眠时段收到工作事务：先 event=wake_for_work 再干活，干完 event=sleep_again；闲聊/玩耍则不用切醒着。',
+      {
+        action: { type: 'string', enum: ['event', 'set', 'get', 'reload'], description: '要执行的操作' },
+        name: { type: 'string', description: 'event 专用：事件名，例如 praise' },
+        attr: { type: 'string', enum: ['mood', 'energy', 'affection'], description: 'set 专用：属性名' },
+        value: { type: 'number', description: 'set 专用：新数值' },
+        reason: { type: 'string', description: 'event/set 的简短原因或说明（最多 200 字）' },
+      },
+      ['action'],
+      async (args, ctx) => {
+        if (!this.dataDir) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '状态存储未启用')
+        try {
+          const action = String(args.action || 'get')
+          if (action === 'event') {
+            if (!args.name) throw new Error('action=event 需要 name')
+            return stateEvent(this.dataDir, ctx.userId, String(args.name).trim(), { note: args.reason || '' }).text
+          }
+          if (action === 'set') {
+            if (!args.attr) throw new Error('action=set 需要 attr')
+            if (args.value === undefined || args.value === null) throw new Error('action=set 需要 value')
+            return stateSet(this.dataDir, ctx.userId, args.attr, args.value, { reason: args.reason || '' }).text
+          }
+          if (action === 'reload') return reloadStateDefinition().text
+          return stateStatus(this.dataDir, ctx.userId).text
+        } catch (err) {
+          throw fail(err)
+        }
+      },
+    )
+
+    add(
+      'user_context',
+      '查看或更新「主人状态」（主人在哪 + 在做什么 + 能不能打扰）。action=get 查看；action=update 更新：activityKey/activityText 描述主人在干什么，city/district/address/lat/lon 更新位置，note 写备注。'
+        + '主人说自己在哪、在做什么（“我在公司”“今天在家”“在加班”“累了”）时调用 update。',
+      {
+        action: { type: 'string', enum: ['get', 'update'], description: 'get=查看（默认）；update=更新' },
+        activityKey: { type: 'string', enum: ACTIVITY_KEYS, description: '活动类型：working 上班 / commuting 通勤 / eating 吃饭 / resting 休息 / leisure 休闲 / sleeping 睡觉 / busy 忙（面试/考试/开会）/ out 外出 / unknown' },
+        activityText: { type: 'string', description: '活动描述，如「在公司加班」' },
+        activityUntil: { type: 'string', description: '预计持续到什么时候（YYYY-MM-DD HH:mm 或 ISO 8601）' },
+        note: { type: 'string', description: '备注（如主人说累了/不舒服）' },
+        city: { type: 'string', description: '城市' },
+        district: { type: 'string', description: '区县' },
+        address: { type: 'string', description: '地址描述' },
+        lat: { type: 'number', description: '纬度' },
+        lon: { type: 'number', description: '经度' },
+        routineMode: { type: 'string', enum: ['work', 'free'], description: '作息模式：work=工作日上班作息；free=休假/不上班（工作日不再默认上班）' },
+        sleepStart: { type: 'string', description: '作息：入睡时间 HH:MM（默认 23:30）' },
+        sleepEnd: { type: 'string', description: '作息：起床时间 HH:MM（默认 07:00）' },
+        workStart: { type: 'string', description: '作息：上班/活动开始时间 HH:MM（默认 09:30）' },
+        workEnd: { type: 'string', description: '作息：下班时间 HH:MM（默认 19:00）' },
+        lunchStart: { type: 'string', description: '作息：午饭开始 HH:MM（默认 12:00）' },
+        lunchEnd: { type: 'string', description: '作息：午饭结束 HH:MM（默认 14:00）' },
+        source: { type: 'string', enum: ['user', 'probe'], description: '可选：来源，默认 user（主人说的）；定时探测传 probe' },
+      },
+      [],
+      async (input = {}, ctx) => {
+        if (!this.dataDir) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '主人状态存储未启用')
+        try {
+          const args = input || {}
+          const hasUpdate = ['activityKey', 'activityText', 'activityUntil', 'note', 'city', 'district', 'address', 'lat', 'lon',
+            'routineMode', 'sleepStart', 'sleepEnd', 'workStart', 'workEnd', 'lunchStart', 'lunchEnd'].some((k) => args[k] !== undefined)
+          const action = args.action || (hasUpdate ? 'update' : 'get')
+          const schedules = this.scheduleStore ? this.scheduleStore.list(ctx.userId, { includeDone: true, includeCancelled: true }) : []
+          if (action === 'update') {
+            const source = args.source || 'user'
+            const patch = {}
+            const activity = {}
+            if (hasContextValue(args.activityKey)) activity.key = args.activityKey
+            if (hasContextValue(args.activityText)) activity.text = args.activityText
+            if (hasContextValue(args.activityUntil)) activity.until = parseContextUntil(args.activityUntil)
+            if (activity.key && !activity.text) activity.text = ACTIVITY_TEXT[activity.key] || ''
+            if (Object.keys(activity).length) patch.activity = { ...activity, source }
+            const location = {}
+            if (hasContextValue(args.city)) location.city = args.city
+            if (hasContextValue(args.district)) location.district = args.district
+            if (hasContextValue(args.address)) location.address = args.address
+            if (Number.isFinite(args.lat)) location.lat = args.lat
+            if (Number.isFinite(args.lon)) location.lon = args.lon
+            if (Object.keys(location).length) patch.location = { ...location, source }
+            const routine = {}
+            if (hasContextValue(args.routineMode)) routine.mode = args.routineMode
+            if (hasContextValue(args.sleepStart)) routine.sleepStart = args.sleepStart
+            if (hasContextValue(args.sleepEnd)) routine.sleepEnd = args.sleepEnd
+            if (hasContextValue(args.workStart)) routine.workStart = args.workStart
+            if (hasContextValue(args.workEnd)) routine.workEnd = args.workEnd
+            if (hasContextValue(args.lunchStart)) routine.lunchStart = args.lunchStart
+            if (hasContextValue(args.lunchEnd)) routine.lunchEnd = args.lunchEnd
+            if (Object.keys(routine).length) patch.routine = routine
+            if (args.note !== undefined) patch.note = args.note
+            if (!Object.keys(patch).length) throw new Error('没有可更新的字段（activityKey/activityText/activityUntil/note/city/district/address/lat/lon/routineMode 至少给一个）')
+            updateUserContext(this.dataDir, ctx.userId, patch)
+            return `✅ 已更新主人状态\n${formatUserContextLine(this.dataDir, ctx.userId, { schedules })}`
+          }
+          return formatUserContextLine(this.dataDir, ctx.userId, { schedules }) || '（尚无主人状态）'
+        } catch (err) {
+          throw fail(err)
+        }
+      },
+    )
+
+    if (this.scheduleStore) {
+      add(
+        'schedule.add',
+        '为当前用户添加日程，并设置提前提醒和完成确认。startAt 用本地时间，例如 2026-11-20 15:00；remindBeforeMinutes 是提前多少分钟，0 表示准时。创建时必须按内容预估预计耗时 estimatedMinutes（如回复邮件 15、改论文 180）；火车到站/航班落地/面试结束/体检结束等硬节点可以直接传 expectedDoneAt。固定时间窗事件（演出/会议/面试/乘车/航班/体检等）传 expectedDoneAt=结束时间并设 autoComplete=true，到结束时间自动完成、不再询问；自己的任务类不要设 autoComplete，用 estimatedMinutes，到预计完成时间后会询问是否完成（最多 3 次）。实在估不出来才用 60 分钟兜底。',
+        {
+          title: { type: 'string', description: '日程标题' },
+          startAt: { type: 'string', description: '日程时间，本地时间字符串或 ISO 8601，例如 2026-11-20 15:00' },
+          remindBeforeMinutes: { type: 'integer', description: '提前多少分钟提醒，默认 0；1 天 = 1440' },
+          notes: { type: 'string', description: '备注' },
+          priority: { type: 'string', enum: ['low', 'normal', 'high'], description: '优先级，默认 normal' },
+          estimatedMinutes: { type: 'integer', description: '预计需要多少分钟完成（按内容估；实在估不出来才用 60 兜底）' },
+          expectedDoneAt: { type: 'string', description: '预计完成时间（本地时间或 ISO 8601）；知道确切完成时刻时直接传，优先于 estimatedMinutes' },
+          autoComplete: { type: 'boolean', description: '固定时间窗事件自动完成：固定开始+固定结束（演出/会议/面试/乘车/航班/体检等）时传 true，同时传 expectedDoneAt=结束时间；自己的任务类不要传' },
+        },
+        ['title', 'startAt'],
+        async (args, ctx) => {
+          try {
+            const item = this.scheduleStore.create(ctx.userId, {
+              title: args.title,
+              startAt: args.startAt,
+              remindBeforeMinutes: args.remindBeforeMinutes,
+              notes: args.notes,
+              priority: args.priority,
+              estimatedMinutes: args.estimatedMinutes,
+              expectedDoneAt: args.expectedDoneAt,
+              autoComplete: args.autoComplete,
+            })
+            return `✅ 已添加日程：${item.title}\n时间：${formatDateTime(item.startAt)}\n提醒：${formatAdvance(item.remindBeforeMinutes)}\n预计完成：${formatDateTime(item.expectedDoneAt)}${item.autoComplete ? '（固定时间窗，到点自动完成）' : `（预计耗时 ${item.estimatedMinutes} 分钟）`}\nid: ${item.id}`
+          } catch (err) {
+            throw fail(err)
+          }
+        },
+      )
+
+      add(
+        'schedule.list',
+        '列出当前用户自己还活着的日程。默认只看未完成的未来日程；includePast=true 看历史，includeDone=true 包含已完成，includeCancelled=true 包含已取消。已归档的完成/取消记录不在这里：最近 30 条在长期记忆「日程」区，更早的在日程历史里（用户问起过去的日程时按关键词查长期记忆）。',
+        {
+          includePast: { type: 'boolean', description: '是否包含已经开始的日程，默认 false' },
+          includeDone: { type: 'boolean', description: '是否包含已完成（status=done）的日程，默认 false' },
+          includeCancelled: { type: 'boolean', description: '是否包含已取消（status=cancelled）的日程，默认 false' },
+        },
+        [],
+        async (args = {}, ctx) => {
+          const includePast = !!args.includePast
+          const nowMs = Date.now()
+          let items = this.scheduleStore.list(ctx.userId, {
+            includeDone: !!args.includeDone,
+            includeCancelled: !!args.includeCancelled,
+          })
+          if (!includePast) items = items.filter((item) => Date.parse(item.startAt) >= nowMs)
+          if (!items.length) return '📅 暂无日程'
+          return `📅 你的日程（${items.length}）\n\n${items.map((item, i) => formatScheduleLine(item, i)).join('\n\n')}`
+        },
+      )
+
+      add(
+        'schedule.update',
+        '修改当前用户自己的日程。修改时间或预计完成时间后会重新等待提醒与确认（按新的预计完成时间重新开始确认链）。只有主人明确确认完成时才能标 done（聊天里说“做完了”→ confirmReply="done"，App 里点完成同理），不能自己推断完成；主人说“没做/还没”→ confirmReply="not_done"；主人说了新的完成时间（如“今晚做”“明天做”）就把 expectedDoneAt 一起改过去。可在 outcome 里记一句结果。',
+        {
+          id: { type: 'string', description: '日程 id，先用 schedule.list 查看' },
+          title: { type: 'string' },
+          startAt: { type: 'string', description: '本地时间字符串或 ISO 8601' },
+          remindBeforeMinutes: { type: 'integer' },
+          notes: { type: 'string' },
+          status: { type: 'string', enum: ['pending', 'done', 'cancelled'], description: '日程状态；done=已完成（仅主人确认后），cancelled=已取消，pending=恢复待办' },
+          outcome: { type: 'string', description: '完成结果/简短备注（可选，最多 500 字）' },
+          priority: { type: 'string', enum: ['low', 'normal', 'high'] },
+          estimatedMinutes: { type: 'integer', description: '重新预估耗时（分钟）' },
+          expectedDoneAt: { type: 'string', description: '重新指定预计完成时间（本地时间或 ISO 8601）' },
+          autoComplete: { type: 'boolean', description: '固定时间窗自动完成：true=到结束时间自动完成不询问；false=恢复普通完成确认' },
+          confirmReply: { type: 'string', enum: ['done', 'not_done'], description: '主人对完成确认询问的回答：done=确认完成，not_done=明确说没做完' },
+        },
+        ['id'],
+        async (args, ctx) => {
+          try {
+            const { id, ...updates } = args || {}
+            const item = this.scheduleStore.update(ctx.userId, String(id), updates)
+            if (!item) throw new Error(`找不到日程：${id}`)
+            return `✅ 已更新日程：${item.title}\n${formatScheduleLine(item)}`
+          } catch (err) {
+            throw fail(err)
+          }
+        },
+      )
+
+      add(
+        'schedule.delete',
+        '删除当前用户自己的日程。',
+        {
+          id: { type: 'string', description: '日程 id，先用 schedule.list 查看' },
+        },
+        ['id'],
+        async (args, ctx) => {
+          const item = this.scheduleStore.get(ctx.userId, String(args?.id || ''))
+          if (!item) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `找不到日程：${args?.id || ''}`)
+          this.scheduleStore.delete(ctx.userId, item.id)
+          return `✅ 已删除日程：${item.title}`
+        },
+      )
+    }
   }
 
   _registerLocalTools() {

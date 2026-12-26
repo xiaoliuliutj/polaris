@@ -24,7 +24,8 @@
 | 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic，SSE 真流式（`model.stream`） |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
-| 调度与投递 | ✅ 可用 | 日程提醒、daily/weekly/every 定时任务、离线队列、重连补发；按 `scheduler.timezone` 换算 |
+| 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
+| 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
@@ -75,10 +76,15 @@ polaris/
 │     ├─ run-store.mjs         # Run/Step
 │     ├─ task-store.mjs        # Task
 │     ├─ tasks.mjs             # 后台任务执行
-│     ├─ schedule-store.mjs    # 日程
+│     ├─ schedule-store.mjs    # 日程（含完成确认链路）
+│     ├─ schedule-archive.mjs  # 日程归档（长期记忆 + 日程历史）
 │     ├─ cron-store.mjs        # 定时任务
+│     ├─ cron-history.mjs      # 定时任务历史留档（cron-history.md / cron-archive.jsonl）
 │     ├─ delivery-store.mjs    # 投递队列
-│     ├─ scheduler.mjs         # 调度 tick
+│     ├─ scheduler.mjs         # 调度 tick（提醒 / 确认 / 定时任务 / 归档）
+│     ├─ state-machine.json    # 心情状态机定义（属性/状态/事件表/规则）
+│     ├─ state.mjs             # 心情状态机（mood/energy/affection、时间结算）
+│     ├─ user-context.mjs      # 主人状态（位置/活动/作息/可打扰推导）
 │     ├─ approvals.mjs         # 工具审批
 │     ├─ files.mjs             # 文件收发（上传 / 生成媒体保存）
 │     ├─ media-type.mjs        # 扩展名/MIME → mime 与附件 kind
@@ -183,6 +189,7 @@ registry.execute(name, args, ctx)   // → { ok, data }
 - local 工具：直接 handler
 - device 工具：`DEVICE_TOOLS` 登记 schema；`localExec` 支持的同名能力本地优先，显式 `device` 参数才走 `DeviceManager.call`
 - 多模态生成工具（local）：`image.generate`（文生图/图生图，ownerOnly）、`video.generate`（Wan 3.0 异步任务）、`speech.generate`（TTS）；生成结果存文件库并登记到 `ctx.media`，回合结束后以附件消息发给用户
+- 状态/上下文/日程工具（local）：`state`（心情状态机 event/set/get/reload）、`user_context`（主人状态 get/update）、`schedule.add / schedule.list / schedule.update / schedule.delete`（登记在传了 `scheduleStore` 时）
 - 新增工具：登记 schema +（local handler / device 能力名）
 
 ### 3.3 设备路由（service/core/devices.mjs）
@@ -284,10 +291,16 @@ scheduler.start/stop/tick/flush(userId)
 ```
 
 - `scheduler.tick()` 每 `scheduler.tickMs`（最少 5s）扫描所有用户
-- 日程到点 → 对话回合 `[日程提醒] …` + 投递
-- 定时任务到点 → 对话回合，结果写回 `lastResult` + 投递
+- 日程到点 → 对话回合 `[日程提醒] …` + 投递（prompt 带最新【主人状态】）
+- 日程增强字段：`estimatedMinutes`（默认 60）、`expectedDoneAt`（默认 start+耗时）、`autoComplete`、`confirmCount / confirmSkipCount / lastConfirmAt / nextConfirmAt / confirmSource / confirmStoppedAt / doneAt`
+- 日程完成确认：到 `expectedDoneAt` 走一个对话回合（prompt 带【日程完成确认】，模型已知未完成时输出 `[SILENT]` 跳过）；最多问 3 次（间隔 4h / 12h），第 3 次后 24h 无回复按规则视为完成；到点跳过顺延次日 10:00，连续跳过 3 次停止询问；`autoComplete=true` 到点直接自动完成不询问；`confirmReply=done|not_done` 由主人确认/否认
+- 日程归档（每次 tick 幂等同步）：终态日程（完成/取消/停问）写进长期记忆「日程」区（保留最近 30 条，带 `refs: schedule:<id>` 与 `data`），超限写 `data/users/<uid>/日程历史.md`，并从 `schedules.json` 移出
+- 定时任务到点 → 对话回合，结果写回 `lastResult` + 投递；每次运行追加 `data/users/<uid>/cron-history.md` 摘要与 `cron-archive.jsonl` 完整记录；v1 `GET /api/v1/crons/:id/archive` 读留档（无留档回退 `lastRunAt`）
 - 客户端连上时 `scheduler.flush(userId)` 补发离线投递
 - 时区：`scheduler.timezone`（IANA 名称，默认 `Asia/Shanghai`）生效——`service/core/tz.mjs` 把无时区本地时间（`YYYY-MM-DD HH:mm` / `YYYY-MM-DD`）与 daily/weekly 的 `hour/minute/dayOfWeek` 都按配置时区换算，与进程本地时区无关；`ScheduleStore` / `CronStore` 构造时传入 `{ timezone }`
+- 心情状态机（`state.mjs` + `state-machine.json`）：属性 mood(-2~2)/energy(0~100)/affection(0~100)，事件表驱动（stateEvent），时间规则惰性结算（起床/精力消耗/心情漂移/冷落/夜间打断），状态卡每轮由 `conversation._turnContext` 注入 system prompt 的【内部状态】；`state` 工具支持 event/set/get/reload；`/api/v1/mood` 返回真实 mood/energy/affection/special/label
+- 主人状态（`user-context.mjs`）：`data/users/<uid>/user-context.json` 存位置/活动/作息/备注，`deriveUserContext` 按新鲜活动 > 当前日程 > 作息兜底推导，`formatUserContextLine` 生成【主人状态】注入 prompt；`user_context` 工具支持 get/update；调度器日程提醒/完成确认 prompt 也带主人状态
+- 工具：`schedule.add / schedule.list / schedule.update / schedule.delete`（local，按用户日程；add 支持 estimatedMinutes/expectedDoneAt/autoComplete；update 支持 confirmReply 等）
 
 ### 3.8 Task（service/core/task-store + tasks.mjs）
 
@@ -541,6 +554,12 @@ data/
     tasks/<taskId>.json
     schedules.json
     cron.json
+    cron-history.md       # 定时任务运行摘要
+    cron-archive.jsonl    # 定时任务完整请求/响应留档
+    cron-last.json        # （预留）每任务最近一次结果
+    日程历史.md            # 日程归档超限的完整记录
+    state.json            # 心情状态机（mood/energy/affection/事件）
+    user-context.json     # 主人状态（位置/活动/作息）
     delivery.json
     files/{index.json,inbox,outbox,sent,screenshots}/
     app/{settings.json,models.json,usage/}
@@ -738,6 +757,19 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 批次 1：心情状态机 / 主人状态 / 日程增强 / 定时任务留档
+
+- 新增 `service/core/state-machine.json`（从 Jarvis 同步）+ `service/core/state.mjs`：mood/energy/affection、事件表、时间结算（起床/精力消耗/漂移/冷落/夜间打断）、状态卡；路径改为 Polaris `data/users/<uid>/state.json`
+- 新增 `service/core/user-context.mjs`：位置/活动/作息/备注 + `deriveUserContext` / `formatUserContextLine`；写入 `data/users/<uid>/user-context.json`
+- `conversation._turnContext`：两套引擎每轮把【内部状态】与【主人状态】注入 system prompt 当前环境段；`prompt.mjs` 增加心情/主人状态/日程指引
+- 工具注册表新增 `state`、`user_context`、`schedule.add / schedule.list / schedule.update / schedule.delete`（`ToolRegistry` 新增 `dataDir` / `scheduleStore` 参数；`service/index.mjs` 装配）
+- `schedule-store.mjs`：新增 estimatedMinutes（默认 60）/ expectedDoneAt / autoComplete / confirmCount / confirmSkipCount / lastConfirmAt / nextConfirmAt / confirmSource / confirmStoppedAt / doneAt；`dueConfirms / markConfirmAsked / markConfirmSkipped / markConfirmTimeout / markAutoCompleted`；修复 `markReminded` 未持久化 remindedAt 的问题
+- `scheduler.mjs`：日程提醒 prompt 带主人状态；完成确认回合（4h/12h 重问、第 3 次后 24h 视为完成、跳过顺延次日 10:00 连续 3 次停问、autoComplete 自动完成、失败/静默按跳过）；调度回合的 `[SILENT]` 输出在 `conversation.mjs` 过滤
+- 新增 `schedule-archive.mjs`：终态日程归档到长期记忆「日程」区（30 条上限，带 `data`）/`日程历史.md` 并从 schedules.json 移出；`memory-store.add` 支持 `data`、新增 `replaceWhere`
+- 新增 `cron-history.mjs`：每次定时任务运行写 `cron-history.md` + `cron-archive.jsonl`；v1 `GET /api/v1/crons/:id/archive` 读留档
+- `/api/v1/mood` 返回真实 mood/energy/affection/special/label；v1 schedules 创建/修改支持增强字段与 confirmReply；`mapSchedule` 补齐新字段
+- 新增 `scripts/smoke-state-context.mjs`（45 项）；`smoke-scheduler.mjs` 等待 Run 终态再断言；全量 22 套冒烟通过
 
 ### 2026-12-26 多模态全链路（入站图片/语音解析 + 出站图片/语音/视频生成）
 

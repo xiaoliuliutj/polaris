@@ -21,6 +21,8 @@ import {
   polarisCronSchedule,
 } from './v1-shared.mjs'
 import { kindOfFile, mimeOfName } from '../core/media-type.mjs'
+import { readState, evaluateState } from '../core/state.mjs'
+import { readCronArchive } from '../core/cron-history.mjs'
 
 const SESSION_PAGE = 80
 const MILLION = 1_000_000
@@ -705,9 +707,17 @@ export function createV1Handler(deps) {
       }
 
       if (req.method === 'GET' && p === '/api/v1/mood') {
-        requireUser(req)
-        // Polaris 暂无心情状态机：给中性值，前端显示「平静」
-        return reply(200, { mood: 0, special: '' })
+        const user = requireUser(req)
+        const state = readState(dataDir, user.id)
+        const view = evaluateState(state, new Date())
+        return reply(200, {
+          ok: true,
+          mood: Number(state.mood) || 0,
+          energy: Number(state.energy) || 0,
+          affection: Number(state.affection) || 0,
+          special: view.special || '',
+          label: view.stateLabel || '',
+        })
       }
 
       if (req.method === 'GET' && p === '/api/v1/devices') {
@@ -781,14 +791,21 @@ export function createV1Handler(deps) {
       if (req.method === 'POST' && p === '/api/v1/schedules') {
         const user = requireUser(req)
         const body = await readJsonBody(req)
-        const item = scheduleStore.create(user.id, {
-          title: body.title,
-          startAt: body.startAt,
-          remindBeforeMinutes: body.remindBeforeMinutes,
-          notes: body.notes,
-          priority: body.priority,
-        })
-        return reply(200, { ok: true, schedule: mapSchedule(item) })
+        try {
+          const item = scheduleStore.create(user.id, {
+            title: body.title,
+            startAt: body.startAt,
+            remindBeforeMinutes: body.remindBeforeMinutes,
+            notes: body.notes,
+            priority: body.priority,
+            estimatedMinutes: body.estimatedMinutes,
+            expectedDoneAt: body.expectedDoneAt,
+            autoComplete: body.autoComplete,
+          })
+          return reply(200, { ok: true, schedule: mapSchedule(item) })
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
+        }
       }
 
       if (req.method === 'PUT' && /^\/api\/v1\/schedules\/[^/]+$/.test(p)) {
@@ -796,18 +813,28 @@ export function createV1Handler(deps) {
         const id = decodeURIComponent(p.slice('/api/v1/schedules/'.length))
         const body = await readJsonBody(req)
         let item = null
-        if (body.status === 'done') {
-          item = scheduleStore.markDone(user.id, id, body.outcome || '')
-        } else if (body.status === 'cancelled') {
-          item = scheduleStore.cancel(user.id, id)
-        } else {
-          const patch = {}
-          if (body.title !== undefined) patch.title = body.title
-          if (body.startAt !== undefined) patch.startAt = body.startAt
-          if (body.remindBeforeMinutes !== undefined) patch.remindBeforeMinutes = body.remindBeforeMinutes
-          if (body.notes !== undefined) patch.notes = body.notes
-          if (body.priority !== undefined) patch.priority = body.priority
-          item = scheduleStore.update(user.id, id, patch)
+        try {
+          if (body.status === 'done') {
+            item = scheduleStore.markDone(user.id, id, body.outcome || '')
+          } else if (body.status === 'cancelled') {
+            item = scheduleStore.cancel(user.id, id)
+          } else {
+            const patch = {}
+            if (body.title !== undefined) patch.title = body.title
+            if (body.startAt !== undefined) patch.startAt = body.startAt
+            if (body.remindBeforeMinutes !== undefined) patch.remindBeforeMinutes = body.remindBeforeMinutes
+            if (body.notes !== undefined) patch.notes = body.notes
+            if (body.priority !== undefined) patch.priority = body.priority
+            if (body.outcome !== undefined) patch.outcome = body.outcome
+            if (body.estimatedMinutes !== undefined) patch.estimatedMinutes = body.estimatedMinutes
+            if (body.expectedDoneAt !== undefined) patch.expectedDoneAt = body.expectedDoneAt
+            if (body.autoComplete !== undefined) patch.autoComplete = body.autoComplete
+            if (body.confirmReply !== undefined) patch.confirmReply = body.confirmReply
+            if (body.status === 'pending') patch.status = 'pending'
+            item = scheduleStore.update(user.id, id, patch)
+          }
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
         }
         if (!item) return reply(404, { ok: false, error: '日程不存在' })
         return reply(200, { ok: true, schedule: mapSchedule(item) })
@@ -842,8 +869,15 @@ export function createV1Handler(deps) {
         const job = cronStore.get(user.id, id)
         if (!job) return reply(404, { ok: false, error: '定时任务不存在' })
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 20, 100))
-        const records = []
-        if (job.lastRunAt) {
+        const archived = readCronArchive(dataDir, user.id, { taskId: job.id, limit })
+        let records = archived.map((item) => ({
+          at: item.at,
+          response: item.response || '',
+          request: item.request || job.prompt || '',
+          isError: !!item.isError,
+          silent: !!item.silent,
+        }))
+        if (!records.length && job.lastRunAt) {
           records.push({
             at: job.lastRunAt,
             response: job.lastResult === 'running' ? '运行中' : String(job.lastResult || ''),

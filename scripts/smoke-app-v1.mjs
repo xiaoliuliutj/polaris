@@ -431,7 +431,7 @@ try {
   const mePut = await api('/api/v1/me', { method: 'PUT', token, body: { nickname: '芙芙' } })
   check('me 改名', mePut.json.nickname === '芙芙')
   const mood = await api('/api/v1/mood', { token })
-  check('mood 返回中性值', typeof mood.json.mood === 'number')
+  check('mood 返回状态机字段', typeof mood.json.mood === 'number' && typeof mood.json.energy === 'number' && typeof mood.json.affection === 'number' && typeof mood.json.label === 'string', JSON.stringify(mood.json))
   const devicesRes = await api('/api/v1/devices', { token })
   check('devices 数组', Array.isArray(devicesRes.json.devices))
   const toolsRes = await api('/api/v1/tools', { token })
@@ -465,9 +465,9 @@ try {
   const tasks0 = await api('/api/v1/tasks', { token })
   check('tasks 返回 now/schedules/crons', !!tasks0.json.now && Array.isArray(tasks0.json.schedules) && Array.isArray(tasks0.json.crons))
 
-  const schCreate = await api('/api/v1/schedules', { method: 'POST', token, body: { title: 'v1 日程', startAt: '2026-12-27 10:00', remindBeforeMinutes: 5, notes: '备注', priority: 'high' } })
+  const schCreate = await api('/api/v1/schedules', { method: 'POST', token, body: { title: 'v1 日程', startAt: '2026-12-27 10:00', remindBeforeMinutes: 5, notes: '备注', priority: 'high', estimatedMinutes: 45 } })
   const sid = schCreate.json.schedule?.id
-  check('v1 创建日程', !!sid && schCreate.json.schedule.title === 'v1 日程' && schCreate.json.schedule.priority === 'high', JSON.stringify(schCreate.json))
+  check('v1 创建日程', !!sid && schCreate.json.schedule.title === 'v1 日程' && schCreate.json.schedule.priority === 'high' && schCreate.json.schedule.estimatedMinutes === 45 && !!schCreate.json.schedule.expectedDoneAt && schCreate.json.schedule.confirmCount === 0, JSON.stringify(schCreate.json))
   const schDone = await api(`/api/v1/schedules/${sid}`, { method: 'PUT', token, body: { status: 'done' } })
   check('v1 日程标记完成', schDone.json.schedule?.status === 'done')
 

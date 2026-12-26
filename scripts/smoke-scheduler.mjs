@@ -96,6 +96,12 @@ try {
   }, 20000, 500)
   check('定时任务进入会话', cronRan)
 
+  // 轮次在消息落盘后才收尾（finish），等两个 Run 都到终态再断言
+  await waitFor(async () => {
+    const r = await api('/api/runs?limit=20', { token })
+    const list = r.json.data?.runs || []
+    return list.length >= 2 && list.every((x) => x.status === 'completed')
+  }, 10000, 300)
   const runs = await api('/api/runs?limit=20', { token })
   const runList = runs.json.data?.runs || []
   check('Run 记录已落盘', runList.length >= 2 && runList.every((r) => r.status === 'completed'), JSON.stringify(runList.map((r) => r.status)))

@@ -168,6 +168,7 @@
 - ✅ 已对齐（批次 2 第 6 项，服务端）：账本数据源（LedgerStore 对齐 Jarvis 账目结构，按配置时区归类月份，/api/v1/ledger 返回汇总/分类/预算/明细/月份；import-jarvis 迁移 Jarvis 账目）
 - ✅ 已对齐（批次 2 第 7 项，0.1.17）：语音回复（TTS + 播放）（speech 配置 + DashScope 合成；prompt 引导 `<voice>` 口语段、拆分隐藏、合成后存音频附件消息并推 file 事件；安卓音频气泡点按播放）
 - ✅ 已对齐（0.1.18）：多模态（入站图片理解 / 语音转写自动进对话，上传保留 Content-Type 并按扩展名兜底；出站 `image.generate` 文生图/图生图、`speech.generate` 语音、`video.generate` 视频工具，生成结果作为附件消息并推 `file` 事件；安卓图片/语音/视频附件气泡，视频点按弹窗播放）
+- ✅ 已对齐（批次 1 补缺，服务端）：心情状态机 + 主人状态（state-machine.json / state / user_context / 状态注入 / `/api/v1/mood`）、日程增强（estimatedMinutes / expectedDoneAt / autoComplete / 到点询问完成 / 超时视为完成 / 长期记忆与日程归档）、定时任务历史留档（cron-history.md / cron-archive.jsonl / archive 接口）、schedule.* 工具
 - 批次 2 全部完成（7 项，0.1.12–0.1.17）；可选优化（Room 消息缓存）未纳入
 - 设计稿后置/不做：FCM 厂商推送、无障碍自动点击、iOS
 

@@ -132,7 +132,7 @@ const devices = new DeviceManager({
   localExec,
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
-const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate, localExec })
+const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate, localExec, dataDir: DATA, scheduleStore })
 const conversation = new ConversationService({
   config,
   root: config._root,
@@ -148,6 +148,7 @@ const conversation = new ConversationService({
   runStore,
   approvals,
   usageStore,
+  scheduleStore,
   getUserRole: (userId) => auth.getUserById?.(userId)?.role || 'user',
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
@@ -161,6 +162,7 @@ const scheduler = new Scheduler({
   sessionStore: sessions,
   conversation,
   events,
+  memory,
 })
 const taskService = new TaskService({
   taskStore,
