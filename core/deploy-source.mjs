@@ -74,6 +74,11 @@ export function fetchGitRelease({ repo = DEFAULT_REPO, ref, channel = 'stable', 
       const curText = fs.existsSync(curLock) ? fs.readFileSync(curLock, 'utf8') : ''
       if (newText && newText !== curText) {
         log?.('package-lock.json 有变化，执行 npm ci --omit=dev')
+        // npm ci 按根目录 package.json 校验依赖；根 package.json 必须与源码同步，否则新增依赖不会安装
+        const newPkg = path.join(srcDir, 'package.json')
+        if (fs.existsSync(newPkg)) {
+          try { fs.writeFileSync(path.join(root, 'package.json'), fs.readFileSync(newPkg, 'utf8'), 'utf8') } catch {}
+        }
         run('npm', ['ci', '--omit=dev'], { cwd: root, timeout: 900000 })
         try { fs.writeFileSync(curLock, newText, 'utf8') } catch {}
       }
