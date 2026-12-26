@@ -277,7 +277,12 @@ fun ImagePickerDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        // decorFitsSystemWindows 必须显式关掉：默认 true 时系统会把 insets 吃掉，
+        // 下面的 safeDrawing 内边距全是 0，底部按钮还是会掉到系统栏/屏幕外
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Box(Modifier.fillMaxSize().background(JarvisCanvas)) {
             // 对话框窗口是 edge-to-edge 的：内容避让状态栏 / 导航栏 / 输入法，底部「添加」按钮才点得到
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {

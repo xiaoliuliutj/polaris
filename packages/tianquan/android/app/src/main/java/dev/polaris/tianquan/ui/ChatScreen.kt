@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1309,7 +1310,7 @@ private fun ComposerBar(
 private fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(Modifier.fillMaxSize()) {
             Box(
@@ -1332,6 +1333,9 @@ private fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { }
+                    // 面板背景延伸到屏幕底，内容避让导航栏和输入法
+                    .navigationBarsPadding()
+                    .imePadding()
                     .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 16.dp),
             ) {
                 val items = listOf(
@@ -1626,7 +1630,7 @@ private fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
     }
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(
             Modifier
@@ -1699,7 +1703,7 @@ private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onD
     }
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(
             Modifier
