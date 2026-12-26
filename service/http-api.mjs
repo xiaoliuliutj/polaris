@@ -117,6 +117,21 @@ export function createHttpHandler({
         return
       }
 
+      // ---- 移动端 App 前端（自 Jarvis app/web 拷贝）----
+      if (req.method === 'GET' && (url.pathname === '/app' || url.pathname === '/app/' || url.pathname.startsWith('/app/'))) {
+        const rel = decodeURIComponent(url.pathname.replace(/^\/app\/?/, '')) || 'index.html'
+        const appWebDir = path.join(import.meta.dirname, '..', 'packages', 'tianquan', 'web')
+        const file = path.resolve(appWebDir, rel)
+        if ((file === appWebDir || file.startsWith(appWebDir + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+          const ext = path.extname(file).toLowerCase()
+          const type = ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png' })[ext] || 'application/octet-stream'
+          res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' })
+          fs.createReadStream(file).pipe(res)
+          return
+        }
+        throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '页面不存在')
+      }
+
       if (route === 'GET /favicon.ico') {
         res.writeHead(204)
         res.end()

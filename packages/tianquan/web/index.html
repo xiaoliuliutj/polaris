@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#123b2f" />
+  <link rel="manifest" href="/app/manifest.json" />
+  <link rel="icon" href="/app/icon.png" />
+  <link rel="stylesheet" href="/app/style.css?v=115" />
+  <title>Jarvis</title>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="dot" id="statusDot" title="连接中…"></span>
+          <span class="title" id="assistantName">Jarvis</span>
+          <span id="moodBadge" class="mood-badge hidden" title="当前心情"></span>
+        </div>
+        <div class="top-right">
+          <button id="refreshChatBtn" class="top-refresh-btn" type="button" aria-label="刷新会话" title="刷新会话">⟳</button>
+          <button id="personaEntry" class="persona-entry" type="button" title="AI 人设与运行状态">⚙ AI 人设</button>
+          <span id="ownerChip" class="chip owner hidden" title="Owner 权限已启用">Owner</span>
+        </div>
+      </div>
+      <button id="contextBar" class="context-bar empty" type="button" aria-label="上下文窗口使用情况">
+        <span class="context-threshold" aria-hidden="true"></span>
+        <span id="contextSegments" class="context-segments"></span>
+      </button>
+      <div class="context-meta">
+        <div id="contextLegend" class="context-legend"></div>
+        <span id="contextValue" class="context-value">—</span>
+      </div>
+      <div id="contextPopover" class="context-popover hidden"></div>
+    </header>
+
+    <main id="main">
+      <section id="view-chat" class="view view-chat">
+        <div id="olderLoading" class="older-loading hidden">
+          <span class="older-spinner"></span>
+          <span id="olderLoadingText">正在加载更早消息…</span>
+        </div>
+        <div class="chat-scroll-wrap">
+          <div id="messages" aria-live="polite">
+            <div class="empty-state" id="chatEmpty">和 Jarvis 说点什么喵～</div>
+          </div>
+          <div id="minimizedShelf" class="minimized-rail hidden">
+            <button id="minimizedToggle" class="minimized-rail-head" type="button">
+              <span class="rail-head-label">文件架</span>
+              <b id="minimizedCount">0</b>
+              <span id="minimizedChevron" class="rail-chevron">▾</span>
+            </button>
+            <div id="minimizedList" class="minimized-rail-list"></div>
+          </div>
+          <div id="chatScrollbar" class="chat-scrollbar hidden">
+            <div id="chatScrollbarThumb" class="chat-scrollbar-thumb"></div>
+          </div>
+          <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" aria-label="回到最下方">↓</button>
+        </div>
+        <div id="runStatus" class="run-status hidden" role="status" aria-live="polite">
+          <span class="run-dot" aria-hidden="true"></span>
+          <span id="runStatusText" class="run-status-text">思考中喵…</span>
+          <span id="runStatusElapsed" class="run-status-elapsed"></span>
+          <button id="runInterruptBtn" class="run-interrupt-btn" type="button" aria-label="打断当前回合" title="打断 Jarvis">打断</button>
+        </div>
+        <footer id="composer">
+          <div id="attachPreview" class="attach-preview"></div>
+          <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.zip,.rar,.7z" hidden />
+          <button id="voiceModeBtn" class="composer-icon-btn" type="button" aria-label="语音输入" title="语音输入">
+            <svg class="ic-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="8.5" y1="21" x2="15.5" y2="21"/></svg>
+            <svg class="ic-kb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M6.5 12.5h.01M10 12.5h.01M13.5 12.5h.01M17 12.5h.01M8 15.5h8"/></svg>
+          </button>
+          <div class="composer-field">
+            <textarea id="input" rows="1" placeholder="和 Jarvis 说点什么喵～"></textarea>
+            <button id="talkBtn" class="talk-btn hidden" type="button">按住 说话</button>
+          </div>
+          <button id="attachBtn" class="composer-icon-btn attach-btn" type="button" aria-label="附件" aria-expanded="false" title="附件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="7.5" x2="12" y2="16.5"/><line x1="7.5" y1="12" x2="16.5" y2="12"/></svg>
+          </button>
+          <button id="sendBtn" class="send-btn" type="button" aria-label="发送">发送</button>
+        </footer>
+      </section>
+
+      <section id="view-tools" class="view hidden">
+        <div class="page-head">
+          <div class="page-head-title">
+            <button id="toolsBackBtn" class="back-btn" type="button" aria-label="返回设置">‹</button>
+            <h2>工具</h2>
+          </div>
+          <span class="muted" id="toolCount">—</span>
+        </div>
+        <div class="toolbar">
+          <input id="toolSearch" class="search-input" type="search" placeholder="搜索工具、能力、标签…" />
+          <div class="segmented" id="toolScope">
+            <button data-scope="my">我的</button>
+            <button data-scope="all" class="active">全部</button>
+          </div>
+        </div>
+        <div id="toolList" class="tool-list"></div>
+      </section>
+
+      <section id="view-usage" class="view hidden">
+        <div class="page-head">
+          <h2>用量</h2>
+        </div>
+        <div class="usage-controls">
+          <div class="segmented" id="usageGranularity">
+            <button type="button" data-granularity="today" class="active">今天</button>
+            <button type="button" data-granularity="week">本周</button>
+            <button type="button" data-granularity="month">本月</button>
+            <button type="button" data-granularity="all">全量</button>
+          </div>
+          <div class="usage-period-nav">
+            <input id="usageFrom" class="month-input" type="date" aria-label="开始日期" />
+            <span class="usage-range-sep">–</span>
+            <input id="usageTo" class="month-input" type="date" aria-label="结束日期" />
+          </div>
+        </div>
+        <div id="usagePeriodLabel" class="usage-period-label"></div>
+        <div id="usageCards" class="stat-grid"></div>
+        <div id="usageMeta" class="usage-meta"></div>
+
+        <details id="usagePricingPanel" class="usage-pricing">
+          <summary>价格设置（每 1M token）</summary>
+          <div class="usage-pricing-grid">
+            <label>输入 <input id="usagePriceInput" type="number" min="0" step="0.001" inputmode="decimal" /></label>
+            <label>输出 <input id="usagePriceOutput" type="number" min="0" step="0.001" inputmode="decimal" /></label>
+            <label>缓存读 <input id="usagePriceCacheRead" type="number" min="0" step="0.001" inputmode="decimal" /></label>
+            <label>缓存写 <input id="usagePriceCacheWrite" type="number" min="0" step="0.001" inputmode="decimal" /></label>
+            <label>货币
+              <select id="usagePriceCurrency">
+                <option value="USD">USD</option>
+                <option value="CNY">CNY</option>
+              </select>
+            </label>
+            <button id="usagePriceSave" class="ghost-btn compact" type="button">保存价格</button>
+            <span id="usagePriceStatus" class="usage-price-status"></span>
+          </div>
+          <div class="usage-pricing-hint">单价按每 1M token 填；不填按 0 计。费用只是估算，以实际账单为准。</div>
+        </details>
+
+        <div class="section-title">按模型</div>
+        <div id="usageChart" class="usage-chart"></div>
+        <div class="section-title usage-details-head">
+          <span>对话明细 <span id="usageMessageCount" class="muted"></span></span>
+          <button id="usageDetailsToggle" class="ghost-btn compact" type="button">查看详情</button>
+        </div>
+        <div id="usageMessages" class="usage-message-list hidden"></div>
+      </section>
+
+      <section id="view-apps" class="view hidden">
+        <div class="page-head">
+          <div>
+            <h2>应用</h2>
+            <div class="page-sub">以后的新应用都会放在这里</div>
+          </div>
+        </div>
+        <div id="appGrid" class="app-grid">
+          <button class="app-tile" data-open-app="schedule" type="button">
+            <span class="app-tile-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+            <span class="app-tile-label">日程</span>
+            <span class="app-tile-sub">安排 · 提醒</span>
+          </button>
+          <button class="app-tile" data-open-app="cron" type="button">
+            <span class="app-tile-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg></span>
+            <span class="app-tile-label">定时任务</span>
+            <span class="app-tile-sub">自动执行</span>
+          </button>
+          <button class="app-tile" data-open-app="ledger" type="button">
+            <span class="app-tile-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg></span>
+            <span class="app-tile-label">账本</span>
+            <span class="app-tile-sub">自动记账 · 预算</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="view-schedule" class="view hidden">
+        <div class="page-head tasks-head">
+          <div class="page-head-title">
+            <button id="scheduleBackBtn" class="back-btn" type="button" aria-label="返回应用">‹</button>
+            <div>
+              <h2>日程</h2>
+              <div id="scheduleSummary" class="page-sub">—</div>
+            </div>
+          </div>
+          <div class="page-head-actions">
+            <button id="addScheduleBtn" class="add-btn" type="button">＋ 日程</button>
+            <button id="scheduleRefreshBtn" class="icon-btn-square" type="button" aria-label="刷新" title="刷新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="schedulePane" class="task-pane">
+          <div id="scheduleList" class="task-list"></div>
+        </div>
+      </section>
+
+      <section id="view-cron" class="view hidden">
+        <div class="page-head tasks-head">
+          <div class="page-head-title">
+            <button id="cronBackBtn" class="back-btn" type="button" aria-label="返回应用">‹</button>
+            <div>
+              <h2>定时任务</h2>
+              <div id="cronSummary" class="page-sub">—</div>
+            </div>
+          </div>
+          <div class="page-head-actions">
+            <button id="addCronBtn" class="add-btn" type="button">＋ 定时任务</button>
+            <button id="cronRefreshBtn" class="icon-btn-square" type="button" aria-label="刷新" title="刷新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="cronPane" class="task-pane">
+          <div id="cronList" class="task-list"></div>
+        </div>
+      </section>
+
+      <section id="view-ledger" class="view hidden">
+        <div class="page-head tasks-head">
+          <div class="page-head-title">
+            <button id="ledgerBackBtn" class="back-btn" type="button" aria-label="返回应用">‹</button>
+            <div>
+              <h2>账本</h2>
+              <div id="ledgerSub" class="page-sub">支付通知与银行短信自动记账</div>
+            </div>
+          </div>
+          <button id="ledgerRefreshBtn" class="icon-btn-square" type="button" aria-label="刷新" title="刷新">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          </button>
+        </div>
+        <div class="ledger-month-nav">
+          <button id="ledgerPrevBtn" class="ghost-btn compact" type="button" aria-label="上个月">‹</button>
+          <div id="ledgerMonthLabel" class="ledger-month-label"></div>
+          <button id="ledgerNextBtn" class="ghost-btn compact" type="button" aria-label="下个月">›</button>
+        </div>
+        <div id="ledgerCards" class="stat-grid ledger-cards"></div>
+        <div id="ledgerBudget" class="ledger-budget"></div>
+        <div class="section-title">分类</div>
+        <div id="ledgerCats" class="ledger-cats"></div>
+        <div class="section-title">明细</div>
+        <div id="ledgerEntries" class="ledger-entries"></div>
+      </section>
+
+      <section id="view-settings" class="view hidden">
+        <div class="page-head">
+          <h2>设置</h2>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head">
+            <h3>连接</h3>
+            <button id="editConnection" class="ghost-btn">修改</button>
+          </div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <span>昵称</span>
+              <span class="settings-value-edit">
+                <span id="settingsNickname">—</span>
+                <input id="nicknameInput" class="inline-input hidden" maxlength="64" placeholder="新昵称" />
+                <button id="editNickname" class="pencil-btn" aria-label="修改昵称" title="修改昵称">✎</button>
+              </span>
+            </div>
+            <div class="settings-row">
+              <span>助手名字</span>
+              <span class="settings-value-edit">
+                <span id="settingsAssistantName">Jarvis</span>
+                <input id="assistantNameInput" class="inline-input hidden" maxlength="20" placeholder="助手名字" />
+                <button id="editAssistantName" class="pencil-btn" aria-label="修改助手名字" title="修改助手名字">✎</button>
+              </span>
+            </div>
+            <div class="settings-row"><span>账号</span><span id="settingsAccount">—</span></div>
+            <div class="settings-row"><span>ID</span><span id="settingsAccountId">—</span></div>
+            <div class="settings-row"><span>状态</span><span id="settingsStatus">—</span></div>
+            <div class="settings-row"><span>服务器</span><span id="settingsUrl">—</span></div>
+            <div class="settings-row"><span>Owner 权限</span><span id="settingsOwnerStatus">—</span></div>
+          </div>
+          <button id="reconnectBtn" class="ghost-btn wide">重新连接</button>
+          <button id="logoutBtn" class="danger-btn" style="margin-top:8px;">退出登录</button>
+        </div>
+
+        <div class="settings-section" id="settingsPersona">
+          <div class="section-head">
+            <h3>AI 人设</h3>
+            <button id="editPersona" class="ghost-btn compact">编辑</button>
+          </div>
+          <div class="persona-preview">
+            <div class="persona-preview-head">
+              <span class="persona-preview-title">当前人设</span>
+              <span id="personaSummary" class="persona-preview-meta">—</span>
+            </div>
+            <div id="personaPreview" class="persona-preview-text">加载中…</div>
+          </div>
+          <div id="personaPresetsSettingsWrap" class="hidden">
+            <div class="persona-presets-label">预定义人设</div>
+            <div id="personaPresetsSettings" class="persona-presets"></div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head">
+            <h3>模型与能力</h3>
+            <button id="addModel" class="ghost-btn">添加模型</button>
+          </div>
+          <p class="hint">LLM 配置整段 JSON 加密保存；普通用户需要配置自己的配置才能聊天；Owner/主会话可回退全局模型。</p>
+          <div id="modelList" class="model-list"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head">
+            <h3>登录设备</h3>
+          </div>
+          <p class="hint">设备 ID 由客户端自动生成，仅用于消息路由，不参与身份/权限。</p>
+          <div id="deviceList" class="device-list"></div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head">
+            <h3>Jarvis 工具</h3>
+          </div>
+          <p class="hint">查看 Jarvis 当前可用的工具和启停状态。</p>
+          <button id="openToolsBtn" class="ghost-btn wide" type="button">查看 Jarvis 工具</button>
+        </div>
+
+        <div class="settings-section" id="notifySection">
+          <div class="section-head">
+            <h3>系统通知</h3>
+            <span class="muted" id="notifyStatus"></span>
+          </div>
+          <label class="check-row">
+            <input id="notifyToggle" type="checkbox" />
+            <span>新消息使用系统通知（后台 / 锁屏）</span>
+          </label>
+          <p class="hint">需要允许系统通知权限。App 后台保活时会有一条低优先级常驻通知；被系统清理后可能收不到，保持后台运行更稳定。</p>
+          <div class="settings-row"><span>电池优化</span><span id="batteryStatus">—</span></div>
+          <div class="settings-row"><span>精确闹钟（看门狗）</span><span id="exactAlarmStatus">—</span></div>
+          <div class="settings-row"><span>通知监听（票务行程）</span><span id="listenerStatus">—</span></div>
+          <div class="keepalive-actions">
+            <button id="openBatteryBtn" class="ghost-btn">电池不优化</button>
+            <button id="openStartupBtn" class="ghost-btn">自启动设置</button>
+            <button id="openNotifySettingsBtn" class="ghost-btn">通知设置</button>
+            <button id="openExactAlarmBtn" class="ghost-btn">精确闹钟</button>
+            <button id="openListenerSettingsBtn" class="ghost-btn">通知使用权</button>
+            <button id="openAppSettingsBtn" class="ghost-btn">应用设置</button>
+          </div>
+          <p class="hint">一加/ColorOS：允许自启动、关联启动、后台活动；最近任务里锁定 Jarvis。</p>
+          <p class="hint">开启「通知使用权」后，Jarvis 能自动读取 12306 等 App 的出票通知并同步行程、建提醒。</p>
+          <button id="notifyTestBtn" class="ghost-btn wide">发送测试通知</button>
+        </div>
+
+        <div class="settings-section" id="voiceReplySection">
+          <div class="section-head">
+            <h3>语音回复</h3>
+          </div>
+          <label class="check-row">
+            <input id="voiceReplyToggle" type="checkbox" />
+            <span>Jarvis 回复时附带语音（只念口语段 + 文字详情）</span>
+          </label>
+          <p class="hint">开启后，Jarvis 会把回复里适合念出来的口语部分（打招呼、简单结论、猫娘语气）合成一条语音消息发回来，详细内容看文字就行。</p>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head">
+            <h3>测试模式</h3>
+          </div>
+          <label class="check-row">
+            <input id="testModeToggle" type="checkbox" />
+            <span>当前 App 仅作测试/备用；正式使用请用微信</span>
+          </label>
+        </div>
+
+        <div class="settings-section" id="updateSection">
+          <div class="section-head">
+            <h3>App 更新</h3>
+            <span class="muted" id="updateStatus"></span>
+          </div>
+          <div class="settings-row"><span>当前版本</span><span id="appVersion">—</span></div>
+          <p class="hint">检查到新版本后会打开浏览器下载 APK；下载完成后在浏览器的下载记录或文件管理器里手动安装，不再使用 App 内置安装器。</p>
+          <button id="checkUpdateBtn" class="ghost-btn wide">检查更新</button>
+          <button id="installUpdateBtn" class="primary-btn wide hidden">下载安装包</button>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-head"><h3>关于</h3></div>
+          <p class="hint">Jarvis App 测试版 · 微信是正常使用主渠道。<br />会话/工具/用量数据按用户隔离。</p>
+        </div>
+      </section>
+    </main>
+
+    <nav id="bottomNav">
+      <button class="nav-btn active" data-tab="chat">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+        <span class="nav-label">会话</span>
+        <span id="chatUnread" class="nav-badge hidden"></span>
+      </button>
+      <button class="nav-btn" data-tab="apps">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+        <span class="nav-label">应用</span>
+      </button>
+      <button class="nav-btn" data-tab="usage">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span>
+        <span class="nav-label">用量</span>
+      </button>
+      <button class="nav-btn" data-tab="settings">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <span class="nav-label">设置</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="attachSheet" class="attach-sheet hidden">
+    <div id="attachBackdrop" class="sheet-backdrop"></div>
+    <div class="sheet-panel">
+      <div class="sheet-grid">
+        <button class="sheet-item" data-kind="image"><span class="sheet-icon">🖼️</span><span>图片</span></button>
+        <button class="sheet-item" data-kind="camera"><span class="sheet-icon">📷</span><span>拍照</span></button>
+        <button class="sheet-item" data-kind="video"><span class="sheet-icon">🎬</span><span>视频</span></button>
+        <button class="sheet-item" data-kind="cameraVideo"><span class="sheet-icon">🎥</span><span>拍视频</span></button>
+        <button class="sheet-item" data-kind="audio"><span class="sheet-icon">🎤</span><span>语音</span></button>
+        <button class="sheet-item" data-kind="file"><span class="sheet-icon">📄</span><span>文件</span></button>
+      </div>
+      <button id="attachCancel" class="sheet-cancel">取消</button>
+    </div>
+  </div>
+
+  <div id="fileViewer" class="file-viewer hidden">
+    <div class="file-viewer-bar">
+      <span id="fileViewerName" class="file-viewer-name">文件</span>
+      <div class="file-viewer-actions">
+        <button id="fileViewerSystem" class="file-viewer-btn">系统打开</button>
+        <button id="fileViewerDownload" class="file-viewer-btn">下载</button>
+        <button id="fileViewerMinimize" class="file-viewer-btn minimize">最小化</button>
+        <button id="fileViewerClose" class="file-viewer-btn quit">退出</button>
+      </div>
+    </div>
+    <div id="fileViewerHint" class="file-viewer-hint hidden"></div>
+    <div id="fileViewerBody" class="file-viewer-body"></div>
+  </div>
+
+
+  <div id="imageFeedbackSheet" class="attach-sheet hidden">
+    <div id="imageFeedbackBackdrop" class="sheet-backdrop"></div>
+    <div class="sheet-panel">
+      <div id="imageFeedbackTitle" class="file-exit-title">这张哪里好？</div>
+      <div id="imageFeedbackTags" class="feedback-tags"></div>
+      <textarea id="imageFeedbackNote" class="feedback-note" rows="2" placeholder="再补一句（可选），比如“眼睛画得好”“背景太乱”"></textarea>
+      <button id="imageFeedbackSave" class="primary-btn">保存反馈</button>
+      <button id="imageFeedbackSkip" class="sheet-cancel">不写原因，直接记录</button>
+    </div>
+  </div>
+
+  <div id="scheduleModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="scheduleModalTitle">新日程</h2>
+        <button id="scheduleModalClose" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <label>标题
+        <input id="scheduleTitleInput" type="text" maxlength="80" placeholder="例如：体检 / 和小王吃饭" />
+      </label>
+      <label>时间
+        <input id="scheduleStartInput" type="datetime-local" />
+      </label>
+      <label>预计完成时间（可选，留空默认按开始后 1 小时）
+        <input id="scheduleExpectedInput" type="datetime-local" />
+      </label>
+      <label>提前提醒（分钟，0 = 准时）
+        <input id="scheduleRemindInput" type="number" min="0" max="10080" step="1" placeholder="0" />
+      </label>
+      <label>备注（可选）
+        <textarea id="scheduleNotesInput" class="persona-textarea" rows="3" placeholder="地址、要带的东西…"></textarea>
+      </label>
+      <label>优先级
+        <select id="schedulePriorityInput">
+          <option value="normal">普通</option>
+          <option value="high">高</option>
+          <option value="low">低</option>
+        </select>
+      </label>
+      <div class="task-modal-actions">
+        <button id="scheduleDeleteBtn" class="ghost-btn danger-btn hidden" type="button">删除</button>
+        <button id="scheduleSaveBtn" class="primary-btn" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cronModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="cronModalTitle">新定时任务</h2>
+        <button id="cronModalClose" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <label>任务 ID（字母开头；创建后不可改）
+        <input id="cronIdInput" type="text" maxlength="41" placeholder="如 my-reminder" />
+      </label>
+      <label>简要描述（列表和消息标签里显示）
+        <input id="cronSummaryInput" type="text" maxlength="60" placeholder="如 每日喝水提醒" />
+      </label>
+      <label>时间规则
+        <select id="cronRuleType">
+          <option value="daily">每天</option>
+          <option value="weekly">每周</option>
+          <option value="monthly">每月某日</option>
+          <option value="hourly">每小时（固定分钟）</option>
+          <option value="once">一次性</option>
+          <option value="idle">空闲触发</option>
+          <option value="randomSleep">每天随机（入睡）</option>
+          <option value="randomWake">每天随机（起床）</option>
+        </select>
+      </label>
+      <div class="task-rule-row" id="cronRuleWeekly">
+        <label>星期
+          <select id="cronDowInput">
+            <option value="1">周一</option>
+            <option value="2">周二</option>
+            <option value="3">周三</option>
+            <option value="4">周四</option>
+            <option value="5">周五</option>
+            <option value="6">周六</option>
+            <option value="0">周日</option>
+          </select>
+        </label>
+      </div>
+      <div class="task-rule-row" id="cronRuleMonthly">
+        <label>每月几号（1-31，没有该日则月末触发）<input id="cronDomInput" type="number" min="1" max="31" step="1" /></label>
+      </div>
+      <div class="task-rule-row" id="cronRuleHM">
+        <label>小时（0-23）<input id="cronHourInput" type="number" min="0" max="23" step="1" /></label>
+        <label>分钟（0-59）<input id="cronMinuteInput" type="number" min="0" max="59" step="1" /></label>
+      </div>
+      <div class="task-rule-row" id="cronRuleMinuteOnly">
+        <label>每小时的第几分钟（0-59）<input id="cronMinuteOnlyInput" type="number" min="0" max="59" step="1" /></label>
+      </div>
+      <div class="task-rule-row" id="cronRuleOnce">
+        <label>触发时间<input id="cronOnceInput" type="datetime-local" /></label>
+      </div>
+      <div class="task-rule-row" id="cronRuleIdle">
+        <label>空闲多少小时后触发<input id="cronIdleHoursInput" type="number" min="0.5" step="0.5" /></label>
+        <label>再次触发的间隔（小时，可选）<input id="cronRefireInput" type="number" min="1" step="1" /></label>
+      </div>
+      <label>任务指令（prompt，写给模型执行）
+        <textarea id="cronPromptInput" class="persona-textarea" rows="6" placeholder="定时触发时让 Jarvis 做什么…"></textarea>
+      </label>
+      <label class="check-row">
+        <input id="cronEnabledInput" type="checkbox" checked />
+        <span>启用</span>
+      </label>
+      <div class="task-modal-actions">
+        <button id="cronDeleteBtn" class="ghost-btn danger-btn hidden" type="button">删除</button>
+        <button id="cronSaveBtn" class="primary-btn" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cronArchiveModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="cronArchiveTitle">任务记录</h2>
+        <button id="cronArchiveClose" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <div id="cronArchiveList" class="archive-list"></div>
+    </div>
+  </div>
+
+  <div id="login" class="setup hidden">
+    <div class="setup-card">
+      <h1>登录 Jarvis</h1>
+      <p class="hint">账号 + 密码登录。注册需要填写昵称，账号唯一；昵称和密码不做唯一性限制。</p>
+      <p class="hint">已有账号请直接登录；注册新账号会创建独立数据，不会继承原会话。</p>
+      <label>昵称（注册时填写）
+        <input id="loginNickname" type="text" placeholder="例如：大耳朵芙芙" />
+      </label>
+      <label>账号
+        <input id="loginUsername" type="text" autocomplete="username" placeholder="账号唯一" />
+      </label>
+      <label>密码
+        <input id="loginPassword" type="password" autocomplete="current-password" placeholder="密码" />
+      </label>
+      <p class="hint error-text" id="loginError"></p>
+      <button id="loginBtn" class="primary-btn">登录</button>
+      <button id="registerBtn" class="ghost-btn wide">注册新账号</button>
+      <button id="advancedSetup" class="link-btn">高级：连接设置</button>
+    </div>
+  </div>
+
+  <div id="setup" class="setup hidden">
+    <div class="setup-card">
+      <h1>连接 Jarvis</h1>
+      <p class="hint">手机先连上 Tailscale，再填入电脑端 Bridge 的地址。登录后会自动保存用户 token。</p>
+      <label>服务器地址
+        <input id="setupUrl" type="url" placeholder="http://100.100.142.113:17779" />
+      </label>
+      <label>Owner 令牌（可选）
+        <input id="setupOwnerToken" type="password" placeholder="填 owner-token.txt，用于 owner 权限" />
+      </label>
+      <button id="setupSave" class="primary-btn">保存连接设置</button>
+      <button id="setupBack" class="link-btn">返回登录</button>
+      <p class="hint error-text" id="setupError"></p>
+    </div>
+  </div>
+
+  <div id="modelModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modelModalTitle">添加模型</h2>
+        <button id="modelCancel" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <label>能力
+        <select id="modelCapability">
+          <option value="chat">对话 LLM</option>
+          <option value="image">图片生成</option>
+          <option value="video">视频生成</option>
+          <option value="voice">语音</option>
+          <option value="embedding">Embedding</option>
+        </select>
+      </label>
+
+      <div id="modelChatBox">
+        <label>LLM 配置（JSON）
+          <textarea id="modelConfigText" rows="9" spellcheck="false" placeholder='{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://...",
+    "ANTHROPIC_AUTH_TOKEN": "..."
+  },
+  "model": "opus"
+}'></textarea>
+        </label>
+        <p class="hint">整段 JSON 会加密保存，不拆分字段；兼容 Claude Code settings 格式（env.ANTHROPIC_* / model）。编辑时留空表示保持原配置。</p>
+        <label>上下文窗口（tokens，留空 = 模型默认）
+          <input id="modelContextWindow" type="number" min="100000" max="1000000" step="1000" placeholder="例如 500000" />
+        </label>
+        <p class="hint">只影响上下文条的显示上限、自动压缩阈值和记忆预算，不会改动上面的 JSON / token。</p>
+      </div>
+
+      <div id="modelFields" class="hidden">
+        <label>名称
+          <input id="modelName" type="text" placeholder="例如 Claude / GPT-4o" />
+        </label>
+        <label>Provider
+          <select id="modelProvider">
+            <option value="anthropic">Anthropic 兼容</option>
+            <option value="openai">OpenAI 兼容</option>
+            <option value="custom">自定义</option>
+          </select>
+        </label>
+        <label>Base URL
+          <input id="modelBaseUrl" type="url" placeholder="https://api.anthropic.com" />
+        </label>
+        <label>模型名
+          <input id="modelId" type="text" placeholder="claude-sonnet-4-5" />
+        </label>
+        <label>API Key
+          <input id="modelApiKey" type="password" placeholder="留空表示不修改" />
+        </label>
+        <label class="check-row">
+          <input id="modelEnabled" type="checkbox" checked />
+          <span>启用</span>
+        </label>
+      </div>
+
+      <p class="hint" id="modelHint">对话模型直接粘贴 JSON；图片/视频/语音模型先保存配置，执行适配在下一阶段。</p>
+      <p class="hint" id="modelTestResult"></p>
+      <div class="modal-actions">
+        <button id="modelTest" class="ghost-btn">测试连接</button>
+        <button id="modelSave" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="personaModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>AI 人设与运行状态</h2>
+        <button id="personaCancel" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <label>语言风格 / 人设 / 特点
+        <textarea id="personaContent" class="persona-textarea" rows="10" spellcheck="false" placeholder="只填写 AI 的语言风格、人设和性格特点。例如：说话温柔简洁，自称猫娘，喜欢撒娇，偶尔用颜文字…"></textarea>
+      </label>
+      <p class="hint">这里只写语言风格、人设和特点；工具、权限、系统规则、记忆等其他内容不要写。保存后从下一轮对话开始生效。</p>
+      <label>运行状态语气
+        <select id="personaStatusStyle">
+          <option value="auto">跟随人设（自动判断）</option>
+          <option value="cat">猫娘可爱</option>
+          <option value="plain">简洁中性</option>
+          <option value="custom">自定义后缀</option>
+        </select>
+      </label>
+      <label id="personaSuffixRow" class="hidden">状态后缀（最多 16 字）
+        <input id="personaStatusSuffix" type="text" maxlength="16" placeholder="例如：哒、呀、~" />
+      </label>
+      <p class="hint">“思考中”“整理回复中”等运行状态会按这里的语气显示。</p>
+      <div id="personaPresetsWrap" class="hidden">
+        <div class="persona-presets-label">预定义人设</div>
+        <div id="personaPresets" class="persona-presets"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="personaMoreSettings" class="ghost-btn">更多设置</button>
+        <button id="personaReset" class="ghost-btn">用默认人设</button>
+        <button id="personaSave" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toolModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="toolModalTitle">工具</h2>
+        <button id="toolCancel" class="icon-close" aria-label="关闭">×</button>
+      </div>
+      <div id="toolModalBody"></div>
+      <div class="modal-actions">
+        <button id="toolSave" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="approvalModal" class="modal hidden">
+    <div class="modal-card approval-card">
+      <div class="modal-head">
+        <h2>🔐 管理员授权请求</h2>
+      </div>
+      <p class="approval-summary" id="approvalSummary"></p>
+      <pre class="approval-command" id="approvalCommand"></pre>
+      <p class="hint" id="approvalHint">点「允许」将以管理员权限在你的电脑上执行这条命令；长时间未处理会自动取消。</p>
+      <div class="modal-actions">
+        <button id="approvalDeny" class="ghost-btn">拒绝</button>
+        <button id="approvalAllow" class="primary-btn">允许</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app/app.js?v=119"></script>
+</body>
+</html>
