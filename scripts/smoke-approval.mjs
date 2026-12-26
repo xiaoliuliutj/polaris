@@ -96,6 +96,40 @@ try {
   const memory = await api('/api/memory', { token })
   check('工具副作用已生效', (memory.json.data?.items || []).some((m) => m.content.includes('审批写入记忆')))
 
+  // ---- 同工具审批一次后免审批 ----
+  const allowlist1 = await api('/api/approvals/allowlist', { token })
+  check('同意过的工具进入免审批列表', (allowlist1.json.data?.tools || []).some((t) => t.tool === 'memory.add'), JSON.stringify(allowlist1.json).slice(0, 300))
+
+  const pendingBefore = (await api('/api/approvals', { token })).json.data?.approvals || []
+  const second = await api('/api/session/send', {
+    method: 'POST',
+    token,
+    body: { text: '[tool:memory.add] 免审批第二次', sessionId: 'approve-once-2' },
+  })
+  check('第二次同工具调用不再挂审批', second.json.ok === true && second.json.toolCalls === 1, JSON.stringify(second.json).slice(0, 400))
+  const pendingAfter = (await api('/api/approvals', { token })).json.data?.approvals || []
+  check('没有产生新的待审批', pendingBefore.length === 0 && pendingAfter.length === 0)
+  const memory2 = await api('/api/memory', { token })
+  check('第二次调用直接生效', (memory2.json.data?.items || []).some((m) => m.content.includes('免审批第二次')))
+
+  // ---- 撤销免审批后恢复审批 ----
+  const revoke = await api('/api/approvals/allowlist/memory.add', { method: 'DELETE', token })
+  check('撤销免审批记录', revoke.json.ok === true && !(revoke.json.data?.tools || []).some((t) => t.tool === 'memory.add'), JSON.stringify(revoke.json).slice(0, 300))
+  const thirdPromise = api('/api/session/send', {
+    method: 'POST',
+    token,
+    body: { text: '[tool:memory.add] 撤销后又要审批', sessionId: 'approve-once-3' },
+  })
+  const gotThirdApproval = await waitFor(async () => {
+    const r = await api('/api/approvals', { token })
+    return (r.json.data?.approvals || []).length > 0
+  }, 10000)
+  check('撤销后再调用重新触发审批', gotThirdApproval)
+  const pend3 = ((await api('/api/approvals', { token })).json.data?.approvals || [])[0]
+  await api(`/api/approvals/${pend3.approvalId}/decision`, { method: 'POST', token, body: { approve: true } })
+  const third = await thirdPromise
+  check('重新审批后回合完成', third.json.ok === true, JSON.stringify(third.json).slice(0, 300))
+
   console.log(`\n结果：${passed} passed, ${failed} failed`)
   if (failed) {
     console.log(logs.slice(-2000))

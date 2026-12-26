@@ -7,6 +7,7 @@
  *   3. 超时/拒绝 → 工具不执行
  *
  * 持久化：data/users/<uid>/approvals.json { version: 1, items: [...] }（按 approvalId upsert，保留最近 500 条）
+ * 审批一次记忆：同意过的工具记入 data/users/<uid>/approved-tools.json，同一用户后续调用同工具免审批
  * 重启恢复：recoverOnBoot() 把遗留 pending 标 expired（resolution=SERVICE_RESTART）；
  *           原 Run 由 runStore.scanInterrupted 标 interrupted；启动时给会话留一条提示消息并投递。
  */
@@ -88,8 +89,54 @@ export class ApprovalManager {
     item.record.decidedAt = new Date().toISOString()
     item.record.resolution = approve ? 'APPROVED' : 'DENIED'
     this._persist(userId, item.record)
+    if (approve) this.approveTool(userId, item.record.tool, { approvalId, runId: item.record.runId })
     item.resolve({ approved: !!approve, reason: approve ? 'APPROVED' : 'DENIED' })
     return item.record
+  }
+
+  /* ---------------- 工具级「审批一次」记忆 ---------------- */
+
+  _toolsFile(userId) {
+    ensureUserDirs(this.dataDir, userId)
+    return path.join(userDir(this.dataDir, userId), 'approved-tools.json')
+  }
+
+  _readTools(userId) {
+    if (!this.dataDir) return { version: 1, tools: {} }
+    const data = readJson(this._toolsFile(userId), { version: 1, tools: {} })
+    return data && typeof data.tools === 'object' && data.tools ? data : { version: 1, tools: {} }
+  }
+
+  isToolApproved(userId, tool) {
+    if (!tool) return false
+    return !!this._readTools(userId).tools[tool]
+  }
+
+  approveTool(userId, tool, meta = {}) {
+    if (!tool) return null
+    const data = this._readTools(userId)
+    const entry = {
+      tool,
+      approvedAt: new Date().toISOString(),
+      approvalId: meta.approvalId || null,
+      runId: meta.runId || null,
+    }
+    data.tools[tool] = entry
+    if (this.dataDir) writeJson(this._toolsFile(userId), data)
+    return entry
+  }
+
+  revokeTool(userId, tool) {
+    const data = this._readTools(userId)
+    if (!tool || !data.tools[tool]) return false
+    delete data.tools[tool]
+    if (this.dataDir) writeJson(this._toolsFile(userId), data)
+    return true
+  }
+
+  listApprovedTools(userId) {
+    return Object.values(this._readTools(userId).tools)
+      .sort((a, b) => String(b.approvedAt || '').localeCompare(String(a.approvedAt || '')))
   }
 
   /** 待审批（内存中等待决策的项，供 UI 显示操作按钮） */
