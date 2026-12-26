@@ -12,18 +12,27 @@ import androidx.compose.ui.platform.LocalContext
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.native.NativeTools
-import dev.polaris.tianquan.net.PolarisClient
 import dev.polaris.tianquan.notify.NotifyService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.UUID
 
-/** 回合进行中的占位气泡（v1 没有 text.delta，靠 turn_status 展示状态，assistant 到达后移除） */
-private const val PENDING_ID = "__pending__"
+/** 进行中的回合状态（由 WS turn_status 驱动） */
+data class RunState(val state: String, val tool: String, val since: Long)
 
 private fun parseIsoMillis(value: String): Long =
-    runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
+    isoMillis(value).let { if (it > 0) it else System.currentTimeMillis() }
+
+private fun parseSince(raw: Any?): Long = when (raw) {
+    is Number -> {
+        val v = raw.toLong()
+        if (v in 1..9_999_999_999L) v * 1000 else v
+    }
+    is String -> isoMillis(raw).let { if (it > 0) it else System.currentTimeMillis() }
+    else -> System.currentTimeMillis()
+}
 
 /** v1 会话消息（role: user / bot / system）→ App 的 ChatMessage（assistant / user / system） */
 private fun parseV1Message(obj: JSONObject): ChatMessage? {
@@ -39,23 +48,15 @@ private fun parseV1Message(obj: JSONObject): ChatMessage? {
         role = role,
         text = obj.optString("text"),
         ts = parseIsoMillis(obj.optString("ts")),
+        tag = obj.optString("tag", ""),
+        cronSummary = obj.optString("cronSummary", ""),
     )
-}
-
-private suspend fun fetchV1Messages(client: PolarisClient): List<ChatMessage>? {
-    val data = client.getJson("/api/v1/session/current").getOrNull() ?: return null
-    val arr = data.optJSONArray("messages") ?: return null
-    val out = mutableListOf<ChatMessage>()
-    for (i in 0 until arr.length()) {
-        val obj = arr.optJSONObject(i) ?: continue
-        parseV1Message(obj)?.let { out.add(it) }
-    }
-    return out
 }
 
 @Composable
 fun PolarisApp() {
-    val app = LocalContext.current.applicationContext as PolarisApplication
+    val context = LocalContext.current
+    val app = context.applicationContext as PolarisApplication
     val prefs = app.prefs
     val client = app.client
     val native = remember { NativeTools(app) }
@@ -64,24 +65,65 @@ fun PolarisApp() {
     var loggedIn by remember { mutableStateOf(prefs.token.isNotBlank()) }
     var connected by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
+    var assistantName by remember { mutableStateOf("Jarvis") }
+    var owner by remember { mutableStateOf(false) }
+    var mood by remember { mutableStateOf(0.0) }
+    var moodSpecial by remember { mutableStateOf("") }
+    var running by remember { mutableStateOf<RunState?>(null) }
+    var approval by remember { mutableStateOf<JSONObject?>(null) }
 
-    fun setPendingStatus(label: String) {
-        val index = messages.indexOfFirst { it.id == PENDING_ID }
-        if (index >= 0) {
-            messages[index] = messages[index].copy(text = label, pending = true)
-        } else {
-            messages.add(ChatMessage(id = PENDING_ID, role = "assistant", text = label, pending = true))
+    fun logout() {
+        client.disconnect()
+        prefs.clearSession()
+        messages.clear()
+        connected = false
+        running = null
+        approval = null
+        loggedIn = false
+    }
+
+    suspend fun loadSession() {
+        val data = client.getJson("/api/v1/session/current").getOrNull() ?: return
+        val arr = data.optJSONArray("messages")
+        if (arr != null) {
+            val out = mutableListOf<ChatMessage>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseV1Message(obj)?.let { out.add(it) }
+            }
+            messages.clear()
+            messages.addAll(out)
+        }
+        owner = data.optBoolean("owner", owner)
+        val r = data.optJSONObject("running")
+        running = if (r != null) RunState(r.optString("state").ifBlank { "thinking" }, "", parseSince(r.opt("since"))) else null
+    }
+
+    suspend fun loadMood() {
+        client.getJson("/api/v1/mood").onSuccess {
+            mood = it.optDouble("mood", 0.0)
+            moodSpecial = it.str("special")
         }
     }
 
-    fun clearPending() {
-        messages.removeAll { it.id == PENDING_ID }
+    suspend fun loadSettings() {
+        client.getJson("/api/v1/settings").onSuccess {
+            val settings = it.optJSONObject("settings")
+            val name = settings?.optString("assistantName", "").orEmpty().ifBlank { "Jarvis" }
+            assistantName = name
+        }
+    }
+
+    suspend fun loadApprovals() {
+        client.getJson("/api/v1/admin/approvals").onSuccess {
+            val list = it.optJSONArray("approvals")?.objects() ?: emptyList()
+            approval = list.firstOrNull { a -> a.str("status").ifBlank { "pending" } == "pending" }
+        }
     }
 
     LaunchedEffect(Unit) {
-        // 上次进程被杀时可能留下「思考中…」占位，恢复缓存时丢掉
-        val cached = ChatMessage.listFromJson(prefs.messagesJson).filter { it.id != PENDING_ID }
-        if (cached.isNotEmpty()) messages.addAll(cached)
+        val cached = ChatMessage.listFromJson(prefs.messagesJson)
+        if (cached.isNotEmpty() && messages.isEmpty()) messages.addAll(cached)
     }
 
     LaunchedEffect(loggedIn) {
@@ -99,25 +141,27 @@ fun PolarisApp() {
             when (event.type) {
                 "hello" -> {
                     connected = true
-                    val loaded = fetchV1Messages(client)
-                    if (loaded != null) {
-                        messages.clear()
-                        messages.addAll(loaded)
-                    }
+                    loadSession()
+                    loadMood()
+                    loadSettings()
+                    loadApprovals()
                 }
-                "connection.failed", "connection.closed" -> connected = false
+                "connection.failed" -> connected = false
+                "connection.closed" -> {
+                    connected = false
+                    if (event.json.optInt("code") == 4401) logout()
+                }
 
                 "turn_status" -> {
                     when (event.json.optString("state")) {
-                        "done" -> clearPending()
-                        "thinking" -> setPendingStatus("思考中…")
-                        "writing" -> setPendingStatus("整理回复中…")
-                        "tool" -> setPendingStatus("调用 ${event.json.optString("tool").ifBlank { "工具" }}…")
+                        "thinking" -> running = RunState("thinking", "", parseSince(event.json.opt("since")))
+                        "writing" -> running = RunState("writing", "", running?.since ?: System.currentTimeMillis())
+                        "tool" -> running = RunState("tool", event.json.optString("tool"), running?.since ?: System.currentTimeMillis())
+                        "done" -> running = null
                     }
                 }
 
                 "assistant" -> {
-                    clearPending()
                     val text = event.json.optString("text")
                     if (text.isNotBlank()) {
                         val id = event.json.optString("id").ifBlank { UUID.randomUUID().toString() }
@@ -128,6 +172,8 @@ fun PolarisApp() {
                                     role = "assistant",
                                     text = text,
                                     ts = parseIsoMillis(event.json.optString("timestamp")),
+                                    tag = event.json.optString("tag", ""),
+                                    cronSummary = event.json.optString("cronSummary", ""),
                                 )
                             )
                         }
@@ -135,24 +181,12 @@ fun PolarisApp() {
                 }
 
                 "approval_request" -> {
-                    val approval = event.json.optJSONObject("approval")
-                    if (approval != null) {
-                        val summary = approval.optString("summary").ifBlank { "需要审批" }
-                        val id = "approval:${approval.optString("id")}"
-                        if (messages.none { it.id == id }) {
-                            messages.add(
-                                ChatMessage(
-                                    id = id,
-                                    role = "system",
-                                    text = "等待审批：$summary",
-                                )
-                            )
-                        }
-                    }
+                    val ap = event.json.optJSONObject("approval")
+                    if (ap != null) approval = ap
                 }
 
                 "error" -> {
-                    clearPending()
+                    running = null
                     val text = event.json.optString("text")
                     if (text.isNotBlank()) {
                         messages.add(
@@ -204,12 +238,18 @@ fun PolarisApp() {
             prefs = prefs,
             messages = messages,
             connected = connected,
+            assistantName = assistantName,
+            owner = owner,
+            mood = mood,
+            moodSpecial = moodSpecial,
+            running = running,
+            approval = approval,
             onSend = { text ->
                 val messageId = UUID.randomUUID().toString()
                 messages.add(ChatMessage(id = messageId, role = "user", text = text))
                 scope.launch {
                     client.sendChat(text, messageId).onFailure { err ->
-                        clearPending()
+                        running = null
                         messages.add(
                             ChatMessage(
                                 id = UUID.randomUUID().toString(),
@@ -220,13 +260,45 @@ fun PolarisApp() {
                     }
                 }
             },
-            onLogout = {
-                client.disconnect()
-                prefs.clearSession()
-                messages.clear()
-                connected = false
-                loggedIn = false
+            onInterrupt = {
+                scope.launch {
+                    client.postJson("/api/v1/session/interrupt")
+                        .onSuccess { running = null }
+                        .onFailure { showToast(context, it.message ?: "打断失败") }
+                }
             },
+            onRefresh = {
+                scope.launch {
+                    loadSession()
+                    loadMood()
+                    loadSettings()
+                }
+            },
+            onAssistantNameChange = { assistantName = it },
+            onApprovalDecision = { allow ->
+                val id = approval?.optString("id").orEmpty()
+                if (id.isNotBlank()) {
+                    scope.launch {
+                        client.postJson(
+                            "/api/v1/admin/approvals/${URLEncoder.encode(id, "UTF-8")}/decide",
+                            JSONObject().put("decision", if (allow) "allow" else "deny"),
+                        )
+                            .onSuccess {
+                                approval = null
+                                loadApprovals()
+                            }
+                            .onFailure { showToast(context, "审批失败：${it.message}") }
+                    }
+                }
+            },
+            onReconnect = {
+                client.disconnect()
+                client.connect()
+            },
+            onSendTestNotification = {
+                runCatching { native.notify("Polaris", "测试通知：如果你看到这条，说明通知正常喵～") }
+            },
+            onLogout = { logout() },
         )
     }
 }

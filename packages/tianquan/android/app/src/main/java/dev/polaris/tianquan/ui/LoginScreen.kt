@@ -1,5 +1,7 @@
 package dev.polaris.tianquan.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -8,15 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,10 +26,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.polaris.tianquan.net.PolarisClient
 import kotlinx.coroutines.launch
 
@@ -63,60 +68,70 @@ fun LoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(JarvisCanvas)
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 20.dp),
+            .padding(horizontal = 18.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Polaris", style = MaterialTheme.typography.headlineLarge)
-        Spacer(Modifier.height(6.dp))
-        Text("天权 · 连接你的天枢", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(20.dp))
-
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text("天枢地址") },
-            placeholder = { Text("http://192.168.1.10:17780") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = username,
-            onValueChange = { username = it },
-            label = { Text("账号") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("密码") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-        )
-
-        if (error.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Button(
-            enabled = canSubmit,
-            onClick = { submit() },
-            modifier = Modifier.fillMaxWidth(),
+        val cardShape = RoundedCornerShape(16.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(JarvisCard)
+                .border(1.dp, JarvisLine, cardShape)
+                .padding(18.dp),
         ) {
-            if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            else Text("登录")
+            Text("登录 Jarvis", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = JarvisText)
+            Spacer(Modifier.height(6.dp))
+            HintText("账号 + 密码登录天枢（Polaris 云端服务）。")
+            Spacer(Modifier.height(4.dp))
+            DialogField(
+                "服务器地址",
+                server,
+                { server = it },
+                placeholder = "http://8.133.190.117",
+            )
+            DialogField(
+                "账号",
+                username,
+                { username = it },
+                placeholder = "账号唯一",
+            )
+            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Text("密码", fontSize = 12.sp, color = JarvisMuted)
+                Spacer(Modifier.height(5.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    placeholder = { Text("密码", color = Color(0xFFA8B0AA), fontSize = 14.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(9.dp),
+                    textStyle = TextStyle(fontSize = 14.sp, color = JarvisText),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = JarvisCanvas,
+                        unfocusedContainerColor = JarvisCanvas,
+                        focusedBorderColor = JarvisGreenSoft,
+                        unfocusedBorderColor = JarvisLine,
+                    ),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+            }
+            if (error.isNotBlank()) {
+                Text(error, color = JarvisDanger, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+            }
+            PrimaryButton(
+                text = if (loading) "登录中…" else "登录",
+                enabled = canSubmit,
+                onClick = { submit() },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

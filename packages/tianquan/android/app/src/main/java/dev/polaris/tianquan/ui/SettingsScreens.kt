@@ -1,0 +1,659 @@
+package dev.polaris.tianquan.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.polaris.tianquan.data.AppPrefs
+import dev.polaris.tianquan.net.PolarisClient
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/* ---------------- 设置页 ---------------- */
+
+@Composable
+fun SettingsScreen(
+    client: PolarisClient,
+    prefs: AppPrefs,
+    connected: Boolean,
+    owner: Boolean,
+    assistantName: String,
+    onAssistantNameChange: (String) -> Unit,
+    onOpenTools: () -> Unit,
+    onOpenPersona: () -> Unit,
+    onReconnect: () -> Unit,
+    onLogout: () -> Unit,
+    onSendTestNotification: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var me by remember { mutableStateOf<JSONObject?>(null) }
+    var testMode by remember { mutableStateOf(true) }
+    var voiceReply by remember { mutableStateOf(false) }
+    var notifyOn by remember { mutableStateOf(true) }
+    var devices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var personaContent by remember { mutableStateOf<String?>(null) }
+    var personaStatusStyle by remember { mutableStateOf("auto") }
+    var personaStatusSuffix by remember { mutableStateOf("") }
+    var updateStatus by remember { mutableStateOf("") }
+    var updateUrl by remember { mutableStateOf("") }
+
+    var editingNickname by remember { mutableStateOf(false) }
+    var nicknameInput by remember { mutableStateOf("") }
+    var editingAssistantName by remember { mutableStateOf(false) }
+    var assistantNameInput by remember { mutableStateOf("") }
+    var showConnDialog by remember { mutableStateOf(false) }
+    var serverInput by remember { mutableStateOf(prefs.serverUrl) }
+
+    fun loadAll() {
+        scope.launch {
+            client.getJson("/api/v1/me").onSuccess { me = it }
+            client.getJson("/api/v1/settings").onSuccess { data ->
+                val settings = data.optJSONObject("settings") ?: JSONObject()
+                val name = settings.optString("assistantName", "Jarvis")
+                if (name.isNotBlank()) onAssistantNameChange(name)
+                testMode = settings.optBoolean("testMode", true)
+                voiceReply = settings.optBoolean("voiceReply", false)
+            }
+            client.getJson("/api/v1/devices").onSuccess { devices = it.optJSONArray("devices")?.objects() ?: emptyList() }
+            client.getJson("/api/v1/persona").onSuccess {
+                personaContent = it.optString("persona")
+                val st = it.optJSONObject("status")
+                personaStatusStyle = st?.optString("style")?.ifBlank { "auto" } ?: "auto"
+                personaStatusSuffix = st?.optString("suffix").orEmpty()
+            }
+        }
+    }
+    LaunchedEffect(Unit) { loadAll() }
+
+    fun openSystem(intent: Intent) {
+        runCatching {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { showToast(context, "无法打开系统设置") }
+    }
+
+    val versionName = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0.1.0"
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(JarvisCanvas)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        PageHead(title = "设置")
+        Spacer(Modifier.height(14.dp))
+
+        /* 连接 */
+        SectionHead("连接", trailing = { GhostButton("修改", compact = true, onClick = { serverInput = prefs.serverUrl; showConnDialog = true }) })
+        SettingsCard {
+            SettingRow("昵称", me?.str("nickname").orEmpty().ifBlank { "—" }) {
+                if (editingNickname) {
+                    InlineEdit(nicknameInput, { nicknameInput = it }, onSave = {
+                        val name = nicknameInput.trim()
+                        if (name.isEmpty()) {
+                            showToast(context, "昵称不能为空")
+                        } else {
+                            scope.launch {
+                                client.putJson("/api/v1/me", JSONObject().put("nickname", name))
+                                    .onSuccess { me = it; editingNickname = false; showToast(context, "昵称已更新") }
+                                    .onFailure { showToast(context, "修改失败：${it.message}") }
+                            }
+                        }
+                    })
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(me?.str("nickname").orEmpty().ifBlank { "—" }, fontSize = 12.5.sp, color = JarvisText)
+                        Spacer(Modifier.width(6.dp))
+                        Text("✎", fontSize = 15.sp, color = JarvisText, modifier = Modifier.clickable {
+                            nicknameInput = me?.str("nickname").orEmpty()
+                            editingNickname = true
+                        }.padding(horizontal = 4.dp))
+                    }
+                }
+            }
+            RowDivider()
+            SettingRow("助手名字", assistantName.ifBlank { "Jarvis" }) {
+                if (editingAssistantName) {
+                    InlineEdit(assistantNameInput, { assistantNameInput = it }, onSave = {
+                        val name = assistantNameInput.trim()
+                        if (name.isEmpty()) {
+                            showToast(context, "助手名字不能为空")
+                        } else {
+                            scope.launch {
+                                client.putJson("/api/v1/settings", JSONObject().put("assistantName", name))
+                                    .onSuccess { onAssistantNameChange(name); editingAssistantName = false; showToast(context, "助手名字已更新") }
+                                    .onFailure { showToast(context, "修改失败：${it.message}") }
+                            }
+                        }
+                    })
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(assistantName.ifBlank { "Jarvis" }, fontSize = 12.5.sp, color = JarvisText)
+                        Spacer(Modifier.width(6.dp))
+                        Text("✎", fontSize = 15.sp, color = JarvisText, modifier = Modifier.clickable {
+                            assistantNameInput = assistantName.ifBlank { "Jarvis" }
+                            editingAssistantName = true
+                        }.padding(horizontal = 4.dp))
+                    }
+                }
+            }
+            RowDivider()
+            SettingRow("账号", me?.str("account").orEmpty().ifBlank { "—" })
+            RowDivider()
+            SettingRow("ID", maskId(me?.str("accountId")))
+            RowDivider()
+            SettingRow("状态", if (connected) "已连接" else "连接中…")
+            RowDivider()
+            SettingRow("服务器", prefs.serverUrl.ifBlank { "—" })
+            RowDivider()
+            SettingRow("Owner 权限", if (owner) "已开启" else "未开启")
+        }
+        Spacer(Modifier.height(8.dp))
+        GhostButton("重新连接", onClick = onReconnect, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        GhostButton("退出登录", onClick = onLogout, danger = true, modifier = Modifier.fillMaxWidth())
+
+        /* AI 人设 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("AI 人设", trailing = { GhostButton("编辑", compact = true, onClick = onOpenPersona) })
+        val previewShape = RoundedCornerShape(12.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(previewShape)
+                .background(JarvisCard)
+                .border(1.dp, JarvisLine, previewShape)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("当前人设", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = JarvisText, modifier = Modifier.weight(1f))
+                val tone = when (personaStatusStyle) {
+                    "cat" -> "猫娘可爱"
+                    "plain" -> "简洁中性"
+                    "custom" -> "自定义后缀" + if (personaStatusSuffix.isNotBlank()) "「$personaStatusSuffix」" else ""
+                    else -> "跟随人设"
+                }
+                Text("运行状态：$tone", fontSize = 10.5.sp, color = JarvisMuted)
+            }
+            Spacer(Modifier.height(6.dp))
+            val content = personaContent
+            if (content == null) {
+                Text("加载中…", fontSize = 12.sp, color = JarvisMuted)
+            } else {
+                Text(
+                    content.trim().ifBlank { "还没有设置人设" },
+                    fontSize = 12.sp,
+                    lineHeight = 19.sp,
+                    color = JarvisText,
+                    maxLines = 9,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        /* 模型与能力 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("模型与能力", trailing = {
+            GhostButton("添加模型", onClick = { showToast(context, "北极星暂不支持在网页管理模型配置") })
+        })
+        HintText("LLM 配置整段 JSON 加密保存；普通用户需要配置自己的配置才能聊天；Owner/主会话可回退全局模型。")
+        EmptyNote("还没有用户模型配置；普通用户需要先配置自己的模型 API。点右上角添加。", Modifier.padding(vertical = 12.dp))
+
+        /* 登录设备 */
+        Spacer(Modifier.height(12.dp))
+        SectionHead("登录设备")
+        HintText("设备 ID 由客户端自动生成，仅用于消息路由，不参与身份/权限。")
+        if (devices.isEmpty()) {
+            EmptyNote("暂无设备", Modifier.padding(vertical = 10.dp))
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                devices.forEach { d ->
+                    val shape = RoundedCornerShape(10.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(JarvisCard)
+                            .border(1.dp, JarvisLine, shape)
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(d.str("name").ifBlank { "设备" }, fontSize = 12.5.sp, color = JarvisText)
+                            val seen = d.str("lastSeen")
+                            if (seen.isNotBlank()) {
+                                Text("最近：${formatTaskTime(seen)}", fontSize = 10.5.sp, color = JarvisMuted)
+                            }
+                        }
+                        Text(if (d.optBoolean("online")) "在线" else "离线", fontSize = 12.sp, color = JarvisMuted)
+                    }
+                }
+            }
+        }
+
+        /* Jarvis 工具 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("Jarvis 工具")
+        HintText("查看 Jarvis 当前可用的工具和启停状态。")
+        GhostButton("查看 Jarvis 工具", onClick = onOpenTools, modifier = Modifier.fillMaxWidth())
+
+        /* 系统通知 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("系统通知", trailing = { Text(if (notifyOn) "已开启" else "已关闭", fontSize = 12.5.sp, color = JarvisMuted) })
+        JarvisCheckRow("新消息使用系统通知（后台 / 锁屏）", notifyOn) { notifyOn = it }
+        HintText("需要允许系统通知权限。App 后台保活时会有一条低优先级常驻通知；被系统清理后可能收不到，保持后台运行更稳定。")
+        SettingsCard {
+            SettingRow("电池优化", "—")
+            RowDivider()
+            SettingRow("精确闹钟（看门狗）", "—")
+            RowDivider()
+            SettingRow("通知监听（票务行程）", "—")
+        }
+        Spacer(Modifier.height(8.dp))
+        val keepaliveButtons: List<Pair<String, () -> Unit>> = listOf(
+            "电池不优化" to {
+                openSystem(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+            "自启动设置" to { showToast(context, "请到系统设置里允许自启动 / 关联启动 / 后台活动") },
+            "通知设置" to {
+                openSystem(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            },
+            "精确闹钟" to { showToast(context, "请到系统设置里允许精确闹钟") },
+            "通知使用权" to {
+                openSystem(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            "应用设置" to {
+                openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            },
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            keepaliveButtons.chunked(2).forEach { rowItems ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rowItems.forEach { (label, action) ->
+                        GhostButton(label, onClick = action, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        HintText("一加/ColorOS：允许自启动、关联启动、后台活动；最近任务里锁定 Jarvis。")
+        HintText("开启「通知使用权」后，Jarvis 能自动读取 12306 等 App 的出票通知并同步行程、建提醒。")
+        GhostButton("发送测试通知", onClick = onSendTestNotification, modifier = Modifier.fillMaxWidth())
+
+        /* 语音回复 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("语音回复")
+        JarvisCheckRow("Jarvis 回复时附带语音（只念口语段 + 文字详情）", voiceReply) { next ->
+            voiceReply = next
+            scope.launch {
+                client.putJson("/api/v1/settings", JSONObject().put("voiceReply", next))
+                    .onFailure { showToast(context, "保存失败：${it.message}") }
+            }
+        }
+        HintText("开启后，Jarvis 会把回复里适合念出来的口语部分（打招呼、简单结论、猫娘语气）合成一条语音消息发回来，详细内容看文字就行。")
+
+        /* 测试模式 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("测试模式")
+        JarvisCheckRow("当前 App 仅作测试/备用；正式使用请用微信", testMode) { next ->
+            testMode = next
+            scope.launch {
+                client.putJson("/api/v1/settings", JSONObject().put("testMode", next))
+                    .onFailure { showToast(context, "保存失败：${it.message}") }
+            }
+        }
+
+        /* App 更新 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("App 更新", trailing = { Text(updateStatus, fontSize = 12.sp, color = JarvisMuted) })
+        SettingsCard {
+            SettingRow("当前版本", versionName)
+        }
+        HintText("检查到新版本后会打开浏览器下载 APK；下载完成后在浏览器的下载记录或文件管理器里手动安装，不再使用 App 内置安装器。")
+        GhostButton("检查更新", onClick = {
+            updateStatus = "检查中…"
+            scope.launch {
+                client.getJson("/api/v1/app/version")
+                    .onSuccess {
+                        val v = it.str("version")
+                        updateUrl = it.str("url")
+                        updateStatus = "服务端版本 $v"
+                        if (updateUrl.isBlank()) showToast(context, "已是最新")
+                    }
+                    .onFailure {
+                        updateStatus = "检查失败"
+                        showToast(context, "检查失败：${it.message}")
+                    }
+            }
+        }, modifier = Modifier.fillMaxWidth())
+        if (updateUrl.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton("下载安装包", onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { showToast(context, "无法打开浏览器") }
+            }, modifier = Modifier.fillMaxWidth())
+        }
+
+        /* 关于 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("关于")
+        HintText("Polaris App 测试版 · 会话 / 工具 / 用量数据按用户隔离。")
+        Spacer(Modifier.height(18.dp))
+    }
+
+    if (showConnDialog) {
+        JarvisDialog(title = "修改连接设置", onDismiss = { showConnDialog = false }) {
+            DialogField("服务器地址", serverInput, { serverInput = it }, placeholder = "http://8.133.190.117")
+            HintText("保存后会断开当前连接并重新连接服务器。")
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", onClick = { showConnDialog = false })
+                Spacer(Modifier.width(8.dp))
+                PrimaryButton("保存", onClick = {
+                    val url = serverInput.trim().trimEnd('/')
+                    if (url.isBlank()) {
+                        showToast(context, "服务器地址不能为空")
+                    } else {
+                        prefs.serverUrl = url
+                        showConnDialog = false
+                        onReconnect()
+                    }
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+}
+
+@Composable
+private fun InlineEdit(value: String, onChange: (String) -> Unit, onSave: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val shape = RoundedCornerShape(8.dp)
+        Box(
+            Modifier
+                .width(124.dp)
+                .clip(shape)
+                .background(JarvisCard)
+                .border(1.dp, JarvisLine, shape)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 13.sp, color = JarvisText),
+                cursorBrush = SolidColor(JarvisGreenSoft),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        GhostButton("保存", compact = true, onClick = onSave)
+    }
+}
+
+/* ---------------- 工具页 ---------------- */
+
+@Composable
+fun ToolsScreen(client: PolarisClient, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tools by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var scopeIdx by remember { mutableStateOf(1) } // 0 我的 1 全部
+
+    fun load() {
+        scope.launch {
+            client.getJson("/api/v1/tools")
+                .onSuccess {
+                    tools = it.optJSONArray("tools")?.objects() ?: emptyList()
+                    loaded = true
+                    error = ""
+                }
+                .onFailure {
+                    error = it.message ?: "加载失败"
+                    loaded = true
+                }
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    val q = query.trim().lowercase()
+    val visible = tools.filter { t ->
+        val scopeOk = scopeIdx == 1 || t.str("source") == "user"
+        val queryOk = q.isBlank() ||
+            t.str("name").lowercase().contains(q) ||
+            t.str("summary").lowercase().contains(q) ||
+            t.str("description").lowercase().contains(q)
+        scopeOk && queryOk
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(JarvisCanvas)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        PageHead(
+            title = "工具",
+            onBack = onBack,
+            actions = { Text("${visible.size}/${tools.size}", fontSize = 12.5.sp, color = JarvisMuted) },
+        )
+        Spacer(Modifier.height(10.dp))
+        val searchShape = RoundedCornerShape(10.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(searchShape)
+                .background(JarvisCard)
+                .border(1.dp, JarvisLine, searchShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 14.sp, color = JarvisText),
+                cursorBrush = SolidColor(JarvisGreenSoft),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isEmpty()) Text("搜索工具、能力、标签…", fontSize = 14.sp, color = Color(0xFF8A938D))
+                        inner()
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Segmented(listOf("我的", "全部"), selected = scopeIdx, onSelect = { scopeIdx = it })
+        Spacer(Modifier.height(12.dp))
+        if (!loaded) {
+            EmptyNote("正在加载工具…")
+        } else if (error.isNotBlank()) {
+            HintText("加载失败：$error", error = true)
+        } else if (visible.isEmpty()) {
+            EmptyNote("没有匹配的工具")
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                visible.forEach { t ->
+                    val shape = RoundedCornerShape(12.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(JarvisCard)
+                            .border(1.dp, JarvisLine, shape)
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(
+                            Modifier
+                                .width(34.dp)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color(0xFFF1EEE4)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(t.str("icon").ifBlank { "🧰" }, fontSize = 18.sp)
+                        }
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    t.str("name"),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = JarvisText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                when (t.str("source")) {
+                                    "system" -> SmallBadge("系统", Color(0xFFE6EFE9), Color(0xFF2C6B50))
+                                    "user" -> SmallBadge("用户", Color(0xFFE8EEF6), Color(0xFF365B86))
+                                    else -> SmallBadge(t.str("source"), Color(0xFFEFEDE5), Color(0xFF6F7A73))
+                                }
+                                if (!t.optBoolean("available", true)) {
+                                    Spacer(Modifier.width(4.dp))
+                                    SmallBadge("不可用", Color(0xFFEFEDE5), Color(0xFF8A8F89))
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                t.str("summary").ifBlank { t.str("description").ifBlank { "（无说明）" } },
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = JarvisMuted,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        JarvisToggle(t.optBoolean("enabled", true)) {
+                            showToast(context, "北极星暂不支持在网页启停内置工具")
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+/* ---------------- AI 人设编辑弹窗 ---------------- */
+
+@Composable
+fun PersonaDialog(client: PolarisClient, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var loaded by remember { mutableStateOf(false) }
+    var content by remember { mutableStateOf("") }
+    var statusStyle by remember { mutableStateOf("auto") }
+    var suffix by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    val styles = listOf("auto", "cat", "plain", "custom")
+    val styleLabels = listOf("跟随人设", "猫娘可爱", "简洁中性", "自定义后缀")
+
+    LaunchedEffect(Unit) {
+        client.getJson("/api/v1/persona")
+            .onSuccess {
+                content = it.optString("persona")
+                val st = it.optJSONObject("status")
+                statusStyle = st?.optString("style")?.ifBlank { "auto" } ?: "auto"
+                suffix = st?.optString("suffix").orEmpty()
+            }
+            .onFailure { error = it.message ?: "加载失败" }
+        loaded = true
+    }
+
+    JarvisDialog(title = "AI 人设与运行状态", onDismiss = onDismiss) {
+        DialogField(
+            label = "语言风格 / 人设 / 特点",
+            value = content,
+            onChange = { content = it },
+            placeholder = "只填写 AI 的语言风格、人设和性格特点。例如：说话温柔简洁，自称猫娘，喜欢撒娇，偶尔用颜文字…",
+            singleLine = false,
+            minLines = 9,
+        )
+        HintText("这里只写语言风格、人设和特点；工具、权限、系统规则、记忆等其他内容不要写。保存后从下一轮对话开始生效。")
+        Text("运行状态语气", fontSize = 12.sp, color = JarvisMuted)
+        Spacer(Modifier.height(5.dp))
+        Segmented(
+            options = styleLabels,
+            selected = styles.indexOf(statusStyle).coerceAtLeast(0),
+            onSelect = { statusStyle = styles[it] },
+        )
+        Spacer(Modifier.height(10.dp))
+        if (statusStyle == "custom") {
+            DialogField("状态后缀（最多 16 字）", suffix, { suffix = it.take(16) }, placeholder = "例如：哒、呀、~")
+        }
+        HintText("“思考中”“整理回复中”等运行状态会按这里的语气显示。")
+        if (error.isNotBlank()) {
+            Text(error, color = JarvisDanger, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("用默认人设", compact = true, onClick = { content = "" })
+            Spacer(Modifier.weight(1f))
+            PrimaryButton(if (saving) "保存中…" else "保存", enabled = !saving && loaded, onClick = {
+                saving = true
+                error = ""
+                scope.launch {
+                    val body = JSONObject()
+                        .put("persona", content)
+                        .put("statusStyle", statusStyle)
+                        .put("statusSuffix", suffix)
+                    client.putJson("/api/v1/persona", body)
+                        .onSuccess { saving = false; onDismiss() }
+                        .onFailure { saving = false; error = "保存失败：${it.message}" }
+                }
+            })
+        }
+    }
+}

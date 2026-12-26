@@ -1,18 +1,30 @@
 package dev.polaris.tianquan.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,45 +32,97 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.polaris.tianquan.data.ChatMessage
+import kotlinx.coroutines.delay
+import org.json.JSONObject
 
-@OptIn(ExperimentalMaterial3Api::class)
+/* ---------------- 心情与颜色（与 /app/ 前端一致） ---------------- */
+
+private fun moodEmoji(m: Double): String = when {
+    m >= 1.75 -> "😻"
+    m >= 1.1 -> "😊"
+    m >= 0.4 -> "🙂"
+    m > -0.4 -> "😐"
+    m > -1.1 -> "😒"
+    m > -1.75 -> "😤"
+    else -> "😠"
+}
+
+private fun moodLabel(m: Double): String = when {
+    m >= 1.75 -> "超级开心"
+    m >= 1.1 -> "开心"
+    m >= 0.4 -> "平静愉快"
+    m > -0.4 -> "平静"
+    m > -1.1 -> "有点闷"
+    m > -1.75 -> "不爽"
+    else -> "生气"
+}
+
+private fun moodColor(m: Double): Color {
+    val t = ((m.coerceIn(-2.0, 2.0)) + 2.0) / 4.0
+    return Color.hsl((t * 120.0).toFloat(), 0.52f, 0.42f)
+}
+
 @Composable
 fun ChatScreen(
     messages: List<ChatMessage>,
     connected: Boolean,
+    assistantName: String,
+    owner: Boolean,
+    mood: Double,
+    moodSpecial: String,
+    running: RunState?,
+    approval: JSONObject?,
     onSend: (String) -> Unit,
-    onLogout: () -> Unit,
+    onInterrupt: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenPersona: () -> Unit,
+    onApprovalDecision: (Boolean) -> Unit,
 ) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+    var voiceMode by remember { mutableStateOf(false) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var inputFocused by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     fun submit() {
@@ -70,108 +134,234 @@ fun ChatScreen(
     }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
     }
 
-    Scaffold(
-        containerColor = JarvisCanvas,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Polaris", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (connected) "已连接天枢" else "连接中…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (connected) Color(0xFF9AD5B8) else Color(0xFFFFD28A),
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.Default.Logout, contentDescription = "退出登录")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = JarvisGreen,
-                    titleContentColor = Color.White,
-                    actionIconContentColor = Color.White,
-                ),
-            )
-        },
-        bottomBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFF2F1EC))
-                    .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("给 Polaris 发消息…", color = JarvisMuted) },
-                    maxLines = 5,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White,
-                        focusedBorderColor = JarvisGreen,
-                        unfocusedBorderColor = JarvisLine,
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submit() }),
-                )
-                Spacer(Modifier.width(8.dp))
-                val canSend = input.isNotBlank()
-                IconButton(
-                    enabled = canSend,
-                    onClick = { submit() },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (canSend) Color(0xFF07C160) else Color(0xFFE3E1DA)),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "发送",
-                        tint = if (canSend) Color.White else Color(0xFFA8A69F),
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(JarvisGreen)
+            .imePadding(),
+    ) {
+        ChatTopBar(
+            connected = connected,
+            assistantName = assistantName,
+            owner = owner,
+            mood = mood,
+            moodSpecial = moodSpecial,
+            onRefresh = onRefresh,
+            onOpenPersona = onOpenPersona,
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(JarvisCanvas),
+        ) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                if (messages.isEmpty()) {
+                    Text(
+                        "和 $assistantName 说点什么喵～",
+                        color = JarvisMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.align(Alignment.Center),
                     )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        items(messages, key = { it.id }) { message ->
+                            MessageBubble(message)
+                        }
+                    }
                 }
             }
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            if (messages.isEmpty()) {
-                Text(
-                    "和 Polaris 说点什么喵～",
-                    color = JarvisMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.align(Alignment.Center),
+            if (running != null) {
+                RunStatusBar(running, onInterrupt)
+            }
+            ComposerBar(
+                input = input,
+                onInputChange = { input = it },
+                focused = inputFocused,
+                onFocusChange = { inputFocused = it },
+                voiceMode = voiceMode,
+                onToggleVoice = { voiceMode = !voiceMode },
+                onSend = { submit() },
+                onOpenAttach = { showAttachSheet = true },
+                onVoiceTalk = { showToast(context, "语音输入暂未接入") },
+                assistantName = assistantName,
+            )
+        }
+    }
+
+    if (showAttachSheet) {
+        AttachSheet(
+            onDismiss = { showAttachSheet = false },
+            onPick = { label ->
+                showAttachSheet = false
+                showToast(context, "$label 暂未接入")
+            },
+        )
+    }
+
+    if (approval != null) {
+        ApprovalDialog(approval = approval, onDecision = onApprovalDecision)
+    }
+}
+
+/* ---------------- 顶栏 ---------------- */
+
+@Composable
+private fun ChatTopBar(
+    connected: Boolean,
+    assistantName: String,
+    owner: Boolean,
+    mood: Double,
+    moodSpecial: String,
+    onRefresh: () -> Unit,
+    onOpenPersona: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(JarvisGreen)
+            .statusBarsPadding()
+            .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                val dotColor = when {
+                    connected -> Color(0xFF5FBF8F)
+                    else -> Color(0xFFD9A441)
+                }
+                Box(
+                    Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
                 )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 14.dp),
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    assistantName.ifBlank { "Jarvis" },
+                    color = JarvisCream,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(6.dp))
+                MoodBadge(mood = mood, special = moodSpecial)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val pillShape = RoundedCornerShape(999.dp)
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(pillShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, Color(0x57F2EFE4), pillShape)
+                        .clickable(onClick = onRefresh),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    items(messages, key = { it.id }) { message ->
-                        MessageBubble(message)
+                    Text("⟳", color = JarvisCream, fontSize = 12.sp)
+                }
+                Box(
+                    Modifier
+                        .clip(pillShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, Color(0x57F2EFE4), pillShape)
+                        .clickable(onClick = onOpenPersona)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text("⚙ AI 人设", color = JarvisCream, fontSize = 9.sp)
+                }
+                if (owner) {
+                    Box(
+                        Modifier
+                            .clip(pillShape)
+                            .background(Color(0xFFCFE6D8))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text("Owner", color = JarvisGreen, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
+        Spacer(Modifier.height(4.dp))
+        // 上下文彩条（Polaris 暂不返回上下文明细，空态显示「—」）
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .alpha(0.55f)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x29F2EFE4)),
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                Spacer(Modifier.weight(3f))
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0x8CF2EFE4)))
+                Spacer(Modifier.weight(1f))
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            Text("—", color = Color(0xFFD8E3DD), fontSize = 9.5.sp)
+        }
     }
 }
+
+@Composable
+private fun MoodBadge(mood: Double, special: String) {
+    val m = mood.coerceIn(-2.0, 2.0)
+    val sp = special.trim()
+    val label = sp.ifBlank { moodLabel(m) }
+    val emoji = if (sp.isNotBlank()) "😤" else moodEmoji(m)
+    val degree = (if (m >= 0) "+" else "") + String.format("%.1f", m)
+    val color = moodColor(m)
+    val pct = (((m + 2) / 4).coerceIn(0.0, 1.0)).toFloat()
+    val shape = RoundedCornerShape(9.dp)
+    Column(
+        Modifier
+            .widthIn(min = 92.dp)
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, color, shape)
+            .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 3.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(emoji, fontSize = 11.sp)
+            Spacer(Modifier.width(3.dp))
+            Text(label, color = Color(0xFFE8F0EB), fontSize = 10.sp, lineHeight = 13.sp)
+            Spacer(Modifier.width(3.dp))
+            Text(degree, color = Color(0xFFE8F0EB).copy(alpha = 0.72f), fontSize = 9.5.sp, lineHeight = 13.sp)
+        }
+        Spacer(Modifier.height(2.dp))
+        Canvas(Modifier.fillMaxWidth().height(7.dp)) {
+            val trackH = 3.dp.toPx()
+            val top = (size.height - trackH) / 2f
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFFC0504D), Color(0xFFE0A800), Color(0xFF3F9D6B)),
+                ),
+                topLeft = Offset(0f, top),
+                size = Size(size.width, trackH),
+                cornerRadius = CornerRadius(trackH / 2f),
+            )
+            val cx = size.width * pct
+            val cy = size.height / 2f
+            val r = 3.dp.toPx()
+            drawCircle(Color.White, radius = r, center = Offset(cx.coerceIn(r, size.width - r), cy))
+            drawCircle(color, radius = r, center = Offset(cx.coerceIn(r, size.width - r), cy), style = Stroke(width = 1.4.dp.toPx()))
+        }
+    }
+}
+
+/* ---------------- 消息气泡 ---------------- */
 
 @Composable
 private fun MessageBubble(message: ChatMessage) {
@@ -183,7 +373,8 @@ private fun MessageBubble(message: ChatMessage) {
             Text(
                 text = message.text.ifBlank { "…" },
                 color = JarvisMuted,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
                 modifier = Modifier
                     .background(Color(0xFFEFECE1), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -205,18 +396,332 @@ private fun MessageBubble(message: ChatMessage) {
         val bubbleModifier = if (isUser) {
             Modifier.background(JarvisGreenSoft, shape)
         } else {
-            Modifier.background(Color.White, shape).border(1.dp, JarvisLine, shape)
+            Modifier.background(JarvisCard, shape).border(1.dp, JarvisLine, shape)
         }
-        Box(
+        Column(
             modifier = bubbleModifier
                 .widthIn(max = 300.dp)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
+            if (!isUser && message.tag == "cron") {
+                val tagShape = RoundedCornerShape(999.dp)
+                Box(
+                    Modifier
+                        .padding(bottom = 5.dp)
+                        .clip(tagShape)
+                        .border(1.dp, Color(0x24123B2F), tagShape)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        if (message.cronSummary.isBlank()) "⏰ 定时任务" else "⏰ 定时任务 · ${message.cronSummary}",
+                        fontSize = 10.5.sp,
+                        color = JarvisGreenSoft,
+                    )
+                }
+            }
             Text(
-                text = message.text.ifBlank { if (message.pending) "…" else "" },
+                text = message.text.ifBlank { "" },
                 color = if (isUser) JarvisUserText else JarvisText,
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
             )
+        }
+    }
+}
+
+/* ---------------- 运行状态条 ---------------- */
+
+@Composable
+private fun RunStatusBar(running: RunState, onInterrupt: () -> Unit) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(running.state, running.since) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val transition = rememberInfiniteTransition(label = "run-dot")
+    val dotAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "run-dot-alpha",
+    )
+    val text = when (running.state) {
+        "thinking" -> "思考中喵…"
+        "writing" -> "整理回复中…"
+        "tool" -> "调用 ${running.tool.ifBlank { "工具" }}…"
+        else -> ""
+    }
+    val elapsed = ((now - running.since).coerceAtLeast(0) / 1000)
+    Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(JarvisGreenSoft),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(text, fontSize = 11.5.sp, color = JarvisMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${elapsed}s", fontSize = 11.5.sp, color = JarvisMuted.copy(alpha = 0.75f))
+            Spacer(Modifier.width(8.dp))
+            val shape = RoundedCornerShape(999.dp)
+            Box(
+                Modifier
+                    .clip(shape)
+                    .background(Color(0x14A33A2B))
+                    .border(1.dp, Color(0x73A33A2B), shape)
+                    .clickable(onClick = onInterrupt)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+            ) {
+                Text("打断", color = JarvisDanger, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/* ---------------- 输入栏 ---------------- */
+
+@Composable
+private fun ComposerBar(
+    input: String,
+    onInputChange: (String) -> Unit,
+    focused: Boolean,
+    onFocusChange: (Boolean) -> Unit,
+    voiceMode: Boolean,
+    onToggleVoice: () -> Unit,
+    onSend: () -> Unit,
+    onOpenAttach: () -> Unit,
+    onVoiceTalk: () -> Unit,
+    assistantName: String,
+) {
+    Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp, 38.dp)
+                    .clickable(onClick = onToggleVoice),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (voiceMode) Icons.Outlined.Keyboard else Icons.Outlined.Mic,
+                    contentDescription = if (voiceMode) "切换到键盘" else "语音输入",
+                    tint = JarvisText,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            if (!voiceMode) {
+                val inputShape = RoundedCornerShape(10.dp)
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    textStyle = TextStyle(fontSize = 15.sp, color = JarvisText, lineHeight = 21.sp),
+                    cursorBrush = SolidColor(JarvisGreenSoft),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp, max = 104.dp)
+                        .clip(inputShape)
+                        .background(JarvisCard)
+                        .border(1.dp, if (focused) JarvisGreenSoft else JarvisLine, inputShape)
+                        .onFocusChanged { onFocusChange(it.isFocused) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (input.isEmpty()) {
+                                Text(
+                                    if (assistantName.isBlank()) "说点什么喵～" else "和 $assistantName 说点什么喵～",
+                                    color = Color(0xFFA8B0AA),
+                                    fontSize = 15.sp,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+                Spacer(Modifier.width(4.dp))
+                if (input.isNotBlank()) {
+                    val shape = RoundedCornerShape(10.dp)
+                    Box(
+                        Modifier
+                            .height(38.dp)
+                            .clip(shape)
+                            .background(JarvisGreen)
+                            .clickable(onClick = onSend)
+                            .padding(horizontal = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("发送", color = JarvisCream, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Box(
+                        Modifier.size(34.dp, 38.dp).clickable(onClick = onOpenAttach),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.AddCircleOutline,
+                            contentDescription = "附件",
+                            tint = JarvisMuted,
+                            modifier = Modifier.size(27.dp),
+                        )
+                    }
+                }
+            } else {
+                val shape = RoundedCornerShape(10.dp)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(shape)
+                        .background(JarvisCard)
+                        .border(1.dp, JarvisLine, shape)
+                        .clickable(onClick = onVoiceTalk),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("按住 说话", color = JarvisText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier.size(34.dp, 38.dp).clickable(onClick = onOpenAttach),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.AddCircleOutline,
+                        contentDescription = "附件",
+                        tint = JarvisMuted,
+                        modifier = Modifier.size(27.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- 附件面板（UI 先拉起来，选择后提示暂未接入） ---------------- */
+
+@Composable
+private fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0x59123B2F))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .background(JarvisCanvas)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { }
+                    .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 16.dp),
+            ) {
+                val items = listOf(
+                    "🖼️" to "图片",
+                    "📷" to "拍照",
+                    "🎬" to "视频",
+                    "🎥" to "拍视频",
+                    "🎤" to "语音",
+                    "📄" to "文件",
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items.chunked(4).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowItems.forEach { (emoji, label) ->
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clickable { onPick(label) },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(58.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(JarvisCard)
+                                            .border(1.dp, JarvisLine, RoundedCornerShape(14.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(emoji, fontSize = 27.sp)
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(label, fontSize = 12.sp, color = JarvisMuted)
+                                }
+                            }
+                            repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                val cancelShape = RoundedCornerShape(10.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cancelShape)
+                        .background(JarvisCard)
+                        .border(1.dp, JarvisLine, cancelShape)
+                        .clickable(onClick = onDismiss)
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("取消", color = JarvisText, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- 管理员授权弹窗 ---------------- */
+
+@Composable
+private fun ApprovalDialog(approval: JSONObject, onDecision: (Boolean) -> Unit) {
+    val summary = approval.optString("summary").ifBlank { "（未提供说明）" }
+    val command = approval.optString("command")
+    JarvisDialog(title = "🔐 管理员授权请求", onDismiss = {}, dismissible = false) {
+        Text(summary, fontSize = 14.sp, lineHeight = 22.sp, color = JarvisText)
+        Spacer(Modifier.height(10.dp))
+        val shape = RoundedCornerShape(10.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(JarvisCanvas)
+                .border(1.dp, JarvisLine, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(command, fontSize = 12.sp, lineHeight = 18.sp, color = JarvisText, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(Modifier.height(6.dp))
+        HintText("点「允许」将以管理员权限在你的电脑上执行这条命令；长时间未处理会自动取消。")
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("拒绝", onClick = { onDecision(false) })
+            Spacer(Modifier.width(8.dp))
+            PrimaryButton("允许", onClick = { onDecision(true) })
         }
     }
 }
