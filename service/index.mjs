@@ -32,6 +32,9 @@ import { TaskService } from './core/tasks.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
+import { ModelStore } from './core/model-store.mjs'
+import { ContextStore } from './core/context-store.mjs'
+import { LedgerStore } from './core/ledger-store.mjs'
 import { WorkspaceLockManager } from './core/locks.mjs'
 import { runMigrations } from './core/migrate.mjs'
 import { DeviceManager } from './core/devices.mjs'
@@ -68,6 +71,9 @@ const taskStore = new TaskStore(DATA)
 const approvals = new ApprovalManager({ timeoutMs: config.agent.approvalTimeoutMs, dataDir: DATA })
 const files = new FileStore(DATA, { maxUploadMb: config.storage.maxUploadMb })
 const usageStore = new UsageStore(DATA)
+const modelStore = new ModelStore(DATA)
+const contextStore = new ContextStore(DATA)
+const ledgerStore = new LedgerStore(DATA, { timezone: config.scheduler.timezone })
 const interrupted = runStore.scanInterrupted()
 if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} running run(s) interrupted`)
 const interruptedTasks = taskStore.scanInterrupted()
@@ -134,6 +140,9 @@ const conversation = new ConversationService({
   sessions,
   memory,
   model,
+  modelStore,
+  contextStore,
+  files,
   tools,
   devices,
   runStore,
@@ -149,6 +158,7 @@ const scheduler = new Scheduler({
   scheduleStore,
   cronStore,
   deliveryStore,
+  sessionStore: sessions,
   conversation,
   events,
 })
@@ -196,6 +206,9 @@ const v1 = createV1Handler({
   approvals,
   files,
   usageStore,
+  modelStore,
+  contextStore,
+  ledgerStore,
   conversation,
   devices,
   tools,

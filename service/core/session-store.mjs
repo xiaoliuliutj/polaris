@@ -39,10 +39,54 @@ export class SessionStore {
     return sessionsDir(this.dataDir, userId)
   }
 
+  _readIndex(userId) {
+    const index = readJson(sessionsIndexFile(this.dataDir, userId), { version: 1, sessions: [] })
+    const currentSessionId = index.currentSessionId || DEFAULT_SESSION_ID
+    const rows = Array.isArray(index.sessions) ? index.sessions : []
+    return { version: 1, currentSessionId, sessions: rows }
+  }
+
+  _writeIndex(userId, index) {
+    writeJson(sessionsIndexFile(this.dataDir, userId), index)
+  }
+
   list(userId) {
     this._dir(userId)
-    const index = readJson(sessionsIndexFile(this.dataDir, userId), { version: 1, sessions: [] })
-    return Array.isArray(index.sessions) ? index.sessions : []
+    return this._readIndex(userId).sessions
+  }
+
+  /** 当前会话 ID：currentSessionId 存在且合法时用它，否则默认会话 */
+  getCurrentId(userId) {
+    this.ensure(userId, DEFAULT_SESSION_ID)
+    const index = this._readIndex(userId)
+    const valid = index.currentSessionId && index.sessions.some((s) => s.id === index.currentSessionId)
+    const current = valid ? index.currentSessionId : DEFAULT_SESSION_ID
+    if (index.currentSessionId !== current) {
+      index.currentSessionId = current
+      this._writeIndex(userId, index)
+    }
+    return current
+  }
+
+  /** 切换当前会话（会话不存在时自动创建） */
+  setCurrent(userId, sessionId) {
+    const id = String(sessionId || '').trim()
+    if (!id) return null
+    this.ensure(userId, id)
+    const index = this._readIndex(userId)
+    if (!index.sessions.some((s) => s.id === id)) return null
+    index.currentSessionId = id
+    this._writeIndex(userId, index)
+    return this.get(userId, id)
+  }
+
+  /** 新建会话并设为当前会话 */
+  create(userId, { name = '新会话' } = {}) {
+    const id = newId('s')
+    this.ensure(userId, id)
+    const meta = this.updateMeta(userId, id, { name: String(name || '').trim().slice(0, 40) || '新会话' })
+    this.setCurrent(userId, id)
+    return meta
   }
 
   ensure(userId, sessionId = DEFAULT_SESSION_ID) {
@@ -62,11 +106,10 @@ export class SessionStore {
       }
       writeJson(metaFile, meta)
     }
-    const indexFile = sessionsIndexFile(this.dataDir, userId)
-    const index = readJson(indexFile, { version: 1, sessions: [] })
+    const index = this._readIndex(userId)
     if (!index.sessions.some((s) => s.id === sessionId)) {
       index.sessions.push({ id: sessionId, name: meta.name, createdAt: meta.createdAt, lastActiveAt: meta.lastActiveAt })
-      writeJson(indexFile, index)
+      this._writeIndex(userId, index)
     }
     return meta
   }
@@ -118,11 +161,10 @@ export class SessionStore {
       seq,
       lastActiveAt: msg.timestamp,
     })
-    const indexFile = sessionsIndexFile(this.dataDir, userId)
-    const index = readJson(indexFile, { version: 1, sessions: [] })
+    const index = this._readIndex(userId)
     const item = index.sessions.find((s) => s.id === sessionId)
     if (item) item.lastActiveAt = msg.timestamp
-    writeJson(indexFile, index)
+    this._writeIndex(userId, index)
     return msg
   }
 
@@ -143,6 +185,14 @@ export class SessionStore {
     const meta = this.get(userId, sessionId)
     const next = { ...meta, ...patch, id: sessionId }
     writeJson(sessionMetaFile(this.dataDir, userId, sessionId), next)
+    if (patch.name !== undefined) {
+      const index = this._readIndex(userId)
+      const item = index.sessions.find((s) => s.id === sessionId)
+      if (item) {
+        item.name = next.name
+        this._writeIndex(userId, index)
+      }
+    }
     return next
   }
 

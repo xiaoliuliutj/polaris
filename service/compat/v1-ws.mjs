@@ -60,6 +60,26 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
       case 'approval.request':
         if (ev.approval) send({ type: 'approval_request', approval: mapApproval(ev.approval) })
         break
+      case 'context.updated':
+        if (ev.context) send({ type: 'context', context: ev.context })
+        break
+      case 'voice.reply': {
+        // 语音回复：照 Jarvis App 的 file 事件推一条音频文件消息（/app/ 前端直接渲染成语音条）
+        const att = ev.attachment
+        if (att?.id) {
+          send({
+            type: 'file',
+            id: att.id,
+            fileName: att.fileName || '语音回复.wav',
+            kind: att.kind || 'audio',
+            isImage: false,
+            size: att.size || 0,
+            url: `/api/v1/media/${encodeURIComponent(att.id)}?token=${encodeURIComponent(token)}`,
+            timestamp: ev.timestamp || new Date().toISOString(),
+          })
+        }
+        break
+      }
       case 'turn.finished': {
         writingSent.delete(ev.runId)
         const message = ev.message

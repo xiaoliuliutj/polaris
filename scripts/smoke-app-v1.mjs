@@ -6,8 +6,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { publishAppRelease } from '../service/core/app-release.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = 17891
@@ -18,11 +21,38 @@ config.server.port = PORT
 config.paths.dataDir = path.join(tmp, 'data')
 config.paths.logsDir = path.join(tmp, 'logs')
 config.paths.releasesDir = path.join(tmp, 'releases')
+
+// 本地假 TTS 服务（语音回复冒烟用）：按 DashScope SpeechSynthesizer 协议返回一段假 wav
+const ttsRequests = []
+const fakeWav = Buffer.from('RIFF-fake-wav-voice-reply')
+const ttsServer = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/api/v1/services/audio/tts/SpeechSynthesizer') {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      try { ttsRequests.push({ auth: req.headers.authorization || '', body: JSON.parse(body || '{}') }) } catch {}
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ output: { audio: { data: `data:audio/wav;base64,${fakeWav.toString('base64')}` } } }))
+    })
+    return
+  }
+  res.writeHead(404).end()
+})
+await new Promise((resolve) => ttsServer.listen(0, '127.0.0.1', resolve))
+config.speech = {
+  provider: 'aliyun',
+  baseUrl: `http://127.0.0.1:${ttsServer.address().port}`,
+  model: 'qwen-tts-smoke',
+  voice: 'smoke-voice',
+  format: 'wav',
+  sampleRate: 16000,
+  apiKeyEnv: 'POLARIS_SPEECH_KEY',
+}
 fs.writeFileSync(configFile, JSON.stringify(config, null, 2))
 
 const child = spawn(process.execPath, [path.join(ROOT, 'service', 'index.mjs')], {
   cwd: ROOT,
-  env: { ...process.env, POLARIS_CONFIG: configFile },
+  env: { ...process.env, POLARIS_CONFIG: configFile, POLARIS_SPEECH_KEY: 'smoke-speech-key' },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 })
@@ -125,6 +155,7 @@ try {
   check('WS 收到 turn_status 进行中', await waitFor(() => conn.events.some((e) => e.type === 'turn_status' && ['thinking', 'writing', 'tool'].includes(e.state))))
   check('WS 收到 assistant', await waitFor(() => conn.events.some((e) => e.type === 'assistant' && String(e.text).includes('v1 冒烟 你好'))))
   check('WS 收到 turn_status done', await waitFor(() => conn.events.some((e) => e.type === 'turn_status' && e.state === 'done')))
+  check('WS 收到 context 上下文明细', await waitFor(() => conn.events.some((e) => e.type === 'context' && Array.isArray(e.context?.categories) && e.context.categories.length > 0)))
   const assistantEv = conn.events.find((e) => e.type === 'assistant')
   check('assistant 事件带 id / timestamp', !!assistantEv?.id && !!assistantEv?.timestamp)
 
@@ -159,12 +190,41 @@ try {
   await waitFor(() => conn.events.slice(since).some((e) => e.type === 'turn_status' && e.state === 'done'), 8000)
 
   // ---- compact / read / context ----
+  const ctxBefore = await api('/api/v1/context', { token })
+  check('context 返回结构', ctxBefore.status === 200 && Array.isArray(ctxBefore.json.context?.categories) && ctxBefore.json.context.categories.length > 0 && ctxBefore.json.context.maxTokens > 0, JSON.stringify(ctxBefore.json))
+  const ctxInCurrent = await api('/api/v1/session/current', { token })
+  check('session/current 带上下文明细', Array.isArray(ctxInCurrent.json.context?.categories))
   const compact = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })
-  check('compact 明确报不支持', compact.status === 400 && typeof compact.json.error === 'string')
+  check('compact 压缩上下文', compact.status === 200 && compact.json.ok === true && compact.json.partial === false && Number(compact.json.compactedUpto) > 0, JSON.stringify(compact.json))
+  const ctx = await api('/api/v1/context', { token })
+  check('压缩后上下文快照标 pendingCompact', ctx.json.context?.pendingCompact === true && Array.isArray(ctx.json.context?.categories), JSON.stringify(ctx.json))
+  const compactAgain = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })
+  check('没有新消息再压缩明确报错', compactAgain.status === 400 && typeof compactAgain.json.error === 'string', JSON.stringify(compactAgain.json))
   const read = await api('/api/v1/read', { method: 'POST', token, body: {} })
   check('read ok', read.json.ok === true)
-  const ctx = await api('/api/v1/context', { token })
-  check('context 返回结构', ctx.status === 200 && ctx.json.context === null)
+
+  // ---- 多会话 ----
+  const sess0 = await api('/api/v1/sessions', { token })
+  check('v1 会话列表初始含默认会话', sess0.json.current === 'default' && sess0.json.sessions?.some((s) => s.sessionId === 'default' && s.isCurrent === true), JSON.stringify(sess0.json))
+  const sessNew = await api('/api/v1/sessions', { method: 'POST', token, body: { name: '第二会话' } })
+  const newSid = sessNew.json.sessionId
+  check('v1 新建会话并设为当前', sessNew.status === 200 && !!newSid && newSid !== 'default' && sessNew.json.session?.name === '第二会话', JSON.stringify(sessNew.json))
+  const curNew = await api('/api/v1/session/current', { token })
+  check('session/current 跟随新会话（空历史）', curNew.json.sessionId === newSid && (curNew.json.messages || []).length === 0, JSON.stringify({ sid: curNew.json.sessionId, n: curNew.json.messages?.length }))
+  const sentNew = await api('/api/v1/session/message', { method: 'POST', token, body: { text: '第二会话第一句', clientMessageId: 'cm-v1-s2' } })
+  const newReplied = await waitFor(async () => {
+    const r = await api('/api/v1/session/current', { token })
+    return (r.json.messages || []).some((m) => m.role === 'bot' && String(m.text).includes('第二会话第一句'))
+  }, 15000)
+  check('新会话消息只进新会话', sentNew.json.ok === true && newReplied)
+  const sessList = await api('/api/v1/sessions', { token })
+  check('会话列表含两个会话且当前为新会话', sessList.json.sessions?.length === 2 && sessList.json.sessions.find((s) => s.sessionId === newSid)?.isCurrent === true && sessList.json.sessions.find((s) => s.sessionId === 'default')?.isCurrent === false && sessList.json.sessions.find((s) => s.sessionId === newSid)?.preview?.includes('第二会话'), JSON.stringify(sessList.json))
+  const switched = await api('/api/v1/sessions/default/switch', { method: 'POST', token, body: {} })
+  check('v1 切回默认会话', switched.status === 200 && switched.json.sessionId === 'default', JSON.stringify(switched.json))
+  const curDefault = await api('/api/v1/session/current', { token })
+  check('切回默认会话历史保留', curDefault.json.sessionId === 'default' && (curDefault.json.messages || []).some((m) => String(m.text).includes('v1 冒烟 你好')), JSON.stringify({ sid: curDefault.json.sessionId, n: curDefault.json.messages?.length }))
+  const badSwitch = await api('/api/v1/sessions/not-exist/switch', { method: 'POST', token, body: {} })
+  check('切换不存在会话 404', badSwitch.status === 404, JSON.stringify(badSwitch.json))
 
   // ---- 人设 / 设置 / 账号 / 心情 / 设备 / 工具 ----
   const personaPut = await api('/api/v1/persona', { method: 'PUT', token, body: { persona: '测试人设 v1', statusStyle: 'cat', statusSuffix: '' } })
@@ -176,6 +236,60 @@ try {
   const set1 = await api('/api/v1/settings', { method: 'PUT', token, body: { assistantName: '测试助手' } })
   const set2 = await api('/api/v1/settings', { token })
   check('settings 写入并读回', set1.json.settings?.assistantName === '测试助手' && set2.json.settings?.assistantName === '测试助手')
+
+  // ---- 语音回复（TTS + 音频文件消息） ----
+  const vSet = await api('/api/v1/settings', { method: 'PUT', token, body: { voiceReply: true } })
+  check('语音回复开关写入', vSet.json.settings?.voiceReply === true)
+  const sinceVoice = conn.events.length
+  const vSend = await api('/api/v1/session/message', { method: 'POST', token, body: { text: '<voice>喵～语音回复测试</voice>正文说明', clientMessageId: 'cm-v1-voice' } })
+  check('语音回复消息发送', vSend.json.ok === true, JSON.stringify(vSend.json))
+  const gotVoiceFile = await waitFor(() => conn.events.slice(sinceVoice).some((e) => e.type === 'file' && e.kind === 'audio'), 15000)
+  const voiceEv = conn.events.slice(sinceVoice).find((e) => e.type === 'file' && e.kind === 'audio') || {}
+  const voiceAssistant = conn.events.slice(sinceVoice).find((e) => e.type === 'assistant')
+  check('语音回复：文字只留标签外正文', gotVoiceFile && String(voiceAssistant?.text || '').includes('正文说明') && !String(voiceAssistant?.text || '').includes('<voice>') && !String(voiceAssistant?.text || '').includes('喵～语音回复测试'), JSON.stringify(voiceAssistant))
+  check('语音回复：WS file 事件（音频 + 媒体地址）', voiceEv.kind === 'audio' && String(voiceEv.fileName).startsWith('语音回复_') && String(voiceEv.url).includes('/api/v1/media/') && voiceEv.size === fakeWav.length, JSON.stringify(voiceEv))
+  check('语音回复：TTS 收到口语段与鉴权', ttsRequests.length >= 1 && ttsRequests[0].auth === 'Bearer smoke-speech-key' && ttsRequests[0].body.model === 'qwen-tts-smoke' && ttsRequests[0].body.input.voice === 'smoke-voice' && ttsRequests[0].body.input.text === '喵～语音回复测试', JSON.stringify(ttsRequests[0]))
+  const voiceDownload = await fetch(`${base}${voiceEv.url}`)
+  const voiceBytes = Buffer.from(await voiceDownload.arrayBuffer())
+  check('语音回复：音频文件可下载且内容一致', voiceDownload.status === 200 && voiceBytes.equals(fakeWav), `${voiceDownload.status} ${voiceBytes.length}`)
+  const curVoice = await api('/api/v1/session/current', { token })
+  const voiceMsg = (curVoice.json.messages || []).find((m) => m.role === 'bot' && Array.isArray(m.attachments) && m.attachments.some((a) => a.kind === 'audio'))
+  check('语音回复：会话历史含音频附件消息', !!voiceMsg && voiceMsg.attachments[0].fileName.startsWith('语音回复_') && voiceMsg.attachments[0].mediaId, JSON.stringify(voiceMsg))
+  await api('/api/v1/settings', { method: 'PUT', token, body: { voiceReply: false } })
+
+  // ---- 模型与能力（设置） ----
+  const modelCreate = await api('/api/v1/settings/models', { method: 'POST', token, body: { capability: 'chat', rawConfig: { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'sk-smoke-secret' }, model: 'smoke-llm' }, contextWindow: 200000 } })
+  const mId = modelCreate.json.model?.id
+  check('v1 创建原始 LLM 模型配置', modelCreate.status === 200 && !!mId && modelCreate.json.model.raw === true && modelCreate.json.model.hasKey === true && modelCreate.json.model.contextWindow === 200000, JSON.stringify(modelCreate.json))
+  check('v1 模型配置不回传密钥', !JSON.stringify(modelCreate.json).includes('sk-smoke-secret'))
+  const modelList = await api('/api/v1/settings/models', { token })
+  check('v1 模型列表含新建模型', Array.isArray(modelList.json.models) && modelList.json.models.some((m) => m.id === mId && m.name === 'smoke-llm'))
+  const settingsWithModels = await api('/api/v1/settings', { token })
+  check('settings 返回模型列表', (settingsWithModels.json.models || []).some((m) => m.id === mId))
+  const modelEdit = await api(`/api/v1/settings/models/${encodeURIComponent(mId)}`, { method: 'PUT', token, body: { capability: 'chat', name: '改个名', enabled: true, contextWindow: 300000 } })
+  check('v1 编辑模型元数据保留原配置', modelEdit.json.model?.name === '改个名' && modelEdit.json.model?.hasKey === true && modelEdit.json.model?.contextWindow === 300000, JSON.stringify(modelEdit.json))
+  const modelTest = await api(`/api/v1/settings/models/${encodeURIComponent(mId)}/test`, { method: 'POST', token })
+  check('v1 模型测试连接返回结果', typeof modelTest.json.ok === 'boolean' && (modelTest.json.ok === true || typeof modelTest.json.error === 'string'), JSON.stringify(modelTest.json))
+  const modelOther = await api('/api/v1/settings/models', { method: 'POST', token, body: { capability: 'image', name: '生图', provider: 'openai', baseUrl: 'https://example.com', model: 'img-1', apiKey: 'sk-img' } })
+  check('v1 创建能力模型（非对话）', modelOther.json.model?.capability === 'image' && modelOther.json.model?.hasKey === true && modelOther.json.model?.apiKey === undefined, JSON.stringify(modelOther.json))
+  const modelBad = await api('/api/v1/settings/models', { method: 'POST', token, body: { capability: 'chat', rawConfig: 'not-json' } })
+  check('v1 非法模型配置明确报错', modelBad.status === 400 && typeof modelBad.json.error === 'string', JSON.stringify(modelBad.json))
+  await api(`/api/v1/settings/models/${encodeURIComponent(mId)}`, { method: 'DELETE', token })
+  const modelDel2 = await api(`/api/v1/settings/models/${encodeURIComponent(modelOther.json.model.id)}`, { method: 'DELETE', token })
+  const modelAfter = await api('/api/v1/settings/models', { token })
+  check('v1 删除模型', modelDel2.json.ok === true && modelAfter.json.models.length === 0, JSON.stringify(modelAfter.json))
+
+  // ---- 天权 App 更新（发布 / 版本查询 / 公开下载） ----
+  const ver0 = await api('/api/v1/app/version', { token })
+  check('app/version 未发布时为空', ver0.status === 200 && ver0.json.version === '' && ver0.json.url === '', JSON.stringify(ver0.json))
+  const fakeApk = path.join(tmp, 'fake-app.apk')
+  fs.writeFileSync(fakeApk, Buffer.from('fake apk bytes for smoke'))
+  const rel = publishAppRelease(config.paths.dataDir, { apkPath: fakeApk, version: '9.9.9', versionCode: 999 })
+  const ver1 = await api('/api/v1/app/version', { token })
+  check('app/version 返回版本信息', ver1.json.ok === true && ver1.json.version === '9.9.9' && ver1.json.versionCode === 999 && ver1.json.sha256 === rel.sha256 && ver1.json.url === '/api/v1/app/download' && ver1.json.size > 0, JSON.stringify(ver1.json))
+  const dl = await fetch(`${base}/api/v1/app/download`)
+  const dlBuf = Buffer.from(await dl.arrayBuffer())
+  check('app/download 公开下载且 sha256 一致', dl.status === 200 && crypto.createHash('sha256').update(dlBuf).digest('hex') === rel.sha256, `${dl.status} ${dlBuf.length}`)
   const mePut = await api('/api/v1/me', { method: 'PUT', token, body: { nickname: '芙芙' } })
   check('me 改名', mePut.json.nickname === '芙芙')
   const mood = await api('/api/v1/mood', { token })
@@ -189,7 +303,25 @@ try {
   const toolPut = await api('/api/v1/tools/memory.add', { method: 'PUT', token, body: { enabled: false } })
   check('tools 启停明确拒绝', toolPut.status === 400 && typeof toolPut.json.error === 'string')
   const ledger = await api('/api/v1/ledger', { token })
-  check('ledger 空月形状', /^\d{4}-\d{2}$/.test(ledger.json.month) && Array.isArray(ledger.json.entries) && ledger.json.summary?.expense === 0)
+  check('ledger 空月形状', /^\d{4}-\d{2}$/.test(ledger.json.month) && Array.isArray(ledger.json.entries) && ledger.json.summary?.expense === 0 && ledger.json.budget?.monthly === 0)
+  // 写入一条当月账目（对齐 Jarvis 账目结构）→ 账本视图返回汇总/分类/预算/明细
+  const ledgerUserDir = path.join(config.paths.dataDir, 'users', setup.json.data.user.id, 'app')
+  fs.mkdirSync(ledgerUserDir, { recursive: true })
+  const nowIso = new Date().toISOString()
+  fs.writeFileSync(path.join(ledgerUserDir, 'ledger.json'), JSON.stringify({
+    version: 1,
+    updatedAt: nowIso,
+    entries: [
+      { id: 'led_smoke_1', time: nowIso, amount: 12.5, direction: 'expense', merchant: '美团', channel: 'wechat', channelLabel: '微信支付', category: '餐饮', detail: '外卖', sources: [{ kind: 'payment_notification', app: '微信' }] },
+      { id: 'led_smoke_2', time: nowIso, amount: 5, direction: 'income', merchant: '退款', channel: 'manual', channelLabel: '手动', category: '其他', detail: '', sources: [{ kind: 'manual' }] },
+    ],
+    recentEvents: [],
+    budget: { monthly: 10, alertedMonth: '' },
+  }), 'utf8')
+  const ledgerData = await api('/api/v1/ledger', { token })
+  check('ledger 返回账目汇总/分类/预算/明细', ledgerData.json.summary?.expense === 12.5 && ledgerData.json.summary?.income === 5 && ledgerData.json.summary?.count === 2 && ledgerData.json.summary?.byCategory?.餐饮?.total === 12.5 && ledgerData.json.entries?.length === 2 && ledgerData.json.budget?.exceeded === true && ledgerData.json.budget?.spent === 12.5 && ledgerData.json.months?.includes(ledgerData.json.month), JSON.stringify(ledgerData.json))
+  const ledgerOther = await api('/api/v1/ledger?month=2000-01', { token })
+  check('ledger 指定无账目月份返回空月', ledgerOther.json.month === '2000-01' && ledgerOther.json.entries?.length === 0 && ledgerOther.json.summary?.expense === 0, JSON.stringify(ledgerOther.json))
 
   // ---- 日程 / 定时任务 ----
   const tasks0 = await api('/api/v1/tasks', { token })
@@ -209,8 +341,26 @@ try {
   check('v1 停用定时任务', cronToggle.json.cron?.enabled === false)
   const cronArchive = await api('/api/v1/crons/v1-cron/archive?limit=20', { token })
   check('v1 定时任务记录接口', Array.isArray(cronArchive.json.records))
-  const cronBad = await api('/api/v1/crons', { method: 'POST', token, body: { prompt: 'x', schedule: { at: '2026-12-27 10:00' } } })
-  check('v1 不支持的定时规则明确报错', cronBad.status === 400 && typeof cronBad.json.error === 'string')
+  // 定时规则 8 类：每天 / 每周 / 每月 / 每小时 / 一次性 / 空闲触发 / 每日随机（入睡·起床）
+  const cronMonthly = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '每月', prompt: '每月任务', schedule: { dayOfMonth: 15, hour: 8, minute: 5 } } })
+  check('v1 每月规则', cronMonthly.status === 200 && cronMonthly.json.cron?.scheduleText === '每月15日 08:05' && cronMonthly.json.cron?.schedule?.dayOfMonth === 15, JSON.stringify(cronMonthly.json))
+  const cronHourly = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '每小时', prompt: '每小时任务', schedule: { minute: 20 } } })
+  check('v1 每小时规则', cronHourly.status === 200 && cronHourly.json.cron?.scheduleText === '每小时 :20' && cronHourly.json.cron?.schedule?.minute === 20 && cronHourly.json.cron?.schedule?.hour === undefined && !!cronHourly.json.cron?.nextRunAt, JSON.stringify(cronHourly.json))
+  const cronOnce = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '一次性', prompt: '一次性任务', schedule: { at: '2027-01-01 09:00' } } })
+  check('v1 一次性规则', cronOnce.status === 200 && cronOnce.json.cron?.scheduleText === '一次性 2027-01-01 09:00' && typeof cronOnce.json.cron?.schedule?.at === 'number' && cronOnce.json.cron?.nextRunAt === '2027-01-01T01:00:00.000Z', JSON.stringify(cronOnce.json))
+  const cronIdle = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '空闲', prompt: '空闲任务', schedule: { idleHours: 2, refireHours: 4 } } })
+  check('v1 空闲触发规则', cronIdle.status === 200 && cronIdle.json.cron?.scheduleText === '空闲2小时触发，之后每4小时' && cronIdle.json.cron?.schedule?.idleHours === 2 && cronIdle.json.cron?.schedule?.refireHours === 4, JSON.stringify(cronIdle.json))
+  const cronWake = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '随机起床', prompt: '随机起床任务', schedule: { dailyRandom: 'wake' } } })
+  check('v1 随机起床规则', cronWake.status === 200 && cronWake.json.cron?.scheduleText === '每天随机时刻（起床）' && cronWake.json.cron?.schedule?.dailyRandom === 'wake' && !!cronWake.json.cron?.nextRunAt, JSON.stringify(cronWake.json))
+  const cronSleep = await api('/api/v1/crons', { method: 'POST', token, body: { summary: '随机入睡', prompt: '随机入睡任务', schedule: { dailyRandom: 'sleep-start' } } })
+  check('v1 随机入睡规则', cronSleep.status === 200 && cronSleep.json.cron?.scheduleText === '每天随机时刻（入睡）' && cronSleep.json.cron?.schedule?.dailyRandom === 'sleep-start', JSON.stringify(cronSleep.json))
+  const cronReschedule = await api(`/api/v1/crons/${cronHourly.json.cron.id}`, { method: 'PUT', token, body: { schedule: { dayOfWeek: 1, hour: 7, minute: 15 } } })
+  check('v1 修改定时规则为每周', cronReschedule.status === 200 && cronReschedule.json.cron?.scheduleText === '每周一 07:15' && cronReschedule.json.cron?.schedule?.dayOfWeek === 1, JSON.stringify(cronReschedule.json))
+  const cronBad = await api('/api/v1/crons', { method: 'POST', token, body: { prompt: 'x', schedule: { minute: 99 } } })
+  check('v1 非法定时规则明确报错', cronBad.status === 400 && typeof cronBad.json.error === 'string', JSON.stringify(cronBad.json))
+  for (const c of [cronMonthly, cronHourly, cronOnce, cronIdle, cronWake, cronSleep]) {
+    if (c.json.cron?.id) await api(`/api/v1/crons/${encodeURIComponent(c.json.cron.id)}`, { method: 'DELETE', token })
+  }
   const cronDel = await api('/api/v1/crons/v1-cron', { method: 'DELETE', token })
   check('v1 删除定时任务', cronDel.json.ok === true)
   const schDel = await api(`/api/v1/schedules/${sid}`, { method: 'DELETE', token })
@@ -288,6 +438,7 @@ try {
   child.kill('SIGTERM')
   await sleep(600)
   try { child.kill('SIGKILL') } catch {}
+  try { ttsServer.close() } catch {}
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
   console.log(`\n结果：${passed} passed, ${failed} failed`)
   if (failed) process.exitCode = 1

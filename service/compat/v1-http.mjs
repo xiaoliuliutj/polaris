@@ -11,7 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { personaFile, appDir, ensureUserDirs, usageDir } from '../core/paths.mjs'
-import { DEFAULT_SESSION_ID } from '../core/session-store.mjs'
+import { readAppRelease } from '../core/app-release.mjs'
 import {
   mapApproval,
   mapCron,
@@ -246,10 +246,15 @@ export function createV1Handler(deps) {
     approvals,
     files,
     usageStore,
+    modelStore,
+    contextStore,
+    ledgerStore,
     conversation,
     devices,
     tools,
   } = deps
+  const TZ = config.scheduler?.timezone || 'Asia/Shanghai'
+  const cronView = (job) => mapCron(job, { timezone: TZ })
 
   const requireUser = (req) => {
     const token = bearerToken(req)
@@ -381,9 +386,52 @@ export function createV1Handler(deps) {
       }
 
       // ---------- 会话 ----------
+      if (req.method === 'GET' && p === '/api/v1/sessions') {
+        const user = requireUser(req)
+        const current = sessions.getCurrentId(user.id)
+        const rows = sessions.list(user.id)
+          .map((s) => {
+            const messages = sessions.history(user.id, s.id, { limit: 0 })
+            const firstUser = messages.find((m) => m.type === 'user' && String(m.text || '').trim())
+            return {
+              sessionId: s.id,
+              name: s.name || s.id,
+              createdAt: s.createdAt || null,
+              lastActiveAt: s.lastActiveAt || null,
+              isCurrent: s.id === current,
+              messageCount: messages.length,
+              preview: firstUser ? shortText(firstUser.text, 40) : '',
+            }
+          })
+          .sort((a, b) => String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')))
+        return reply(200, { ok: true, current, sessions: rows })
+      }
+
+      if (req.method === 'POST' && p === '/api/v1/sessions') {
+        const user = requireUser(req)
+        const body = await readJsonBody(req)
+        const meta = sessions.create(user.id, { name: body.name })
+        return reply(200, {
+          ok: true,
+          sessionId: meta.id,
+          session: { sessionId: meta.id, name: meta.name, createdAt: meta.createdAt, lastActiveAt: meta.lastActiveAt, isCurrent: true },
+        })
+      }
+
+      const sessionSwitchMatch = req.method === 'POST' && p.match(/^\/api\/v1\/sessions\/([^/]+)\/switch$/)
+      if (sessionSwitchMatch) {
+        const user = requireUser(req)
+        const id = decodeURIComponent(sessionSwitchMatch[1])
+        const exists = sessions.list(user.id).some((s) => s.id === id)
+        if (!exists) return reply(404, { ok: false, error: '会话不存在' })
+        const meta = sessions.setCurrent(user.id, id)
+        if (!meta) return reply(404, { ok: false, error: '会话不存在' })
+        return reply(200, { ok: true, sessionId: id, session: { sessionId: id, name: meta.name } })
+      }
+
       if (req.method === 'GET' && p === '/api/v1/session/current') {
         const user = requireUser(req)
-        const sessionId = DEFAULT_SESSION_ID
+        const sessionId = sessions.getCurrentId(user.id)
         sessions.get(user.id, sessionId)
         const all = sessions.history(user.id, sessionId, { limit: 0 })
         const page = all.slice(-SESSION_PAGE)
@@ -396,7 +444,7 @@ export function createV1Handler(deps) {
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           oldestSeq: page.length ? page[0].seq : 0,
           hasMore: page.length < all.length,
-          context: null,
+          context: contextStore.read(user.id, sessionId),
           owner: user.role === 'owner',
           unread: 0,
           running: active ? { state: 'thinking', since: active.startedAt } : null,
@@ -407,12 +455,13 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const before = Number(url.searchParams.get('before') || 0)
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 120, 500))
-        const all = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+        const sessionId = sessions.getCurrentId(user.id)
+        const all = sessions.history(user.id, sessionId, { limit: 0 })
         const older = before > 0 ? all.filter((m) => m.seq < before) : all
         const page = older.slice(-limit)
         const cache = new Map()
         return reply(200, {
-          sessionId: DEFAULT_SESSION_ID,
+          sessionId,
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           oldestSeq: page.length ? page[0].seq : (before || 0),
           hasMore: older.length > page.length,
@@ -423,14 +472,15 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const after = Number(url.searchParams.get('after') || 0)
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 200, 500))
-        const all = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+        const sessionId = sessions.getCurrentId(user.id)
+        const all = sessions.history(user.id, sessionId, { limit: 0 })
         const fresh = all.filter((m) => m.seq > after)
         const page = fresh.slice(0, limit)
         const cache = new Map()
         return reply(200, {
           ok: true,
-          session: { sessionId: DEFAULT_SESSION_ID },
-          sessionId: DEFAULT_SESSION_ID,
+          session: { sessionId },
+          sessionId,
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           cursor: page.length ? page[page.length - 1].seq : after,
           unread: 0,
@@ -445,8 +495,9 @@ export function createV1Handler(deps) {
         const attachmentIds = Array.isArray(body.attachmentIds) ? body.attachmentIds : []
         if (!text.trim() && !attachmentIds.length) return reply(400, { ok: false, error: '消息不能为空' })
         const clientMessageId = body.clientMessageId ? String(body.clientMessageId) : null
+        const sessionId = sessions.getCurrentId(user.id)
         if (clientMessageId) {
-          const existing = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+          const existing = sessions.history(user.id, sessionId, { limit: 0 })
             .find((m) => m.messageId === clientMessageId)
           if (existing) return reply(200, { ok: true, deduped: true })
         }
@@ -463,7 +514,7 @@ export function createV1Handler(deps) {
           }))
         conversation.runTurn({
           userId: user.id,
-          sessionId: DEFAULT_SESSION_ID,
+          sessionId,
           text,
           messageId: clientMessageId,
           channel: 'app',
@@ -481,8 +532,11 @@ export function createV1Handler(deps) {
       }
 
       if (req.method === 'POST' && p === '/api/v1/session/compact') {
-        requireUser(req)
-        return reply(400, { ok: false, error: '北极星暂不支持压缩上下文' })
+        const user = requireUser(req)
+        const result = await conversation.compactSession(user.id, sessions.getCurrentId(user.id))
+        if (!result.ok) return reply(400, { ok: false, error: result.error || '压缩失败' })
+        const { ok: _ok, ...rest } = result
+        return reply(200, { ok: true, ...rest })
       }
 
       if (req.method === 'POST' && p === '/api/v1/read') {
@@ -491,8 +545,8 @@ export function createV1Handler(deps) {
       }
 
       if (req.method === 'GET' && p === '/api/v1/context') {
-        requireUser(req)
-        return reply(200, { context: null })
+        const user = requireUser(req)
+        return reply(200, { ok: true, context: contextStore.read(user.id, sessions.getCurrentId(user.id)) })
       }
 
       // ---------- 附件上传 / 媒体 ----------
@@ -540,7 +594,7 @@ export function createV1Handler(deps) {
       // ---------- 设置 / 人设 / 心情 / 设备 ----------
       if (req.method === 'GET' && p === '/api/v1/settings') {
         const user = requireUser(req)
-        return reply(200, { settings: withSettingsDefaults(readSettings(dataDir, user.id)), models: [] })
+        return reply(200, { settings: withSettingsDefaults(readSettings(dataDir, user.id)), models: modelStore.list(user.id) })
       }
 
       if (req.method === 'PUT' && p === '/api/v1/settings') {
@@ -552,9 +606,47 @@ export function createV1Handler(deps) {
         return reply(200, { settings: withSettingsDefaults(next) })
       }
 
-      if (p.startsWith('/api/v1/settings/models')) {
-        requireUser(req)
-        return reply(400, { ok: false, error: '北极星暂不支持在网页管理模型配置' })
+      // ---------- 模型与能力（设置 → 模型与能力） ----------
+      if (req.method === 'GET' && p === '/api/v1/settings/models') {
+        const user = requireUser(req)
+        return reply(200, { ok: true, models: modelStore.list(user.id) })
+      }
+
+      if (req.method === 'POST' && p === '/api/v1/settings/models') {
+        const user = requireUser(req)
+        const body = await readJsonBody(req)
+        try {
+          const model = modelStore.upsert(user.id, body)
+          return reply(200, { ok: true, model })
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
+        }
+      }
+
+      const modelRest = p.startsWith('/api/v1/settings/models/') ? p.slice('/api/v1/settings/models/'.length) : ''
+      if (modelRest && modelRest.endsWith('/test') && req.method === 'POST') {
+        const user = requireUser(req)
+        const id = decodeURIComponent(modelRest.slice(0, -'/test'.length))
+        const result = await modelStore.testConnection(user.id, id)
+        return reply(200, result)
+      }
+
+      if (modelRest && !modelRest.includes('/') && req.method === 'PUT') {
+        const user = requireUser(req)
+        const id = decodeURIComponent(modelRest)
+        const body = await readJsonBody(req)
+        try {
+          const model = modelStore.upsert(user.id, { ...body, id })
+          return reply(200, { ok: true, model })
+        } catch (err) {
+          return reply(400, { ok: false, error: err.message })
+        }
+      }
+
+      if (modelRest && !modelRest.includes('/') && req.method === 'DELETE') {
+        const user = requireUser(req)
+        const removed = modelStore.remove(user.id, decodeURIComponent(modelRest))
+        return reply(200, { ok: removed })
       }
 
       if (req.method === 'GET' && p === '/api/v1/persona') {
@@ -596,7 +688,33 @@ export function createV1Handler(deps) {
 
       if (req.method === 'GET' && p === '/api/v1/app/version') {
         requireUser(req)
-        return reply(200, { version: version || '0.0.0', url: '' })
+        const release = readAppRelease(dataDir)
+        if (!release) return reply(200, { ok: true, version: '', url: '', sha256: '', size: 0 })
+        return reply(200, {
+          ok: true,
+          version: release.version,
+          versionCode: release.versionCode,
+          url: release.url,
+          fileName: release.fileName,
+          sha256: release.sha256,
+          size: release.size,
+          publishedAt: release.publishedAt,
+        })
+      }
+
+      if (req.method === 'GET' && p === '/api/v1/app/download') {
+        // 安装包公开下载（与 /app/ 前端静态资源同一级；手机端与浏览器都能直接下）
+        const release = readAppRelease(dataDir)
+        if (!release) return reply(404, { ok: false, error: '还没有发布 App 版本' })
+        const stat = fs.statSync(release.filePath)
+        res.writeHead(200, {
+          'content-type': 'application/vnd.android.package-archive',
+          'content-length': stat.size,
+          'content-disposition': `attachment; filename="${release.fileName}"`,
+          'cache-control': 'no-cache',
+        })
+        fs.createReadStream(release.filePath).pipe(res)
+        return true
       }
 
       // ---------- 审批 ----------
@@ -620,7 +738,7 @@ export function createV1Handler(deps) {
       if (req.method === 'GET' && p === '/api/v1/tasks') {
         const user = requireUser(req)
         const schedules = scheduleStore.list(user.id, { includeDone: true, includeCancelled: true }).map(mapSchedule)
-        const crons = cronStore.list(user.id).map(mapCron)
+        const crons = cronStore.list(user.id).map(cronView)
         return reply(200, { now: new Date().toISOString(), schedules, crons })
       }
 
@@ -670,7 +788,7 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const body = await readJsonBody(req)
         let schedule
-        try { schedule = polarisCronSchedule(body.schedule) } catch (err) { return reply(400, { ok: false, error: err.message }) }
+        try { schedule = polarisCronSchedule(body.schedule, TZ) } catch (err) { return reply(400, { ok: false, error: err.message }) }
         const job = cronStore.create(user.id, {
           id: body.id ? String(body.id) : null,
           prompt: body.prompt,
@@ -678,7 +796,7 @@ export function createV1Handler(deps) {
           schedule,
           enabled: body.enabled !== false,
         })
-        return reply(200, { ok: true, cron: mapCron(job) })
+        return reply(200, { ok: true, cron: cronView(job) })
       }
 
       const cronRest = p.startsWith('/api/v1/crons/') ? p.slice('/api/v1/crons/'.length) : ''
@@ -710,11 +828,11 @@ export function createV1Handler(deps) {
         if (body.prompt !== undefined) patch.prompt = body.prompt
         if (body.enabled !== undefined) patch.enabled = body.enabled
         if (body.schedule !== undefined) {
-          try { patch.schedule = polarisCronSchedule(body.schedule) } catch (err) { return reply(400, { ok: false, error: err.message }) }
+          try { patch.schedule = polarisCronSchedule(body.schedule, TZ) } catch (err) { return reply(400, { ok: false, error: err.message }) }
         }
         const job = cronStore.update(user.id, id, patch)
         if (!job) return reply(404, { ok: false, error: '定时任务不存在' })
-        return reply(200, { ok: true, cron: mapCron(job) })
+        return reply(200, { ok: true, cron: cronView(job) })
       }
 
       if (cronRest && !cronRest.includes('/') && req.method === 'DELETE') {
@@ -727,17 +845,8 @@ export function createV1Handler(deps) {
 
       // ---------- 账本（Polaris 暂无账本数据源：返回空月，页面显示「这个月没有账目」） ----------
       if (req.method === 'GET' && p === '/api/v1/ledger') {
-        requireUser(req)
-        const now = new Date()
-        const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-        const asked = String(url.searchParams.get('month') || '')
-        const month = /^\d{4}-\d{2}$/.test(asked) ? asked : fallbackMonth
-        return reply(200, {
-          month,
-          summary: { expense: 0, income: 0, count: 0, byCategory: {} },
-          entries: [],
-          budget: null,
-        })
+        const user = requireUser(req)
+        return reply(200, { ok: true, ...ledgerStore.view(user.id, String(url.searchParams.get('month') || '')) })
       }
 
       // ---------- 用量 ----------

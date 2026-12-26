@@ -48,8 +48,10 @@ import dev.polaris.tianquan.net.PolarisClient
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /* ---------------- 应用 launcher ---------------- */
@@ -167,7 +169,7 @@ private fun FilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PillChooser(options: List<Pair<String, String>>, value: String, onSelect: (String) -> Unit) {
+internal fun PillChooser(options: List<Pair<String, String>>, value: String, onSelect: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         options.chunked(4).forEach { rowItems ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -605,6 +607,15 @@ private fun cronRuleOf(s: JSONObject): String = when {
     else -> "daily"
 }
 
+/** 一次性任务的 schedule.at（毫秒时间戳或 ISO 字符串）→ 编辑框里的本地时间 YYYY-MM-DD HH:mm */
+private fun atToLocalInput(at: Any?): String = when (at) {
+    is Number -> Instant.ofEpochMilli(at.toLong()).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    is String -> parseIsoLocal(at)?.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        ?: at.take(16).replace('T', ' ')
+    else -> ""
+}
+
 @Composable
 fun CronScreen(client: PolarisClient, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -829,7 +840,7 @@ private fun CronModal(
     var hour by remember { mutableStateOf(if (s.has("hour")) s.optInt("hour").toString() else "9") }
     var minute by remember { mutableStateOf(if (s.has("minute")) s.optInt("minute").toString() else "0") }
     var minuteOnly by remember { mutableStateOf(if (s.has("minute")) s.optInt("minute").toString() else "0") }
-    var once by remember { mutableStateOf("") }
+    var once by remember { mutableStateOf(if (s.has("at")) atToLocalInput(s.opt("at")) else "") }
     var idleHours by remember { mutableStateOf(if (s.has("idleHours")) s.optDouble("idleHours").toString() else "1.5") }
     var refire by remember { mutableStateOf(if (s.has("refireHours")) s.optDouble("refireHours").toString() else "") }
     var error by remember { mutableStateOf("") }

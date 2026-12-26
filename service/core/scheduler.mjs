@@ -12,12 +12,13 @@ function short(text, max = 300) {
 }
 
 export class Scheduler {
-  constructor({ config, auth, scheduleStore, cronStore, deliveryStore, conversation, events, logger = console }) {
+  constructor({ config, auth, scheduleStore, cronStore, deliveryStore, sessionStore = null, conversation, events, logger = console }) {
     this.config = config
     this.auth = auth
     this.scheduleStore = scheduleStore
     this.cronStore = cronStore
     this.deliveryStore = deliveryStore
+    this.sessionStore = sessionStore
     this.conversation = conversation
     this.events = events
     this.logger = logger
@@ -68,13 +69,17 @@ export class Scheduler {
       this.flush(userId)
     }
 
-    for (const job of this.cronStore.due(userId, now)) {
+    const jobs = this.cronStore.list(userId)
+    const hasIdle = jobs.some((job) => job.enabled && job.schedule?.type === 'idle')
+    const lastActivity = hasIdle ? this._lastUserActivity(userId) : null
+    for (const job of this.cronStore.due(userId, now, { lastActivity })) {
       this.cronStore.markRun(userId, job.id, 'running', now)
       const result = await this._run(userId, job.prompt, 'cron', { cronId: job.id })
       const summary = result.ok
         ? short(result.message?.text || '定时任务完成')
         : `${result.error?.code || 'ERROR'}: ${result.error?.message || '定时任务失败'}`
-      this.cronStore.markRun(userId, job.id, summary, now)
+      if (job.schedule?.type === 'at') this.cronStore.remove(userId, job.id)
+      else this.cronStore.markRun(userId, job.id, summary, now)
       this.deliveryStore.enqueue(userId, {
         kind: 'cron-result',
         content: `定时任务「${short(job.prompt, 40)}」：${summary}`,
@@ -82,6 +87,22 @@ export class Scheduler {
       })
       this.flush(userId)
     }
+  }
+
+  /** 最近一次用户消息时间（毫秒）：空闲触发据此判断「多久没互动」；只看用户消息，不算定时任务自己发的 */
+  _lastUserActivity(userId) {
+    if (!this.sessionStore) return null
+    let latest = 0
+    for (const session of this.sessionStore.list(userId)) {
+      const rows = this.sessionStore.history(userId, session.id, { limit: 0 })
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (rows[i].type !== 'user') continue
+        const t = Date.parse(rows[i].timestamp)
+        if (Number.isFinite(t) && t > latest) latest = t
+        break
+      }
+    }
+    return latest || null
   }
 
   async _run(userId, text, channel, meta = {}) {

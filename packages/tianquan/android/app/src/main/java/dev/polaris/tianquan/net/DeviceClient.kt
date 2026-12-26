@@ -2,6 +2,7 @@ package dev.polaris.tianquan.net
 
 import android.content.Context
 import dev.polaris.tianquan.data.AppPrefs
+import dev.polaris.tianquan.native.AppUpdater
 import dev.polaris.tianquan.native.NativeTools
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,8 +21,7 @@ import java.util.concurrent.TimeUnit
 /**
  * 天权作为执行设备连接 /ws/device。
  *
- * 当前能力：定位 / 短信 / 闹钟 / 通知。
- * 高风险能力（安装、键鼠）后续单独加白名单。
+ * 当前能力：定位 / 短信 / 闹钟 / 通知 / App 自更新（下载校验后发通知拉起安装器）。
  */
 class DeviceClient(
     private val context: Context,
@@ -45,6 +45,7 @@ class DeviceClient(
         "android.sms.read",
         "android.alarm.set",
         "android.notify",
+        "android.app.update",
     )
 
     fun start() {
@@ -143,6 +144,18 @@ class DeviceClient(
                         args.optBoolean("vibrate", true),
                     )
                     "android.notify" -> native.notify(args.optString("title"), args.optString("body"))
+                    "android.app.update" -> {
+                        val rawUrl = args.optString("url")
+                        if (rawUrl.isBlank()) error("缺少安装包地址")
+                        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else prefs.serverUrl + rawUrl
+                        AppUpdater.downloadAndNotify(
+                            context,
+                            url,
+                            args.optString("sha256"),
+                            args.optString("fileName", "Polaris-Tianquan.apk"),
+                            args.optString("version", ""),
+                        )
+                    }
                     else -> error("UNKNOWN_TOOL")
                 }
             }

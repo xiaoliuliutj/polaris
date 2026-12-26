@@ -44,9 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.AppPrefs
+import dev.polaris.tianquan.native.AppUpdater
 import dev.polaris.tianquan.net.PolarisClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /* ---------------- 设置页 ---------------- */
@@ -73,11 +76,13 @@ fun SettingsScreen(
     var voiceReply by remember { mutableStateOf(false) }
     var notifyOn by remember { mutableStateOf(true) }
     var devices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var models by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var personaContent by remember { mutableStateOf<String?>(null) }
     var personaStatusStyle by remember { mutableStateOf("auto") }
     var personaStatusSuffix by remember { mutableStateOf("") }
     var updateStatus by remember { mutableStateOf("") }
-    var updateUrl by remember { mutableStateOf("") }
+    var updateInfo by remember { mutableStateOf<JSONObject?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
     var pairingState by remember { mutableStateOf("") } // "" | pending | done
     var pairingCode by remember { mutableStateOf("") }
     var pairingMsg by remember { mutableStateOf("") }
@@ -99,6 +104,7 @@ fun SettingsScreen(
                 if (name.isNotBlank()) onAssistantNameChange(name)
                 testMode = settings.optBoolean("testMode", true)
                 voiceReply = settings.optBoolean("voiceReply", false)
+                models = data.optJSONArray("models")?.objects() ?: emptyList()
             }
             client.getJson("/api/v1/devices").onSuccess { devices = it.optJSONArray("devices")?.objects() ?: emptyList() }
             client.getJson("/api/v1/persona").onSuccess {
@@ -281,11 +287,7 @@ fun SettingsScreen(
 
         /* 模型与能力 */
         Spacer(Modifier.height(20.dp))
-        SectionHead("模型与能力", trailing = {
-            GhostButton("添加模型", onClick = { showToast(context, "北极星暂不支持在网页管理模型配置") })
-        })
-        HintText("LLM 配置整段 JSON 加密保存；普通用户需要配置自己的配置才能聊天；Owner/主会话可回退全局模型。")
-        EmptyNote("还没有用户模型配置；普通用户需要先配置自己的模型 API。点右上角添加。", Modifier.padding(vertical = 12.dp))
+        ModelSection(client = client, models = models, onChanged = { loadAll() })
 
         /* 登录设备 */
         Spacer(Modifier.height(12.dp))
@@ -424,16 +426,25 @@ fun SettingsScreen(
         SettingsCard {
             SettingRow("当前版本", versionName)
         }
-        HintText("检查到新版本后会打开浏览器下载 APK；下载完成后在浏览器的下载记录或文件管理器里手动安装，不再使用 App 内置安装器。")
+        HintText("检查到新版本后在本机下载 APK、校验 sha256，通过后拉起系统安装界面；安装需允许「安装未知应用」。")
         GhostButton("检查更新", onClick = {
             updateStatus = "检查中…"
+            updateInfo = null
             scope.launch {
                 client.getJson("/api/v1/app/version")
                     .onSuccess {
                         val v = it.str("version")
-                        updateUrl = it.str("url")
-                        updateStatus = "服务端版本 $v"
-                        if (updateUrl.isBlank()) showToast(context, "已是最新")
+                        val url = it.str("url")
+                        if (v.isBlank() || url.isBlank()) {
+                            updateStatus = "服务端还没有发布 App 版本"
+                            showToast(context, "服务端还没有发布 App 版本")
+                        } else if (versionNewer(v, versionName)) {
+                            updateInfo = it
+                            updateStatus = "发现新版本 $v"
+                        } else {
+                            updateStatus = "已是最新（服务端 $v）"
+                            showToast(context, "已是最新")
+                        }
                     }
                     .onFailure {
                         updateStatus = "检查失败"
@@ -441,13 +452,53 @@ fun SettingsScreen(
                     }
             }
         }, modifier = Modifier.fillMaxWidth())
-        if (updateUrl.isNotBlank()) {
+        val pendingUpdate = updateInfo
+        if (pendingUpdate != null) {
             Spacer(Modifier.height(8.dp))
-            PrimaryButton("下载安装包", onClick = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }.onFailure { showToast(context, "无法打开浏览器") }
-            }, modifier = Modifier.fillMaxWidth())
+            val sizeText = pendingUpdate.optLong("size", 0)
+            val shaText = pendingUpdate.str("sha256")
+            HintText("版本 ${pendingUpdate.str("version")} · ${if (sizeText > 0) String.format("%.1f MB", sizeText / 1024.0 / 1024.0) else "大小未知"} · sha256 ${shaText.take(12)}…")
+            PrimaryButton(
+                text = if (updateBusy) "正在下载校验…" else "下载并安装",
+                enabled = !updateBusy,
+                onClick = {
+                    if (updateBusy) return@PrimaryButton
+                    val sha = pendingUpdate.str("sha256")
+                    val rawUrl = pendingUpdate.str("url")
+                    val fileName = pendingUpdate.str("fileName").ifBlank { "Polaris-Tianquan-${pendingUpdate.str("version")}.apk" }
+                    if (sha.isBlank() || rawUrl.isBlank()) {
+                        showToast(context, "版本信息缺少校验值或下载地址")
+                        return@PrimaryButton
+                    }
+                    if (!AppUpdater.canInstallPackages(context)) {
+                        AppUpdater.openInstallPermissionSettings(context)
+                        updateStatus = "请先允许「安装未知应用」，再点一次下载并安装"
+                        showToast(context, "请允许「安装未知应用」后重试")
+                        return@PrimaryButton
+                    }
+                    val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else prefs.serverUrl + rawUrl
+                    updateBusy = true
+                    updateStatus = "正在下载…"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { AppUpdater.download(context, url, sha, fileName) }
+                        }
+                        updateBusy = false
+                        result.onSuccess { apk ->
+                            updateStatus = "下载完成 · sha256 校验通过"
+                            runCatching { context.startActivity(AppUpdater.installIntent(context, apk)) }
+                                .onFailure {
+                                    updateStatus = "无法拉起系统安装界面"
+                                    showToast(context, "无法拉起系统安装界面")
+                                }
+                        }.onFailure { err ->
+                            updateStatus = "更新失败"
+                            showToast(context, "更新失败：${err.message ?: "未知错误"}")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
 
         /* 关于 */
@@ -517,6 +568,21 @@ fun SettingsScreen(
 @Composable
 private fun RowDivider() {
     Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+}
+
+/** 版本号比较（x.y.z 逐段比较，忽略前缀 v 与非数字后缀） */
+private fun versionNewer(candidate: String, current: String): Boolean {
+    fun parts(value: String) = value.trim().trimStart('v', 'V')
+        .split(Regex("[^0-9]+")).filter { it.isNotEmpty() }.map { it.toIntOrNull() ?: 0 }
+    val a = parts(candidate)
+    val b = parts(current)
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val left = a.getOrElse(i) { 0 }
+        val right = b.getOrElse(i) { 0 }
+        if (left > right) return true
+        if (left < right) return false
+    }
+    return false
 }
 
 @Composable

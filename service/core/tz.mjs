@@ -109,24 +109,106 @@ export function parseLocalDateTime(value, tz) {
   return new Date(s)
 }
 
+/** 确定性伪随机（FNV-1a，0-1）：同一天同一个 key 得到同一个偏移，方便持久化 nextRunAt */
+function hashRand(key) {
+  let h = 2166136261
+  for (let i = 0; i < key.length; i += 1) {
+    h ^= key.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return ((h >>> 0) % 1000000) / 1000000
+}
+
+function civilDayKey({ year, month, day }) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
 /**
- * 定时任务下一次触发时刻（ISO 字符串）：
+ * 某一天的「每日随机」触发时刻（毫秒）：
+ *   kind='wake'        → 配置时区 07:00 起 60 分钟内随机（起床窗口）
+ *   kind='sleep-start' → 配置时区 23:00 起 30 分钟内随机（默认入睡窗口）
+ */
+function dailyRandomOn(day, kind, tz) {
+  const key = civilDayKey(day)
+  if (kind === 'wake') {
+    const start = zonedToInstant({ ...day, hour: 7, minute: 0, second: 0 }, tz).getTime()
+    return start + Math.floor(hashRand(`wake-${key}`) * 60 * 60_000)
+  }
+  const start = zonedToInstant({ ...day, hour: 23, minute: 0, second: 0 }, tz).getTime()
+  return start + Math.floor(hashRand(`sleep-default-${key}`) * 30 * 60_000)
+}
+
+/**
+ * 定时任务下一次触发时刻（ISO 字符串；idle 无固定时刻返回 null）：
  *   { type:'every', minutes } → from + minutes（绝对时间，与时区无关）
  *   { type:'daily', hour, minute } → 配置时区下一天的 hour:minute，且严格晚于 from
  *   { type:'weekly', dayOfWeek, hour, minute } → 配置时区下目标星期（0=周日）的 hour:minute，且严格晚于 from
+ *   { type:'monthly', dayOfMonth, hour, minute } → 配置时区下目标几号；当月没有该日则落在月末
+ *   { type:'hourly', minute } → 配置时区下每个小时的第 minute 分
+ *   { type:'at', at } → 固定时刻本身（一次性，毫秒时间戳）
+ *   { type:'dailyRandom', kind } → 每天在窗口内确定性随机一个时刻（见 dailyRandomOn）
+ *   { type:'idle', idleHours } → null（空闲触发由调度器按最近用户消息时间判断）
  */
 export function cronNextRun(schedule, from = new Date(), tz = 'Asia/Shanghai') {
   const base = from instanceof Date ? from : new Date(from)
-  if (schedule.type === 'every') {
-    const minutes = Math.max(1, Number(schedule.minutes) || 60)
+  const s = schedule || {}
+  if (s.type === 'idle') return null
+  if (s.type === 'every') {
+    const minutes = Math.max(1, Number(s.minutes) || 60)
     return new Date(base.getTime() + minutes * 60000).toISOString()
   }
-  const hour = Math.max(0, Math.min(23, Number(schedule.hour) || 0))
-  const minute = Math.max(0, Math.min(59, Number(schedule.minute) || 0))
+  if (s.type === 'at') {
+    const ms = Number(s.at)
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+  }
   const p = zonedParts(base, tz)
 
-  if (schedule.type === 'weekly') {
-    const target = Math.max(0, Math.min(6, Number(schedule.dayOfWeek) || 0))
+  if (s.type === 'dailyRandom') {
+    const kind = s.kind === 'wake' ? 'wake' : 'sleep-start'
+    let day = { year: p.year, month: p.month, day: p.day }
+    for (let i = 0; i < 3; i++) {
+      const ts = dailyRandomOn(day, kind, tz)
+      if (ts > base.getTime()) return new Date(ts).toISOString()
+      day = addCivilDays(day.year, day.month, day.day, 1)
+    }
+    return new Date(base.getTime() + 86400000).toISOString()
+  }
+
+  const hour = Math.max(0, Math.min(23, Number(s.hour) || 0))
+  const minute = Math.max(0, Math.min(59, Number(s.minute) || 0))
+
+  if (s.type === 'hourly') {
+    let day = { year: p.year, month: p.month, day: p.day }
+    let h = p.hour
+    for (let i = 0; i < 4; i++) {
+      const candidate = zonedToInstant({ ...day, hour: h, minute, second: 0 }, tz)
+      if (candidate.getTime() > base.getTime()) return candidate.toISOString()
+      h += 1
+      if (h >= 24) {
+        h = 0
+        day = addCivilDays(day.year, day.month, day.day, 1)
+      }
+    }
+    return new Date(base.getTime() + 3600000).toISOString()
+  }
+
+  if (s.type === 'monthly') {
+    const dom = Math.max(1, Math.min(31, Number(s.dayOfMonth) || 1))
+    let year = p.year
+    let month = p.month
+    for (let i = 0; i < 14; i++) {
+      const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+      const day = Math.min(dom, daysInMonth)
+      const candidate = zonedToInstant({ year, month, day, hour, minute, second: 0 }, tz)
+      if (candidate.getTime() > base.getTime()) return candidate.toISOString()
+      month += 1
+      if (month > 12) { month = 1; year += 1 }
+    }
+    return new Date(base.getTime() + 28 * 86400000).toISOString()
+  }
+
+  if (s.type === 'weekly') {
+    const target = Math.max(0, Math.min(6, Number(s.dayOfWeek) || 0))
     let delta = (target - p.weekday + 7) % 7
     for (let i = 0; i < 8; i++) {
       const c = addCivilDays(p.year, p.month, p.day, delta)

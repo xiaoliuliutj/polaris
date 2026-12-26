@@ -1,0 +1,99 @@
+/**
+ * 上下文彩条 + 压缩上下文冒烟（秒级，不启动服务、不请求网络）：
+ *   - estimateContextUsage / resolveContextWindow 分类估算
+ *   - ContextStore：读写 / 压缩后快照（pendingCompact、消息分类改为摘要预估）
+ *   - ConversationService.compactSession：摘要落会话 meta、旧消息不再进模型上下文、handoff 注入系统提示
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ContextStore, estimateContextUsage, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from '../service/core/context-store.mjs'
+import { SessionStore } from '../service/core/session-store.mjs'
+import { MemoryStore } from '../service/core/memory-store.mjs'
+import { ConversationService } from '../service/core/conversation.mjs'
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail = '') {
+  if (ok) { passed++; console.log(`✅ ${name}`) }
+  else { failed++; console.log(`❌ ${name} ${detail}`) }
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-ctx-'))
+try {
+  // ---- 估算 ----
+  check('上下文窗口：合法配置优先，否则默认', resolveContextWindow(500000) === 500000 && resolveContextWindow(0, 2000000, 300000) === 300000 && resolveContextWindow() === DEFAULT_CONTEXT_WINDOW)
+  const est = estimateContextUsage({ systemChars: 3000, memoryChars: 600, toolChars: 4000, messageChars: 3000, maxTokens: 100000 })
+  const byId = Object.fromEntries(est.categories.map((c) => [c.id, c]))
+  check('估算：分类 id 完整且含空闲', ['system_prompt', 'messages', 'mcp_tools', 'memory_files', 'free_space'].every((id) => byId[id]) && byId.free_space.kind === 'free')
+  check('估算：token 拆分合理（记忆从系统里拆出）', byId.memory_files.tokens === 200 && byId.system_prompt.tokens === 800 && byId.mcp_tools.tokens === 1000 && byId.messages.tokens === 1000, JSON.stringify(byId))
+  check('估算：总量 = 各类之和 + 空闲 = 窗口', est.totalTokens === 3000 && byId.free_space.tokens === 97000 && est.estimated === true)
+  const real = estimateContextUsage({ totalTokens: 5000, systemChars: 3000, memoryChars: 600, toolChars: 4000, maxTokens: 100000 })
+  check('真实 usage 约束分类求和', real.totalTokens === 5000 && real.estimated === false && real.categories.reduce((s, c) => s + c.tokens, 0) === 100000)
+
+  // ---- ContextStore ----
+  const store = new ContextStore(tmp)
+  check('无快照时 read 返回 null', store.read('u1', 'default') === null)
+  const saved = store.write('u1', 'default', { ...est, pendingCompact: false })
+  check('写入并读回', saved.sessionId === 'default' && store.read('u1', 'default')?.totalTokens === est.totalTokens)
+  const compactedCtx = store.markCompacted('u1', 'default', { handoffChars: 500 })
+  const mById = Object.fromEntries(compactedCtx.categories.map((c) => [c.id, c]))
+  check('压缩后快照：pendingCompact + 消息分类按摘要预估', compactedCtx.pendingCompact === true && mById.messages.tokens === 200 && compactedCtx.totalTokens === mById.system_prompt.tokens + 200 + mById.mcp_tools.tokens + mById.memory_files.tokens, JSON.stringify(mById))
+
+  // ---- ConversationService 压缩 + 后续回合 ----
+  const sessions = new SessionStore(tmp)
+  const memory = new MemoryStore(tmp)
+  const contextStore = new ContextStore(tmp)
+  const calls = []
+  const stubModel = {
+    id: 'stub',
+    async complete({ system, messages }) {
+      calls.push({ system, messages })
+      if (String(system).includes('对话压缩助手')) return { text: '交接摘要：用户喜欢猫，明天要买猫粮', toolCalls: [], usage: { input: 120, output: 20 } }
+      return { text: '好的', toolCalls: [], usage: { input: 300, output: 25 } }
+    },
+  }
+  const config = {
+    agent: { engine: 'custom', maxToolCalls: 10, maxHistoryMessages: 20, maxContextChars: 20000, turnTimeoutMs: 5000, modelTimeoutMs: 5000, requireApprovalTools: [] },
+    model: { provider: 'mock', baseUrl: '', model: 'mock-echo', apiKeyEnv: 'POLARIS_MODEL_KEY', stream: false, contextWindow: 200000 },
+  }
+  const conv = new ConversationService({
+    config,
+    root: tmp,
+    dataDir: tmp,
+    sessions,
+    memory,
+    model: stubModel,
+    contextStore,
+    tools: { schemas: () => [{ name: 'echo', description: 'test', inputSchema: {} }], hints: () => [] },
+    devices: { snapshot: () => [], releaseRun: () => {} },
+    getUserRole: () => 'owner',
+  })
+
+  const t1 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '记住我喜欢猫' })
+  check('首轮对话完成并写入上下文快照', t1.ok === true && contextStore.read('u1', 'default')?.totalTokens === 325, JSON.stringify(contextStore.read('u1', 'default')))
+  await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '明天提醒我买猫粮' })
+  check('压缩前上下文不是 pendingCompact', contextStore.read('u1', 'default')?.pendingCompact === false)
+
+  const comp = await conv.compactSession('u1', 'default')
+  check('手动压缩成功', comp.ok === true && comp.partial === false && comp.compactedUpto > 0, JSON.stringify(comp))
+  const meta = sessions.get('u1', 'default')
+  check('摘要写入会话 meta 且 rotate Agent 会话', meta.handoff === '交接摘要：用户喜欢猫，明天要买猫粮' && meta.compactedSeq === comp.compactedUpto && meta.agentSessionId === null, JSON.stringify({ handoff: meta.handoff, compactedSeq: meta.compactedSeq }))
+  check('压缩后上下文快照 pendingCompact', comp.context?.pendingCompact === true && contextStore.read('u1', 'default')?.pendingCompact === true)
+  const compAgain = await conv.compactSession('u1', 'default')
+  check('没有新消息再压缩明确报错', compAgain.ok === false && /没有可压缩/.test(compAgain.error))
+
+  calls.length = 0
+  const t2 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '今天天气怎么样' })
+  const lastCall = calls[calls.length - 1] || {}
+  const historyText = JSON.stringify(lastCall.messages || [])
+  check('压缩后旧消息不再进入模型上下文', t2.ok === true && historyText.includes('今天天气怎么样') && !historyText.includes('记住我喜欢猫') && !historyText.includes('明天提醒我买猫粮'), historyText.slice(0, 300))
+  check('handoff 摘要注入系统提示', String(lastCall.system || '').includes('## 之前对话的压缩摘要') && String(lastCall.system || '').includes('交接摘要：用户喜欢猫'))
+  check('新回合覆盖 pendingCompact 恢复实时统计', contextStore.read('u1', 'default')?.pendingCompact === false && contextStore.read('u1', 'default')?.totalTokens === 325)
+  check('聊天记录仍保留（不删除历史）', sessions.history('u1', 'default', { limit: 0 }).some((m) => m.text === '记住我喜欢猫'))
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true })
+}
+
+console.log(`\n结果：${passed} passed, ${failed} failed`)
+if (failed) process.exitCode = 1

@@ -209,6 +209,27 @@ function migrateApp() {
   say(`- App 数据：${picked.length ? picked.join(', ') : '无'}（跳过 models.json 与密钥）`)
 }
 
+function migrateLedger() {
+  const source = path.join(SRC, 'workspace', '记账', '账目.json')
+  const raw = readJson(source, null)
+  if (!raw || !Array.isArray(raw.entries)) {
+    say('- 账本：未找到 workspace/记账/账目.json，跳过')
+    return
+  }
+  const ledger = {
+    version: 1,
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    entries: raw.entries,
+    recentEvents: Array.isArray(raw.recentEvents) ? raw.recentEvents : [],
+    budget: raw.budget && typeof raw.budget === 'object'
+      ? raw.budget
+      : { monthly: 0, alertedMonth: '' },
+  }
+  const monthly = Number(ledger.budget?.monthly) || 0
+  say(`- 账本：${ledger.entries.length} 笔（月预算 ${monthly} 元）`)
+  if (!DRY) writeJson(path.join(target, 'app', 'ledger.json'), ledger)
+}
+
 function backupTarget() {
   if (!fs.existsSync(target)) return null
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -240,6 +261,7 @@ try {
   migrateCrons()
   migrateFiles()
   migrateApp()
+  migrateLedger()
 
   say('迁移完成。下一步：启动 Polaris，检查历史与日程。')
   if (!DRY) {

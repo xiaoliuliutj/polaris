@@ -71,6 +71,7 @@ fun PolarisApp() {
     var owner by remember { mutableStateOf(false) }
     var mood by remember { mutableStateOf(0.0) }
     var moodSpecial by remember { mutableStateOf("") }
+    var contextInfo by remember { mutableStateOf<JSONObject?>(null) }
     var running by remember { mutableStateOf<RunState?>(null) }
     var approval by remember { mutableStateOf<JSONObject?>(null) }
     var oldestSeq by remember { mutableStateOf(0) }
@@ -147,6 +148,12 @@ fun PolarisApp() {
         }
     }
 
+    suspend fun loadContext() {
+        client.getJson("/api/v1/context").onSuccess {
+            contextInfo = it.optJSONObject("context")
+        }
+    }
+
     suspend fun loadSettings() {
         client.getJson("/api/v1/settings").onSuccess {
             val settings = it.optJSONObject("settings")
@@ -184,6 +191,7 @@ fun PolarisApp() {
                     connected = true
                     loadSession()
                     loadMood()
+                    loadContext()
                     loadSettings()
                     loadApprovals()
                 }
@@ -200,6 +208,11 @@ fun PolarisApp() {
                         "tool" -> running = RunState("tool", event.json.optString("tool"), running?.since ?: System.currentTimeMillis())
                         "done" -> running = null
                     }
+                    if (event.json.optString("state") == "done") scope.launch { loadContext() }
+                }
+
+                "context" -> {
+                    contextInfo = event.json.optJSONObject("context")
                 }
 
                 "assistant" -> {
@@ -238,6 +251,40 @@ fun PolarisApp() {
                                 text = text,
                             )
                         )
+                    }
+                }
+
+                "file" -> {
+                    // 语音回复等文件消息（WS file 事件）：音频作为助手消息附件展示，可点按播放
+                    val fileId = event.json.optString("id")
+                    if (fileId.isNotBlank()) {
+                        val already = messages.any { m -> m.attachments.any { it.mediaId == fileId } }
+                        if (!already) {
+                            val kind = event.json.optString("kind").ifBlank { "file" }
+                            val fileName = event.json.optString("fileName").ifBlank { "文件" }
+                            val mime = if (kind == "audio") {
+                                if (fileName.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "audio/wav"
+                            } else ""
+                            messages.add(
+                                ChatMessage(
+                                    id = "file-$fileId",
+                                    role = "assistant",
+                                    text = "",
+                                    ts = parseIsoMillis(event.json.optString("timestamp")),
+                                    attachments = listOf(
+                                        MessageAttachment(
+                                            id = fileId,
+                                            mediaId = fileId,
+                                            fileName = fileName,
+                                            mime = mime,
+                                            size = event.json.optLong("size", 0),
+                                            kind = kind,
+                                        )
+                                    ),
+                                )
+                            )
+                            if (tab != "chat") unread += 1
+                        }
                     }
                 }
 
@@ -319,7 +366,17 @@ fun PolarisApp() {
                 scope.launch {
                     loadSession()
                     loadMood()
+                    loadContext()
                     loadSettings()
+                }
+            },
+            contextInfo = contextInfo,
+            onRefreshContext = { scope.launch { loadContext() } },
+            onSessionSwitched = {
+                scope.launch {
+                    unread = 0
+                    loadSession()
+                    loadContext()
                 }
             },
             onAssistantNameChange = { assistantName = it },
