@@ -419,6 +419,20 @@ export function createHttpHandler({
         }))
       }
 
+      // 审批一次记忆：已同意过的工具（后续同工具免审批）
+      if (route === 'GET /api/approvals/allowlist') {
+        const user = requireUser()
+        return sendJson(res, 200, okEnvelope({ tools: approvals.listApprovedTools?.(user.id) || [] }))
+      }
+
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/approvals/allowlist/')) {
+        const user = requireUser()
+        const tool = decodeURIComponent(url.pathname.slice('/api/approvals/allowlist/'.length))
+        const removed = approvals.revokeTool?.(user.id, tool) || false
+        if (!removed) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '该工具没有免审批记录')
+        return sendJson(res, 200, okEnvelope({ tools: approvals.listApprovedTools?.(user.id) || [] }))
+      }
+
       if (req.method === 'POST' && url.pathname.endsWith('/decision') && url.pathname.startsWith('/api/approvals/')) {
         const user = requireUser()
         const approvalId = decodeURIComponent(url.pathname.slice('/api/approvals/'.length, -'/decision'.length))
