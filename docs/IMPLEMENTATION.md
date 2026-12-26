@@ -305,10 +305,16 @@ approvals.decide(userId, approvalId, approve)
 approvals.list(userId)            // 待审批（内存等待中）
 approvals.recent(userId, limit)   // 最近记录（含已结束，新的在前）
 approvals.recoverOnBoot()         // 启动恢复：遗留 pending → expired
+approvals.isToolApproved(userId, tool)  // 该用户是否已「审批一次」记住该工具
+approvals.approveTool(userId, tool, meta)
+approvals.revokeTool(userId, tool)
+approvals.listApprovedTools(userId)
 ```
 
 `agent.requireApprovalTools` 里列出的工具执行前会挂起；超时按拒绝处理。
 审批记录落盘 `data/users/<uid>/approvals.json`（`pending|approved|denied|expired` + `resolution`）；服务重启后 `recoverOnBoot()` 把遗留 pending 标 `expired`（`resolution=SERVICE_RESTART`），往会话写一条 system 提示并投递 `approval-expired`；`GET /api/approvals` 返回 `{ approvals, recent }`。
+
+**审批一次记忆**：同意过的工具记入 `data/users/<uid>/approved-tools.json`，同一用户后续调用同一工具免审批（custom 与 SDK 两条工具循环都先查 `isToolApproved`）；拒绝不记。免审批列表：`GET /api/approvals/allowlist`，撤销：`DELETE /api/approvals/allowlist/<tool>`。
 
 ### 3.10 文件 / 用量
 
@@ -724,6 +730,13 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 同工具审批一次后免审批
+
+- `ApprovalManager` 新增「审批一次记忆」：同意时写入 `data/users/<uid>/approved-tools.json`；`isToolApproved / approveTool / revokeTool / listApprovedTools`
+- `conversation.mjs` 与 `agent-sdk.mjs` 的审批门都先查 `isToolApproved`：同用户同工具同意过一次后不再挂审批；拒绝不记
+- 新增 HTTP：`GET /api/approvals/allowlist` 查看已免审批工具，`DELETE /api/approvals/allowlist/:tool` 撤销
+- `smoke-approval` 扩到 13 项（首次审批 → 二次免审批 → 撤销后恢复审批）
 
 ### 2026-12-26 天枢本地优先（local-first 执行）
 

@@ -173,7 +173,8 @@ export async function runSdkAgent({
     const rawName = stripToolName(toolName)
     const name = toolNameMap.get(rawName) || rawName
     const needsApproval = approvalTools.has(name) || tools.requiresApproval?.(name)
-    if (!needsApproval || !approvals) {
+    // 同一用户对同一工具审批同意过一次后免审批
+    if (!needsApproval || !approvals || approvals.isToolApproved?.(userId, name)) {
       return { behavior: 'allow', updatedInput: input }
     }
     const { approval, wait } = approvals.create({ userId, runId, tool: name, args: input })

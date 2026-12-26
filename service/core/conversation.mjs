@@ -384,7 +384,9 @@ export class ConversationService {
             try {
               const approvalTools = this.config.agent.requireApprovalTools || []
               const needsApproval = approvalTools.includes(call.name) || this.tools.requiresApproval?.(call.name)
-              if (this.approvals && needsApproval) {
+              // 同一用户对同一工具审批同意过一次后免审批
+              const alreadyApproved = !!needsApproval && !!this.approvals?.isToolApproved?.(userId, call.name)
+              if (this.approvals && needsApproval && !alreadyApproved) {
                 const approvalStep = this.runStore?.addStep(userId, runId, {
                   type: 'approval',
                   name: call.name,
