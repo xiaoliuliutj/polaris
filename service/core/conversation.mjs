@@ -382,7 +382,8 @@ export class ConversationService {
             let toolResult
             try {
               const approvalTools = this.config.agent.requireApprovalTools || []
-              if (this.approvals && approvalTools.includes(call.name)) {
+              const needsApproval = approvalTools.includes(call.name) || this.tools.requiresApproval?.(call.name)
+              if (this.approvals && needsApproval) {
                 const approvalStep = this.runStore?.addStep(userId, runId, {
                   type: 'approval',
                   name: call.name,

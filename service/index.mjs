@@ -39,6 +39,7 @@ import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
 import { createModelClient } from './core/model.mjs'
+import { SelfUpdateManager } from './core/self-update.mjs'
 
 const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
@@ -94,7 +95,17 @@ const devices = new DeviceManager({
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
 const model = createModelClient(config)
-const tools = new ToolRegistry({ devices, memory, files, config })
+// 自更新管理器（工具执行时才用到 conversation，闭包延迟取）
+let conversationRef = null
+const selfUpdate = new SelfUpdateManager({
+  root: ROOT,
+  config,
+  dataDir: DATA,
+  getConversation: () => conversationRef,
+  log: (...args) => console.log('[self-update]', ...args),
+})
+try { selfUpdate.reconcileOnBoot() } catch {}
+const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate })
 const conversation = new ConversationService({
   config,
   root: config._root,
@@ -109,6 +120,7 @@ const conversation = new ConversationService({
   usageStore,
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
+conversationRef = conversation
 const scheduler = new Scheduler({
   config,
   auth,

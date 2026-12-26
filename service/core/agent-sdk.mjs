@@ -171,7 +171,8 @@ export async function runSdkAgent({
   const canUseTool = async (toolName, input, options) => {
     const rawName = stripToolName(toolName)
     const name = toolNameMap.get(rawName) || rawName
-    if (!approvalTools.has(name) || !approvals) {
+    const needsApproval = approvalTools.has(name) || tools.requiresApproval?.(name)
+    if (!needsApproval || !approvals) {
       return { behavior: 'allow', updatedInput: input }
     }
     const { approval, wait } = approvals.create({ userId, runId, tool: name, args: input })

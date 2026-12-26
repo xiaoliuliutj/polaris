@@ -333,6 +333,17 @@ computeTreeHash(releaseDir)     // packages/shared/release.mjs
   - 通道映射：`deploy.channel=latest → main`、`stable → stable`，显式 `ref`（分支/tag）优先；`deploy.repo` 可配仓库地址
   - 部署成功后按 `deploy.keepReleases` 清理旧 release（保留 current/previous 及最近 N 个）
 
+### 3.13 自更新（`service/core/self-update.mjs`，对照 Jarvis 自更新逻辑）
+
+- 工具（local，登记在 `tools.mjs`）：
+  - `self.status` / `self.check` / `self.list` / `self.read`：只读；`self.check` 用 `git ls-remote` 看远端分支是否领先本地
+  - `self.write`：改源码，只允许 `service/`、`packages/`、`web/`、`docs/`；`supervisor.mjs`、`polaris.mjs`、`scripts/`、`polaris.config.json`、`.env`、`data/`、`releases/`、`logs/`、`config/` 拒绝读写；支持 `expectedHash` 乐观锁
+  - `self.update`：`action=deploy|rollback`、`mode=local|git`、`ref`；`self.write` 与 `self.update` 带内置 `approval: true`，即使没写进 `agent.requireApprovalTools` 也强制走审批（`tools.requiresApproval` 在 custom 与 SDK 两条工具循环里都生效）
+- 生效链路：`mode=local` → `build-release.mjs`（内含 preflight 静态检查）→ supervisor `deploy(dir)`（manifest treeHash 校验 → 预检 → `svc.drain` → 重启 → 健康检查 → 失败自动回滚）；`mode=git` → supervisor `deployFromGit { ref }`；`rollback` → supervisor `rollback`
+- 时机：在对话回合里调用 `self.update` 时不在回合中间部署，挂到 `conversation.onRunFinished(runId)` 上，等本轮回复落盘、`activeRuns=0` 后再调 supervisor（对应 Jarvis restart 工具等当前回合结束再重启）
+- 记录：更新前写 `data/self-update.json` 的 `pending`；新版本重启后 `reconcileOnBoot()` 读取 `data/events.jsonl` 的 `deploy_ok / deploy_failed / deploy_rollback / rollback` 归档成 `last`
+- 边界：supervisor 与配置属于不可变核心，只能由人/CLI 改；业务层（service/packages/web/docs）可自改、自部署
+
 ---
 
 ## 4. 协议与事件

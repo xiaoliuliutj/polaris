@@ -51,13 +51,99 @@ export const DEVICE_TOOLS = Object.freeze([
 ])
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config }) {
+  constructor({ devices, memory, files, config, selfUpdate = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
     this.config = config
+    this.selfUpdate = selfUpdate
     this.local = new Map()
     this._registerLocalTools()
+    this._registerSelfTools()
+  }
+
+  /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
+  requiresApproval(name) {
+    return !!this.local.get(name)?.approval
+  }
+
+  _registerSelfTools() {
+    const su = this.selfUpdate
+    if (!su) return
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: true,
+        },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+    add(
+      'self.status',
+      '查看北极星自身状态：当前/上一 release、健康检查、git 仓库状态、最近一次自更新结果',
+      {},
+      [],
+      async () => su.status(),
+    )
+    add(
+      'self.check',
+      '检查 git 远端是否有比本地更新的提交（只读，不拉取、不修改）',
+      { ref: { type: 'string', description: '分支名，默认当前分支' } },
+      [],
+      async (args) => su.check({ ref: args.ref }),
+    )
+    add(
+      'self.list',
+      '列出北极星项目源码目录（只读；.env/config/data/releases/logs 等受限路径不可见）',
+      { path: { type: 'string', description: '相对项目根的路径，默认 .' } },
+      [],
+      async (args) => su.list({ path: args.path }),
+    )
+    add(
+      'self.read',
+      '读取北极星项目源码文件（只读，返回内容与 sha256；受限路径拒绝读取）',
+      { path: { type: 'string', description: '相对项目根的文件路径' } },
+      ['path'],
+      async (args) => su.read({ path: args.path }),
+    )
+    add(
+      'self.write',
+      '改写北极星项目源码文件（只允许 service/、packages/、web/、docs/；supervisor 与配置属不可变核心）。改完调用 self.update 才会生效',
+      {
+        path: { type: 'string', description: '相对项目根的文件路径' },
+        content: { type: 'string', description: '完整文件内容' },
+        expectedHash: { type: 'string', description: '可选：乐观锁，self.read 返回的 sha256' },
+      },
+      ['path', 'content'],
+      async (args, ctx) => su.write({ path: args.path, content: args.content, expectedHash: args.expectedHash, by: ctx.userId || null }),
+      { approval: true },
+    )
+    add(
+      'self.update',
+      '让北极星自更新生效：action=deploy（默认；mode=local 用当前项目源码重建 release，mode=git 从 git 拉取 ref）或 action=rollback（回滚上一版）。'
+        + '由 supervisor 做预检、排空当前回合、重启、健康检查与失败自动回滚；在对话回合中调用时会安排在本轮回复发出后执行',
+      {
+        action: { type: 'string', enum: ['deploy', 'rollback'], description: '默认 deploy' },
+        mode: { type: 'string', enum: ['local', 'git'], description: 'deploy 的来源：local=当前项目源码重建（默认），git=从 git 拉取' },
+        ref: { type: 'string', description: 'mode=git 时的分支或标签名，如 main' },
+      },
+      [],
+      async (args, ctx) => su.requestUpdate({
+        action: args.action || 'deploy',
+        mode: args.mode || 'local',
+        ref: args.ref || '',
+        runId: ctx.runId || null,
+        by: ctx.userId || null,
+      }),
+      { approval: true },
+    )
   }
 
   _registerLocalTools() {
