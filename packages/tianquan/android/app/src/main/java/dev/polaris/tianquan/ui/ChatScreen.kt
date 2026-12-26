@@ -1,8 +1,12 @@
 package dev.polaris.tianquan.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -17,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +79,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -88,9 +94,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.net.PolarisClient
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -206,6 +214,63 @@ fun ChatScreen(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uploadPicked(uri) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uploadPicked(uri) }
 
+    // 按住说话：录音 → 上传 → 作为音频附件直接发出（与 Jarvis App 一致）
+    var recording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
+    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        showToast(context, if (granted) "已授予麦克风权限，再按住说话" else "需要麦克风权限才能录音")
+    }
+    fun startVoice(): Boolean {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return false
+        }
+        val rec = VoiceRecorder(context)
+        if (!rec.start()) {
+            showToast(context, "录音启动失败")
+            return false
+        }
+        recorder = rec
+        recording = true
+        return true
+    }
+    fun finishVoice(released: Boolean) {
+        val rec = recorder ?: return
+        recorder = null
+        recording = false
+        if (!released) {
+            rec.cancel()
+            return
+        }
+        val f = rec.stop() ?: return
+        val bytes = runCatching { f.readBytes() }.getOrNull()
+        runCatching { f.delete() }
+        if (bytes == null || bytes.isEmpty()) {
+            showToast(context, "录音失败")
+            return
+        }
+        scope.launch {
+            uploading = true
+            try {
+                client.uploadAttachment("语音_${System.currentTimeMillis()}.m4a", "audio/mp4", bytes).onSuccess { json ->
+                    val id = json.optString("id")
+                    val att = MessageAttachment(
+                        id = id,
+                        mediaId = id,
+                        fileName = json.optString("fileName").ifBlank { "语音" },
+                        mime = json.optString("mime").ifBlank { "audio/mp4" },
+                        size = json.optLong("size", bytes.size.toLong()),
+                        kind = "audio",
+                    )
+                    onSend("", listOf(att))
+                }.onFailure { showToast(context, "语音上传失败：${it.message ?: "未知错误"}") }
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
     // 只有末尾消息变化才滚到底；往前插入更早消息时不动位置
     var scrolledOnce by remember { mutableStateOf(false) }
     val lastMessage = messages.lastOrNull()
@@ -308,7 +373,9 @@ fun ChatScreen(
                 hasAttachments = pendingAttachments.isNotEmpty() || uploading,
                 onSend = { submit() },
                 onOpenAttach = { showAttachSheet = true },
-                onVoiceTalk = { showToast(context, "语音输入暂未接入") },
+                recording = recording,
+                onVoiceStart = { startVoice() },
+                onVoiceEnd = { released -> finishVoice(released) },
                 assistantName = assistantName,
             )
         }
@@ -681,7 +748,9 @@ private fun ComposerBar(
     hasAttachments: Boolean,
     onSend: () -> Unit,
     onOpenAttach: () -> Unit,
-    onVoiceTalk: () -> Unit,
+    recording: Boolean,
+    onVoiceStart: () -> Boolean,
+    onVoiceEnd: (Boolean) -> Unit,
     assistantName: String,
 ) {
     Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
@@ -768,12 +837,24 @@ private fun ComposerBar(
                         .weight(1f)
                         .height(38.dp)
                         .clip(shape)
-                        .background(JarvisCard)
-                        .border(1.dp, JarvisLine, shape)
-                        .clickable(onClick = onVoiceTalk),
+                        .background(if (recording) Color(0x1FA33A2B) else JarvisCard)
+                        .border(1.dp, if (recording) JarvisDanger else JarvisLine, shape)
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = {
+                                if (onVoiceStart()) {
+                                    val released = tryAwaitRelease()
+                                    onVoiceEnd(released)
+                                }
+                            })
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("按住 说话", color = JarvisText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (recording) "松开 发送" else "按住 说话",
+                        color = if (recording) JarvisDanger else JarvisText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
                 Spacer(Modifier.width(4.dp))
                 Box(
@@ -1038,5 +1119,67 @@ private fun PendingAttachmentBar(items: List<MessageAttachment>, uploading: Bool
             }
             if (uploading) Text("上传中…", fontSize = 12.sp, color = JarvisMuted)
         }
+    }
+}
+
+/* ---------------- 录音器（按住说话） ---------------- */
+
+private class VoiceRecorder(private val context: Context) {
+    private var recorder: MediaRecorder? = null
+    private var file: File? = null
+    private var startedAt = 0L
+
+    fun start(): Boolean {
+        return try {
+            val f = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(64000)
+            r.setAudioSamplingRate(16000)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            file = f
+            startedAt = System.currentTimeMillis()
+            true
+        } catch (e: Exception) {
+            release()
+            false
+        }
+    }
+
+    /** 停止并返回录音文件；不足 500ms 视为误触，返回 null */
+    fun stop(): File? {
+        val r = recorder ?: return null
+        recorder = null
+        try {
+            r.stop()
+        } catch (e: Exception) {
+            release()
+            return null
+        }
+        try { r.release() } catch (_: Exception) {}
+        val f = file
+        file = null
+        if (f == null || !f.exists() || System.currentTimeMillis() - startedAt < 500) {
+            runCatching { f?.delete() }
+            return null
+        }
+        return f
+    }
+
+    fun cancel() {
+        try { recorder?.stop() } catch (_: Exception) {}
+        release()
+    }
+
+    private fun release() {
+        try { recorder?.release() } catch (_: Exception) {}
+        recorder = null
+        runCatching { file?.delete() }
+        file = null
     }
 }
