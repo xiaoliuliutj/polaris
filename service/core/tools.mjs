@@ -9,6 +9,7 @@
  */
 import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
 import { LOCAL_TOOL_NAMES } from './local-exec.mjs'
+import { readAppRelease } from './app-release.mjs'
 
 const DEVICE_PARAM = {
   device: { type: 'string', description: '可选：指定设备 ID；不填则自动路由' },
@@ -49,6 +50,7 @@ export const DEVICE_TOOLS = Object.freeze([
     cwd: { type: 'string', description: '相对工作区目录' },
     timeoutMs: { type: 'number', description: '超时毫秒，默认 120000' },
   }, ['cmd']),
+  deviceTool('android.app.update', '让已配对的 Android 手机下载并安装天权 App 新版本：手机先校验 sha256，再拉起系统安装界面确认；服务端需先发布新版本 APK'),
 ])
 
 export class ToolRegistry {
@@ -249,13 +251,27 @@ export class ToolRegistry {
       throw makeError(ERROR_CODES.TOOL_NOT_FOUND, `未知工具：${name}`, { details: { tool: name } })
     }
     const { device, ...rest } = args || {}
+    if (name === 'android.app.update') {
+      // 安装包信息由服务端的已发布版本决定，模型只需要调用工具本身
+      const release = readAppRelease(this.config._dataDir)
+      if (!release) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, '服务端还没有发布 App 新版本')
+      Object.assign(rest, {
+        url: release.url,
+        fileName: release.fileName,
+        sha256: release.sha256,
+        size: release.size,
+        version: release.version,
+      })
+    }
     // local-first：天枢本地能执行就在本机执行；显式传 device 才上设备，本地工作区不可用时回退设备
     if (this.localExec && !device && this.localExec.has(name) && this.localExec.available()) {
       return { ok: true, data: await this.localExec.call(name, rest, ctx) }
     }
     const timeoutMs = name === 'exec.run'
       ? Math.min(Number(rest.timeoutMs) || 120000, this.config.limits.execTimeoutMs)
-      : 15000
+      : name === 'android.app.update'
+        ? Math.min(Number(rest.timeoutMs) || 180000, this.config.limits.execTimeoutMs)
+        : 15000
     return {
       ok: true,
       data: await this.devices.call(ctx.userId, name, rest, {

@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { personaFile, appDir, ensureUserDirs, usageDir } from '../core/paths.mjs'
 import { DEFAULT_SESSION_ID } from '../core/session-store.mjs'
+import { readAppRelease } from '../core/app-release.mjs'
 import {
   mapApproval,
   mapCron,
@@ -641,7 +642,33 @@ export function createV1Handler(deps) {
 
       if (req.method === 'GET' && p === '/api/v1/app/version') {
         requireUser(req)
-        return reply(200, { version: version || '0.0.0', url: '' })
+        const release = readAppRelease(dataDir)
+        if (!release) return reply(200, { ok: true, version: '', url: '', sha256: '', size: 0 })
+        return reply(200, {
+          ok: true,
+          version: release.version,
+          versionCode: release.versionCode,
+          url: release.url,
+          fileName: release.fileName,
+          sha256: release.sha256,
+          size: release.size,
+          publishedAt: release.publishedAt,
+        })
+      }
+
+      if (req.method === 'GET' && p === '/api/v1/app/download') {
+        // 安装包公开下载（与 /app/ 前端静态资源同一级；手机端与浏览器都能直接下）
+        const release = readAppRelease(dataDir)
+        if (!release) return reply(404, { ok: false, error: '还没有发布 App 版本' })
+        const stat = fs.statSync(release.filePath)
+        res.writeHead(200, {
+          'content-type': 'application/vnd.android.package-archive',
+          'content-length': stat.size,
+          'content-disposition': `attachment; filename="${release.fileName}"`,
+          'cache-control': 'no-cache',
+        })
+        fs.createReadStream(release.filePath).pipe(res)
+        return true
       }
 
       // ---------- 审批 ----------

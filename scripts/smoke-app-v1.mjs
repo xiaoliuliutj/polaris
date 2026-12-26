@@ -6,8 +6,10 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { publishAppRelease } from '../service/core/app-release.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = 17891
@@ -205,6 +207,18 @@ try {
   const modelDel2 = await api(`/api/v1/settings/models/${encodeURIComponent(modelOther.json.model.id)}`, { method: 'DELETE', token })
   const modelAfter = await api('/api/v1/settings/models', { token })
   check('v1 删除模型', modelDel2.json.ok === true && modelAfter.json.models.length === 0, JSON.stringify(modelAfter.json))
+
+  // ---- 天权 App 更新（发布 / 版本查询 / 公开下载） ----
+  const ver0 = await api('/api/v1/app/version', { token })
+  check('app/version 未发布时为空', ver0.status === 200 && ver0.json.version === '' && ver0.json.url === '', JSON.stringify(ver0.json))
+  const fakeApk = path.join(tmp, 'fake-app.apk')
+  fs.writeFileSync(fakeApk, Buffer.from('fake apk bytes for smoke'))
+  const rel = publishAppRelease(config.paths.dataDir, { apkPath: fakeApk, version: '9.9.9', versionCode: 999 })
+  const ver1 = await api('/api/v1/app/version', { token })
+  check('app/version 返回版本信息', ver1.json.ok === true && ver1.json.version === '9.9.9' && ver1.json.versionCode === 999 && ver1.json.sha256 === rel.sha256 && ver1.json.url === '/api/v1/app/download' && ver1.json.size > 0, JSON.stringify(ver1.json))
+  const dl = await fetch(`${base}/api/v1/app/download`)
+  const dlBuf = Buffer.from(await dl.arrayBuffer())
+  check('app/download 公开下载且 sha256 一致', dl.status === 200 && crypto.createHash('sha256').update(dlBuf).digest('hex') === rel.sha256, `${dl.status} ${dlBuf.length}`)
   const mePut = await api('/api/v1/me', { method: 'PUT', token, body: { nickname: '芙芙' } })
   check('me 改名', mePut.json.nickname === '芙芙')
   const mood = await api('/api/v1/mood', { token })
