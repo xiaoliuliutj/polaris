@@ -255,7 +255,25 @@ try {
   const toolPut = await api('/api/v1/tools/memory.add', { method: 'PUT', token, body: { enabled: false } })
   check('tools 启停明确拒绝', toolPut.status === 400 && typeof toolPut.json.error === 'string')
   const ledger = await api('/api/v1/ledger', { token })
-  check('ledger 空月形状', /^\d{4}-\d{2}$/.test(ledger.json.month) && Array.isArray(ledger.json.entries) && ledger.json.summary?.expense === 0)
+  check('ledger 空月形状', /^\d{4}-\d{2}$/.test(ledger.json.month) && Array.isArray(ledger.json.entries) && ledger.json.summary?.expense === 0 && ledger.json.budget?.monthly === 0)
+  // 写入一条当月账目（对齐 Jarvis 账目结构）→ 账本视图返回汇总/分类/预算/明细
+  const ledgerUserDir = path.join(config.paths.dataDir, 'users', setup.json.data.user.id, 'app')
+  fs.mkdirSync(ledgerUserDir, { recursive: true })
+  const nowIso = new Date().toISOString()
+  fs.writeFileSync(path.join(ledgerUserDir, 'ledger.json'), JSON.stringify({
+    version: 1,
+    updatedAt: nowIso,
+    entries: [
+      { id: 'led_smoke_1', time: nowIso, amount: 12.5, direction: 'expense', merchant: '美团', channel: 'wechat', channelLabel: '微信支付', category: '餐饮', detail: '外卖', sources: [{ kind: 'payment_notification', app: '微信' }] },
+      { id: 'led_smoke_2', time: nowIso, amount: 5, direction: 'income', merchant: '退款', channel: 'manual', channelLabel: '手动', category: '其他', detail: '', sources: [{ kind: 'manual' }] },
+    ],
+    recentEvents: [],
+    budget: { monthly: 10, alertedMonth: '' },
+  }), 'utf8')
+  const ledgerData = await api('/api/v1/ledger', { token })
+  check('ledger 返回账目汇总/分类/预算/明细', ledgerData.json.summary?.expense === 12.5 && ledgerData.json.summary?.income === 5 && ledgerData.json.summary?.count === 2 && ledgerData.json.summary?.byCategory?.餐饮?.total === 12.5 && ledgerData.json.entries?.length === 2 && ledgerData.json.budget?.exceeded === true && ledgerData.json.budget?.spent === 12.5 && ledgerData.json.months?.includes(ledgerData.json.month), JSON.stringify(ledgerData.json))
+  const ledgerOther = await api('/api/v1/ledger?month=2000-01', { token })
+  check('ledger 指定无账目月份返回空月', ledgerOther.json.month === '2000-01' && ledgerOther.json.entries?.length === 0 && ledgerOther.json.summary?.expense === 0, JSON.stringify(ledgerOther.json))
 
   // ---- 日程 / 定时任务 ----
   const tasks0 = await api('/api/v1/tasks', { token })

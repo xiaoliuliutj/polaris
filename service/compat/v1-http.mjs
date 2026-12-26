@@ -248,6 +248,7 @@ export function createV1Handler(deps) {
     usageStore,
     modelStore,
     contextStore,
+    ledgerStore,
     conversation,
     devices,
     tools,
@@ -844,17 +845,8 @@ export function createV1Handler(deps) {
 
       // ---------- 账本（Polaris 暂无账本数据源：返回空月，页面显示「这个月没有账目」） ----------
       if (req.method === 'GET' && p === '/api/v1/ledger') {
-        requireUser(req)
-        const now = new Date()
-        const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-        const asked = String(url.searchParams.get('month') || '')
-        const month = /^\d{4}-\d{2}$/.test(asked) ? asked : fallbackMonth
-        return reply(200, {
-          month,
-          summary: { expense: 0, income: 0, count: 0, byCategory: {} },
-          entries: [],
-          budget: null,
-        })
+        const user = requireUser(req)
+        return reply(200, { ok: true, ...ledgerStore.view(user.id, String(url.searchParams.get('month') || '')) })
       }
 
       // ---------- 用量 ----------
