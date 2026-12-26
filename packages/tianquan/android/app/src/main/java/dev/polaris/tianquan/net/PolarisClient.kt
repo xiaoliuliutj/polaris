@@ -211,6 +211,9 @@ class PolarisClient(private val prefs: AppPrefs) {
 
     // ---- WebSocket ----
 
+    /** 看门狗用：WS 是否还连着（连着则不用重连） */
+    fun isConnected(): Boolean = ws != null
+
     fun connect() {
         if (ws != null) return
         val base = prefs.serverUrl
