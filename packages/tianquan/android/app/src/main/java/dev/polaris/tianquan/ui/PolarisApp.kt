@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.native.NativeTools
 import dev.polaris.tianquan.notify.NotifyService
 import kotlinx.coroutines.delay
@@ -50,6 +51,7 @@ private fun parseV1Message(obj: JSONObject): ChatMessage? {
         ts = parseIsoMillis(obj.optString("ts")),
         tag = obj.optString("tag", ""),
         cronSummary = obj.optString("cronSummary", ""),
+        attachments = MessageAttachment.listFromJson(obj.optJSONArray("attachments")),
     )
 }
 
@@ -71,6 +73,15 @@ fun PolarisApp() {
     var moodSpecial by remember { mutableStateOf("") }
     var running by remember { mutableStateOf<RunState?>(null) }
     var approval by remember { mutableStateOf<JSONObject?>(null) }
+    var oldestSeq by remember { mutableStateOf(0) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loadingOlder by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf("chat") }
+    var unread by remember { mutableStateOf(0) }
+
+    LaunchedEffect(tab) {
+        if (tab == "chat") unread = 0
+    }
 
     fun logout() {
         client.disconnect()
@@ -79,6 +90,10 @@ fun PolarisApp() {
         connected = false
         running = null
         approval = null
+        oldestSeq = 0
+        hasMore = false
+        loadingOlder = false
+        unread = 0
         loggedIn = false
     }
 
@@ -95,8 +110,34 @@ fun PolarisApp() {
             messages.addAll(out)
         }
         owner = data.optBoolean("owner", owner)
+        oldestSeq = data.optInt("oldestSeq", 0)
+        hasMore = data.optBoolean("hasMore", false)
         val r = data.optJSONObject("running")
         running = if (r != null) RunState(r.optString("state").ifBlank { "thinking" }, "", parseSince(r.opt("since"))) else null
+    }
+
+    /** 上滑加载更早消息（v1: /api/v1/session/history?before=<oldestSeq>） */
+    suspend fun loadOlder() {
+        if (loadingOlder || !hasMore || oldestSeq <= 0) return
+        loadingOlder = true
+        try {
+            val data = client.getJson("/api/v1/session/history?before=$oldestSeq&limit=50").getOrNull() ?: return
+            val arr = data.optJSONArray("messages")
+            if (arr != null) {
+                val old = mutableListOf<ChatMessage>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseV1Message(obj)?.let { old.add(it) }
+                }
+                val existing = messages.map { it.id }.toSet()
+                val fresh = old.filter { it.id !in existing }
+                if (fresh.isNotEmpty()) messages.addAll(0, fresh)
+            }
+            oldestSeq = data.optInt("oldestSeq", oldestSeq)
+            hasMore = data.optBoolean("hasMore", hasMore)
+        } finally {
+            loadingOlder = false
+        }
     }
 
     suspend fun loadMood() {
@@ -176,6 +217,7 @@ fun PolarisApp() {
                                     cronSummary = event.json.optString("cronSummary", ""),
                                 )
                             )
+                            if (tab != "chat") unread += 1
                         }
                     }
                 }
@@ -244,11 +286,17 @@ fun PolarisApp() {
             moodSpecial = moodSpecial,
             running = running,
             approval = approval,
-            onSend = { text ->
+            hasMore = hasMore,
+            loadingOlder = loadingOlder,
+            onLoadOlder = { scope.launch { loadOlder() } },
+            tab = tab,
+            onTabChange = { tab = it },
+            unread = unread,
+            onSend = { text, attachments ->
                 val messageId = UUID.randomUUID().toString()
-                messages.add(ChatMessage(id = messageId, role = "user", text = text))
+                messages.add(ChatMessage(id = messageId, role = "user", text = text, attachments = attachments))
                 scope.launch {
-                    client.sendChat(text, messageId).onFailure { err ->
+                    client.sendChat(text, messageId, attachments.map { it.id }).onFailure { err ->
                         running = null
                         messages.add(
                             ChatMessage(

@@ -2,6 +2,7 @@ package dev.polaris.tianquan.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.polaris.tianquan.net.PolarisClient
@@ -49,10 +51,13 @@ fun LoginScreen(
     var server by remember { mutableStateOf(defaultServer) }
     var username by remember { mutableStateOf(defaultUsername) }
     var password by remember { mutableStateOf("") }
+    var invite by remember { mutableStateOf("") }
+    var isRegister by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val canSubmit = !loading && server.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+    val canSubmit = !loading && server.isNotBlank() && username.isNotBlank() && password.isNotBlank() &&
+        (!isRegister || invite.isNotBlank())
 
     SystemStatusBarStyle(darkIcons = true)
 
@@ -61,10 +66,15 @@ fun LoginScreen(
         loading = true
         error = ""
         scope.launch {
-            val result = client.login(server.trim().trimEnd('/'), username.trim(), password)
+            val base = server.trim().trimEnd('/')
+            val result = if (isRegister) {
+                client.register(base, username.trim(), password, invite.trim())
+            } else {
+                client.login(base, username.trim(), password)
+            }
             loading = false
             result.onSuccess { onLogin(server, username, it.token) }
-                .onFailure { error = it.message ?: "登录失败" }
+                .onFailure { error = it.message ?: if (isRegister) "注册失败" else "登录失败" }
         }
     }
 
@@ -88,9 +98,9 @@ fun LoginScreen(
                 .border(1.dp, JarvisLine, cardShape)
                 .padding(18.dp),
         ) {
-            Text("登录 Jarvis", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = JarvisText)
+            Text(if (isRegister) "注册 Polaris 账号" else "登录 Jarvis", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = JarvisText)
             Spacer(Modifier.height(6.dp))
-            HintText("账号 + 密码登录天枢（Polaris 云端服务）。")
+            HintText(if (isRegister) "用邀请码注册天枢（Polaris 云端服务）账号。" else "账号 + 密码登录天枢（Polaris 云端服务）。")
             Spacer(Modifier.height(4.dp))
             DialogField(
                 "服务器地址",
@@ -104,6 +114,14 @@ fun LoginScreen(
                 { username = it },
                 placeholder = "账号唯一",
             )
+            if (isRegister) {
+                DialogField(
+                    "邀请码",
+                    invite,
+                    { invite = it },
+                    placeholder = "管理员发的邀请码",
+                )
+            }
             Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Text("密码", fontSize = 12.sp, color = JarvisMuted)
                 Spacer(Modifier.height(5.dp))
@@ -131,10 +149,25 @@ fun LoginScreen(
                 Spacer(Modifier.height(6.dp))
             }
             PrimaryButton(
-                text = if (loading) "登录中…" else "登录",
+                text = when {
+                    loading -> if (isRegister) "注册中…" else "登录中…"
+                    isRegister -> "注册并登录"
+                    else -> "登录"
+                },
                 enabled = canSubmit,
                 onClick = { submit() },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (isRegister) "已有账号？去登录" else "有邀请码？去注册",
+                fontSize = 12.5.sp,
+                color = JarvisGreenSoft,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    isRegister = !isRegister
+                    error = ""
+                },
+                textAlign = TextAlign.Center,
             )
         }
     }

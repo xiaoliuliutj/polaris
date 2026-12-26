@@ -1,14 +1,28 @@
 package dev.polaris.tianquan.ui
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +44,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,10 +58,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,9 +75,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,8 +94,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import dev.polaris.tianquan.data.ChatMessage
+import dev.polaris.tianquan.data.MessageAttachment
+import dev.polaris.tianquan.net.PolarisClient
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /* ---------------- 心情与颜色（与 /app/ 前端一致） ---------------- */
@@ -104,6 +134,7 @@ private fun moodColor(m: Double): Color {
 
 @Composable
 fun ChatScreen(
+    client: PolarisClient,
     messages: List<ChatMessage>,
     connected: Boolean,
     assistantName: String,
@@ -112,29 +143,149 @@ fun ChatScreen(
     moodSpecial: String,
     running: RunState?,
     approval: JSONObject?,
-    onSend: (String) -> Unit,
+    hasMore: Boolean,
+    loadingOlder: Boolean,
+    onLoadOlder: () -> Unit,
+    onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
     onOpenPersona: () -> Unit,
     onApprovalDecision: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var voiceMode by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    var pendingAttachments by remember { mutableStateOf<List<MessageAttachment>>(emptyList()) }
+    var uploading by remember { mutableStateOf(false) }
+    var viewerAttachment by remember { mutableStateOf<MessageAttachment?>(null) }
     val listState = rememberLazyListState()
 
     fun submit() {
         val text = input.trim()
-        if (text.isNotEmpty()) {
-            onSend(text)
+        if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
+            onSend(text, pendingAttachments)
             input = ""
+            pendingAttachments = emptyList()
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
+    // 选中的图片/文件 → 上传到天枢 → 进入待发送附件列表
+    fun uploadPicked(uri: Uri?) {
+        if (uri == null) return
+        if (pendingAttachments.size >= 3) {
+            showToast(context, "最多添加 3 个附件")
+            return
+        }
+        val resolver = context.contentResolver
+        val name = displayNameOf(context, uri)
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        scope.launch {
+            uploading = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    showToast(context, "读取文件失败")
+                    return@launch
+                }
+                client.uploadAttachment(name, mime, bytes).onSuccess { json ->
+                    val id = json.optString("id")
+                    val att = MessageAttachment(
+                        id = id,
+                        mediaId = id,
+                        fileName = json.optString("fileName").ifBlank { name },
+                        mime = json.optString("mime").ifBlank { mime },
+                        size = json.optLong("size", bytes.size.toLong()),
+                        kind = kindOfMime(mime),
+                    )
+                    pendingAttachments = pendingAttachments + att
+                }.onFailure { showToast(context, "上传失败：${it.message ?: "未知错误"}") }
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uploadPicked(uri) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uploadPicked(uri) }
+
+    // 按住说话：录音 → 上传 → 作为音频附件直接发出（与 Jarvis App 一致）
+    var recording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
+    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        showToast(context, if (granted) "已授予麦克风权限，再按住说话" else "需要麦克风权限才能录音")
+    }
+    fun startVoice(): Boolean {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return false
+        }
+        val rec = VoiceRecorder(context)
+        if (!rec.start()) {
+            showToast(context, "录音启动失败")
+            return false
+        }
+        recorder = rec
+        recording = true
+        return true
+    }
+    fun finishVoice(released: Boolean) {
+        val rec = recorder ?: return
+        recorder = null
+        recording = false
+        if (!released) {
+            rec.cancel()
+            return
+        }
+        val f = rec.stop() ?: return
+        val bytes = runCatching { f.readBytes() }.getOrNull()
+        runCatching { f.delete() }
+        if (bytes == null || bytes.isEmpty()) {
+            showToast(context, "录音失败")
+            return
+        }
+        scope.launch {
+            uploading = true
+            try {
+                client.uploadAttachment("语音_${System.currentTimeMillis()}.m4a", "audio/mp4", bytes).onSuccess { json ->
+                    val id = json.optString("id")
+                    val att = MessageAttachment(
+                        id = id,
+                        mediaId = id,
+                        fileName = json.optString("fileName").ifBlank { "语音" },
+                        mime = json.optString("mime").ifBlank { "audio/mp4" },
+                        size = json.optLong("size", bytes.size.toLong()),
+                        kind = "audio",
+                    )
+                    onSend("", listOf(att))
+                }.onFailure { showToast(context, "语音上传失败：${it.message ?: "未知错误"}") }
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    // 只有末尾消息变化才滚到底；往前插入更早消息时不动位置
+    var scrolledOnce by remember { mutableStateOf(false) }
+    val lastMessage = messages.lastOrNull()
+    LaunchedEffect(lastMessage?.id, lastMessage?.text?.length) {
+        if (lastMessage != null) {
+            // 列表第 0 项是「加载更早」提示条，最后一条消息的下标 = messages.size
+            runCatching { listState.animateScrollToItem(messages.size) }
+            scrolledOnce = true
+        }
+    }
+    val atTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex <= 0 && listState.firstVisibleItemScrollOffset <= 2 }
+    }
+    LaunchedEffect(atTop, hasMore, loadingOlder, scrolledOnce) {
+        if (scrolledOnce && atTop && hasMore && !loadingOlder) onLoadOlder()
     }
 
     Column(
@@ -174,14 +325,43 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
+                        item(key = "older-hint") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    when {
+                                        loadingOlder -> "正在加载更早的消息…"
+                                        hasMore -> "上滑加载更早消息"
+                                        else -> "没有更多消息了"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = JarvisMuted.copy(alpha = if (loadingOlder || hasMore) 0.9f else 0.55f),
+                                    modifier = Modifier.padding(vertical = 2.dp),
+                                )
+                            }
+                        }
                         items(messages, key = { it.id }) { message ->
-                            MessageBubble(message)
+                            MessageBubble(
+                                message,
+                                client = client,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    showToast(context, "已复制")
+                                },
+                                onOpenImage = { viewerAttachment = it },
+                            )
                         }
                     }
                 }
             }
             if (running != null) {
                 RunStatusBar(running, onInterrupt)
+            }
+            if (pendingAttachments.isNotEmpty() || uploading) {
+                PendingAttachmentBar(
+                    items = pendingAttachments,
+                    uploading = uploading,
+                    onRemove = { att -> pendingAttachments = pendingAttachments.filter { it.id != att.id } },
+                )
             }
             ComposerBar(
                 input = input,
@@ -190,9 +370,12 @@ fun ChatScreen(
                 onFocusChange = { inputFocused = it },
                 voiceMode = voiceMode,
                 onToggleVoice = { voiceMode = !voiceMode },
+                hasAttachments = pendingAttachments.isNotEmpty() || uploading,
                 onSend = { submit() },
                 onOpenAttach = { showAttachSheet = true },
-                onVoiceTalk = { showToast(context, "语音输入暂未接入") },
+                recording = recording,
+                onVoiceStart = { startVoice() },
+                onVoiceEnd = { released -> finishVoice(released) },
                 assistantName = assistantName,
             )
         }
@@ -203,13 +386,21 @@ fun ChatScreen(
             onDismiss = { showAttachSheet = false },
             onPick = { label ->
                 showAttachSheet = false
-                showToast(context, "$label 暂未接入")
+                when (label) {
+                    "图片" -> imagePicker.launch("image/*")
+                    "文件" -> filePicker.launch(arrayOf("*/*"))
+                    else -> showToast(context, "$label 暂未接入")
+                }
             },
         )
     }
 
     if (approval != null) {
         ApprovalDialog(approval = approval, onDecision = onApprovalDecision)
+    }
+
+    viewerAttachment?.let { att ->
+        ImageViewerDialog(client, att) { viewerAttachment = null }
     }
 }
 
@@ -364,8 +555,14 @@ private fun MoodBadge(mood: Double, special: String) {
 
 /* ---------------- 消息气泡 ---------------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(
+    message: ChatMessage,
+    client: PolarisClient,
+    onCopy: () -> Unit,
+    onOpenImage: (MessageAttachment) -> Unit,
+) {
     val isUser = message.role == "user"
     val isSmall = message.role == "tool" || message.role == "system"
 
@@ -377,6 +574,7 @@ private fun MessageBubble(message: ChatMessage) {
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier
+                    .combinedClickable(onClick = {}, onLongClick = onCopy)
                     .background(Color(0xFFEFECE1), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
@@ -402,6 +600,7 @@ private fun MessageBubble(message: ChatMessage) {
         Column(
             modifier = bubbleModifier
                 .widthIn(max = 300.dp)
+                .combinedClickable(onClick = {}, onLongClick = onCopy)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
             if (!isUser && message.tag == "cron") {
@@ -421,14 +620,53 @@ private fun MessageBubble(message: ChatMessage) {
                 }
             }
             val textColor = if (isUser) JarvisUserText else JarvisText
+            if (message.attachments.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    message.attachments.forEach { att ->
+                        if (att.kind == "image") {
+                            MediaThumb(
+                                client = client,
+                                mediaId = att.mediaId,
+                                modifier = Modifier
+                                    .width(150.dp)
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenImage(att) },
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("📄", fontSize = 12.sp)
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    att.fileName,
+                                    fontSize = 12.sp,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 190.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (message.text.isNotBlank()) Spacer(Modifier.height(6.dp))
+            }
             if (isUser) {
-                Text(
-                    text = message.text.ifBlank { "" },
-                    color = textColor,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
-                )
-            } else {
+                if (message.text.isNotBlank()) {
+                    Text(
+                        text = message.text,
+                        color = textColor,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                    )
+                }
+            } else if (message.text.isNotBlank()) {
                 MarkdownText(
                     text = message.text,
                     color = textColor,
@@ -507,9 +745,12 @@ private fun ComposerBar(
     onFocusChange: (Boolean) -> Unit,
     voiceMode: Boolean,
     onToggleVoice: () -> Unit,
+    hasAttachments: Boolean,
     onSend: () -> Unit,
     onOpenAttach: () -> Unit,
-    onVoiceTalk: () -> Unit,
+    recording: Boolean,
+    onVoiceStart: () -> Boolean,
+    onVoiceEnd: (Boolean) -> Unit,
     assistantName: String,
 ) {
     Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
@@ -563,7 +804,7 @@ private fun ComposerBar(
                     },
                 )
                 Spacer(Modifier.width(4.dp))
-                if (input.isNotBlank()) {
+                if (input.isNotBlank() || hasAttachments) {
                     val shape = RoundedCornerShape(10.dp)
                     Box(
                         Modifier
@@ -596,12 +837,24 @@ private fun ComposerBar(
                         .weight(1f)
                         .height(38.dp)
                         .clip(shape)
-                        .background(JarvisCard)
-                        .border(1.dp, JarvisLine, shape)
-                        .clickable(onClick = onVoiceTalk),
+                        .background(if (recording) Color(0x1FA33A2B) else JarvisCard)
+                        .border(1.dp, if (recording) JarvisDanger else JarvisLine, shape)
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = {
+                                if (onVoiceStart()) {
+                                    val released = tryAwaitRelease()
+                                    onVoiceEnd(released)
+                                }
+                            })
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("按住 说话", color = JarvisText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (recording) "松开 发送" else "按住 说话",
+                        color = if (recording) JarvisDanger else JarvisText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
                 Spacer(Modifier.width(4.dp))
                 Box(
@@ -734,5 +987,199 @@ private fun ApprovalDialog(approval: JSONObject, onDecision: (Boolean) -> Unit) 
             Spacer(Modifier.width(8.dp))
             PrimaryButton("允许", onClick = { onDecision(true) })
         }
+    }
+}
+
+/* ---------------- 附件：上传 / 预览 / 图片查看 ---------------- */
+
+private fun kindOfMime(mime: String): String {
+    val m = mime.lowercase()
+    return when {
+        m.startsWith("image/") -> "image"
+        m.startsWith("video/") -> "video"
+        m.startsWith("audio/") -> "audio"
+        else -> "file"
+    }
+}
+
+private fun displayNameOf(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = c.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "附件"
+}
+
+@Composable
+private fun MediaThumb(client: PolarisClient, mediaId: String, modifier: Modifier = Modifier) {
+    var bitmap by remember(mediaId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(mediaId) { mutableStateOf(false) }
+    LaunchedEffect(mediaId) {
+        client.fetchMedia(mediaId).onSuccess { bytes ->
+            val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            if (decoded != null) bitmap = decoded.asImageBitmap() else failed = true
+        }.onFailure { failed = true }
+    }
+    Box(modifier.background(Color(0x14000000), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(bitmap = bmp, contentDescription = "图片", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Text(if (failed) "🖼️" else "加载中…", fontSize = 11.sp, color = JarvisMuted)
+        }
+    }
+}
+
+@Composable
+private fun ImageViewerDialog(client: PolarisClient, att: MessageAttachment, onDismiss: () -> Unit) {
+    var bitmap by remember(att.mediaId) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(att.mediaId) { mutableStateOf(false) }
+    LaunchedEffect(att.mediaId) {
+        client.fetchMedia(att.mediaId).onSuccess { bytes ->
+            val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            if (decoded != null) bitmap = decoded.asImageBitmap() else failed = true
+        }.onFailure { failed = true }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xE6000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = bitmap
+            when {
+                bmp != null -> Image(
+                    bitmap = bmp,
+                    contentDescription = att.fileName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                )
+                failed -> Text("图片加载失败", color = Color.White, fontSize = 14.sp)
+                else -> Text("加载中…", color = Color.White, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentBar(items: List<MessageAttachment>, uploading: Boolean, onRemove: (MessageAttachment) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { att ->
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(JarvisCard)
+                        .border(1.dp, JarvisLine, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (att.kind == "image") "🖼️" else "📄", fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        att.fileName,
+                        fontSize = 12.sp,
+                        color = JarvisText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "✕",
+                        fontSize = 12.sp,
+                        color = JarvisMuted,
+                        modifier = Modifier.clickable { onRemove(att) },
+                    )
+                }
+            }
+            if (uploading) Text("上传中…", fontSize = 12.sp, color = JarvisMuted)
+        }
+    }
+}
+
+/* ---------------- 录音器（按住说话） ---------------- */
+
+private class VoiceRecorder(private val context: Context) {
+    private var recorder: MediaRecorder? = null
+    private var file: File? = null
+    private var startedAt = 0L
+
+    fun start(): Boolean {
+        return try {
+            val f = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(64000)
+            r.setAudioSamplingRate(16000)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            file = f
+            startedAt = System.currentTimeMillis()
+            true
+        } catch (e: Exception) {
+            release()
+            false
+        }
+    }
+
+    /** 停止并返回录音文件；不足 500ms 视为误触，返回 null */
+    fun stop(): File? {
+        val r = recorder ?: return null
+        recorder = null
+        try {
+            r.stop()
+        } catch (e: Exception) {
+            release()
+            return null
+        }
+        try { r.release() } catch (_: Exception) {}
+        val f = file
+        file = null
+        if (f == null || !f.exists() || System.currentTimeMillis() - startedAt < 500) {
+            runCatching { f?.delete() }
+            return null
+        }
+        return f
+    }
+
+    fun cancel() {
+        try { recorder?.stop() } catch (_: Exception) {}
+        release()
+    }
+
+    private fun release() {
+        try { recorder?.release() } catch (_: Exception) {}
+        recorder = null
+        runCatching { file?.delete() }
+        file = null
     }
 }
