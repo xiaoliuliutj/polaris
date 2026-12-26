@@ -587,9 +587,10 @@ export class ConversationService {
         }
       }
       const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
-      const toolHints = this.tools.hints(userId)
+      const turnRole = this.getUserRole(userId)
+      const toolHints = this.tools.hints(userId, turnRole)
       const devicesSnap = this.devices.snapshot(userId)
-      const toolChars = JSON.stringify(this.tools.schemas() || []).length
+      const toolChars = JSON.stringify(this.tools.schemas({ userId, role: turnRole }) || []).length
       const handoffSuffix = handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : ''
 
       while (toolCallCount <= this.config.agent.maxToolCalls) {
@@ -629,7 +630,7 @@ export class ConversationService {
               result = await runtime.client.stream({
                 system,
                 messages: modelMessages,
-                tools: this.tools.schemas(),
+                tools: this.tools.schemas({ userId, role: turnRole }),
                 signal: controller.signal,
                 onDelta: (delta) => tagFilter.push(delta),
               })
@@ -640,7 +641,7 @@ export class ConversationService {
             result = await runtime.client.complete({
               system,
               messages: modelMessages,
-              tools: this.tools.schemas(),
+              tools: this.tools.schemas({ userId, role: turnRole }),
               signal: controller.signal,
             })
           }
@@ -957,7 +958,7 @@ export class ConversationService {
         dataDir: this.dataDir,
         userId,
         memoryText,
-        toolHints: this.tools.hints(userId),
+        toolHints: this.tools.hints(userId, this.getUserRole(userId)),
         devices: this.devices.snapshot(userId),
         channel,
         voiceReply: voiceReplyOn,

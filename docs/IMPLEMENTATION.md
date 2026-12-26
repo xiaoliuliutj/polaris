@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -23,6 +23,7 @@
 | Agent 引擎 | ✅ 可用 | **默认 Claude Code SDK**（`agent.engine=sdk`，需 Anthropic 兼容模型）；`custom` 为离线/OpenAI 兼容回退 |
 | 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic，SSE 真流式（`model.stream`） |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
+| 工具管理 | ✅ 可用 | 内置 + 用户工具（`data/tools/<owner>/<name>` stdio MCP，`_meta` CRUD）+ 外接工具（内置 android-native / mcp / http，`data/external-tools.json`）；provider SPI（`tool-providers/`）；每用户启停/配置 `app/tools.json`；设置页 `/api/v1/tools` 与天权 0.1.19 工具页 |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
 | 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
 | 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
@@ -94,7 +95,15 @@ polaris/
 │     ├─ prompt.mjs            # 系统提示组装
 │     ├─ agent-sdk.mjs         # Claude Code SDK Agent（默认引擎）
 │     ├─ model.mjs             # custom 引擎的模型适配层
-│     ├─ tools.mjs             # 工具注册表 + 设备工具 schema
+│     ├─ tools.mjs             # 工具注册表 + 设备工具 schema + `_meta` 工具管理
+│     ├─ tool-definition.mjs   # 统一工具定义（归一化 / access / configFields）
+│     ├─ tool-settings.mjs     # 每用户工具启停/配置/密钥（app/tools.json，0600）
+│     ├─ user-tools.mjs        # 用户工具 CRUD（data/tools/<owner>/<name>，语法检查 + schema 发现）
+│     ├─ external-tools.mjs    # 外接工具全局定义（内置 android-native + data/external-tools.json）
+│     ├─ tool-catalog.mjs      # 工具目录（设置页展示/启停/配置）
+│     ├─ mcp-client.mjs        # MCP 客户端（stdio / Streamable HTTP：发现 + 调用）
+│     ├─ tool-template.mjs     # 外接工具 {{args.x}} / {{config.x}} 模板替换
+│     ├─ tool-providers/       # 工具 provider SPI（local-mcp / android-native / mcp / http）
 │     ├─ devices.mjs           # 设备注册表 + 路由 + 执行会话转发
 │     ├─ events.mjs            # 客户端事件广播
 │     └─ conversation.mjs      # Agent 回合编排
@@ -179,10 +188,10 @@ await client.stream({ system, messages, tools, signal, onDelta })
 ### 3.2 工具注册（service/core/tools.mjs）
 
 ```js
-registry.schemas()                  // 给模型的工具定义
-registry.hints(userId)              // 给提示词的简短说明
+registry.schemas({ userId, role })  // 给模型的工具定义（按用户启停 + access 过滤；不传时按默认全集）
+registry.hints(userId, role)        // 给提示词的简短说明
 registry.execute(name, args, ctx)   // → { ok, data }
-// ctx: { userId, sessionId, sourceDevice, messageId, runId, media }
+// ctx: { userId, role, sessionId, sourceDevice, messageId, runId, media }
 // media：本轮工具生成媒体的收集数组（attachment 对象），回合结束后由 conversation._deliverGeneratedMedia 落盘并推送
 ```
 
@@ -190,7 +199,13 @@ registry.execute(name, args, ctx)   // → { ok, data }
 - device 工具：`DEVICE_TOOLS` 登记 schema；`localExec` 支持的同名能力本地优先，显式 `device` 参数才走 `DeviceManager.call`
 - 多模态生成工具（local）：`image.generate`（文生图/图生图，ownerOnly）、`video.generate`（Wan 3.0 异步任务）、`speech.generate`（TTS）；生成结果存文件库并登记到 `ctx.media`，回合结束后以附件消息发给用户
 - 状态/上下文/日程工具（local）：`state`（心情状态机 event/set/get/reload）、`user_context`（主人状态 get/update）、`schedule.add / schedule.list / schedule.update / schedule.delete`（登记在传了 `scheduleStore` 时）
-- 新增工具：登记 schema +（local handler / device 能力名）
+- `_meta` 工具管理（local）：`action` = `list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool`
+  - 用户工具：`data/tools/<ownerId>/<name>/{manifest.json,index.mjs}`（完整 stdio MCP server；创建/更新时 `node --check` 语法检查 + MCP 客户端拉取 `inputSchema` 存入 manifest）；所有用户可用，只有创建者或 owner/main 可改删；`access=owner` 仅主人可用；工具名全局唯一（不能与系统/外接工具重名）
+  - 外接工具：内置 `android_location / android_alarm / android_sms / android_notification`（已接入设备通道）+ `android_app_status`（待接入 available:false）；自定义 `provider=mcp`（stdio 命令或 Streamable HTTP，创建/更新时发现 `impl.tool` 与 `inputSchema`）或 `provider=http`（`url/method/headers/query/body/timeoutMs`，支持 `{{args.x}}` / `{{config.x}}` 占位符，非 2xx 转工具错误）；定义存 `data/external-tools.json`（0600，只存覆盖/新增）；只有 owner/main 可管理，普通用户只能在设置里启停
+  - provider 注册表（SPI）：`service/core/tool-providers/`，按 `def.provider` 分发执行（`local-mcp` / `android-native` / `mcp` / `http`）；新增 provider 只加模块并登记
+  - 每用户启停/配置：`data/users/<uid>/app/tools.json`（0600）`{ enabled, config, secrets }`；用户工具执行时 `config+secrets` 合并为 `POLARIS_TOOL_CONFIG` 传给子进程；子进程环境剔除父进程敏感变量，注入 `POLARIS_USER_ID/PRINCIPAL_ID/ROLE/DATA_DIR/USER_DIR/TOOL_OWNER_ID`
+  - `schemas/hints` 按用户启停 + `access=owner` 过滤；`execute` 对已停用/待接入/仅主人工具分别拒绝（`TOOL_DENIED` / `TOOL_EXEC_FAILED` / `AUTH_FORBIDDEN`）
+- 新增工具：登记 schema +（local handler / device 能力名 / provider）
 
 ### 3.3 设备路由（service/core/devices.mjs）
 
@@ -524,7 +539,7 @@ v1 的失败响应是 `{ ok:false, error:<文案> }`（前端直接显示 `error
 | GET | `/api/v1/tasks`、POST `/api/v1/schedules`、PUT/DELETE `/api/v1/schedules/:id`、POST `/api/v1/crons`、PUT/DELETE `/api/v1/crons/:id`、GET `/api/v1/crons/:id/archive` | 应用页：日程与定时任务（v1 的 `{hour,minute}` / `{dayOfWeek,hour,minute}` 映射到 Polaris 的 daily/weekly/every；`at`/`idleHours`/`dayOfMonth` 明确报不支持） |
 | GET | `/api/v1/ledger` | 空月（Polaris 暂无账本） |
 | GET/PUT | `/api/v1/usage/pricing`、GET `/api/v1/usage/summary` `/messages` `/message` | 由 `usage-store` 按月文件聚合；价格存 `app/pricing.json`（按每 1M token，CNY/USD） |
-| GET | `/api/v1/tools`、`/api/v1/tools/:id` | 只读展示 Polaris 内置工具（PUT 明确拒绝对内置工具启停） |
+| GET/PUT | `/api/v1/tools`、`/api/v1/tools/:id` | 工具目录（内置 + 用户工具 + 外接工具；`q` 搜索；`GET :id` 带 `config` / `hasSecrets`，密钥只返回是否已配置）；`PUT :id` 启停（每用户）、保存用户工具配置/密钥（`configFields` 里的 secret 只写不回显）；待接入 400、改外接配置 403 |
 
 未覆盖（前端会显示空/弱化）：上下文彩条、压缩上下文、网页管理模型、账本、定时任务一次性/空闲/每月规则。
 
@@ -562,7 +577,9 @@ data/
     user-context.json     # 主人状态（位置/活动/作息）
     delivery.json
     files/{index.json,inbox,outbox,sent,screenshots}/
-    app/{settings.json,models.json,usage/}
+    app/{settings.json,models.json,tools.json,usage/}   # tools.json: 每用户启停/配置/密钥（0600）
+  tools/<ownerId>/<name>/{manifest.json,index.mjs}      # 用户工具（全局可用；按创建者分目录）
+  external-tools.json       # 外接工具定义覆盖/新增（0600，可能含密钥）
   state.json                # supervisor 当前 release
   events.jsonl              # supervisor 事件
 logs/
@@ -757,6 +774,18 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 批次 2：工具管理（用户工具 / 外接工具 / 设置页工具管理）
+
+- 新增 `tool-definition.mjs`（统一工具定义/归一化/access/configFields）、`tool-settings.mjs`（每用户启停/配置/密钥 `app/tools.json` 0600）、`user-tools.mjs`（`data/tools/<owner>/<name>` CRUD，`node --check` + MCP schema 发现）、`external-tools.mjs`（内置 android-native + `data/external-tools.json` 覆盖/新增 + mcp/http 校验与发现）、`tool-catalog.mjs`（目录/详情/启停/配置）、`mcp-client.mjs`（MCP SDK stdio / Streamable HTTP 客户端：发现 + 调用 + 超时 + 结果归一化）、`tool-template.mjs`（`{{args.x}}` / `{{config.x}}` 占位符）
+- 新增 `tool-providers/`（provider SPI）：`local-mcp`（用户工具 stdio 子进程，剔除父进程敏感环境 + 注入 `POLARIS_*` 与 `POLARIS_TOOL_CONFIG`）、`android-native`（设备通道，支持按 action 路由）、`mcp`（外接 MCP，env 支持 `{{config.x}}`）、`http`（REST 模板/密钥/超时，非 2xx 转错误）
+- `tools.mjs`：新增 `_meta` 工具（`list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool`，用户工具创建者/主人权限、外接仅主人）；`schemas({userId, role})` / `hints(userId, role)` / `execute` 接入每用户启停 + access 过滤 + 用户/外接工具执行；`catalogEntries()` 提供内置工具目录元数据；`prompt.mjs` 增加「工具管理」指引
+- `conversation.mjs` / `agent-sdk.mjs` 改用 `schemas({ userId, role })` 与 `hints(userId, role)`；`service/index.mjs` 启动时后台补齐缺 schema 的用户工具
+- `v1-http.mjs`：`GET /api/v1/tools`（目录 + q 搜索）、`GET /api/v1/tools/:id`（config/hasSecrets，密钥不回显）、`PUT /api/v1/tools/:id`（启停 + 用户工具配置/密钥；待接入 400、外接配置 403、不存在 404）
+- `packages/tianquan/web`（拷自 Jarvis App）设置页工具管理立即可用：Jarvis/外接分组、搜索、我的/全部、启停、展开详情与配置保存
+- 天权安卓 0.1.19（versionCode 20）：工具页启停调用 `PUT /api/v1/tools/:id`、外接/仅主人/待接入/已停用徽标、点开详情 + 用户工具配置/密钥编辑保存
+- `package.json`：显式声明 `@modelcontextprotocol/sdk@^1.32.2`（原先为 claude-agent-sdk 的传递依赖）；新增 `smoke:tools-manage`
+- 新增 `scripts/smoke-tools-manage.mjs`（66 项：目录/启停/配置/用户工具 CRUD+MCP 执行/权限/外接 android-native+MCP+HTTP/内置保护）；`smoke-app-v1` 扩到 128 项（工具目录/搜索/详情/启停/400/403/404）；全量 23 套冒烟通过，预检 106 文件通过；`/app/` 设置页工具页经无头浏览器实测
 
 ### 2026-12-26 批次 1：心情状态机 / 主人状态 / 日程增强 / 定时任务留档
 

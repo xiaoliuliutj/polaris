@@ -105,7 +105,7 @@ export async function runSdkAgent({
   let fullText = ''
   let sawDelta = false
 
-  const schemas = tools.schemas() || []
+  const schemas = (typeof tools.schemas === 'function' ? tools.schemas({ userId, role }) : []) || []
   const toolNameMap = new Map(
     schemas.map((schema) => [String(schema.name).replace(/[^A-Za-z0-9_]/g, '_'), schema.name])
   )

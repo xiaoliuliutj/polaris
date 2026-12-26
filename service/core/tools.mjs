@@ -17,6 +17,25 @@ import { kindOfFile } from './media-type.mjs'
 import { stateEvent, stateSet, stateStatus, reloadStateDefinition } from './state.mjs'
 import { ACTIVITY_KEYS, ACTIVITY_TEXT, formatUserContextLine, updateUserContext } from './user-context.mjs'
 import { formatScheduleLine, formatDateTime, formatAdvance } from './schedule-store.mjs'
+import { isOwnerOrMaintainer } from './tool-definition.mjs'
+import {
+  listUserToolManifests,
+  findUserTool,
+  userToolToDefinition,
+  createUserTool,
+  updateUserTool,
+  deleteUserTool,
+  toggleUserTool,
+} from './user-tools.mjs'
+import {
+  listExternalToolDefinitions,
+  getExternalToolDefinition,
+  createExternalTool,
+  updateExternalTool,
+  deleteExternalTool,
+} from './external-tools.mjs'
+import { getToolProvider } from './tool-providers/index.mjs'
+import { isToolEnabled, getToolConfig, getToolSecrets } from './tool-settings.mjs'
 
 function parseContextUntil(value) {
   if (!value) return undefined
@@ -98,6 +117,7 @@ export class ToolRegistry {
     this._registerSelfTools()
     this._registerMultimodalTools()
     this._registerStateTools()
+    this._registerMetaTools()
   }
 
   /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
@@ -662,51 +682,175 @@ export class ToolRegistry {
     })
   }
 
-  schemas() {
-    const local = [...this.local.values()].map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-    }))
-    return [...local, ...DEVICE_TOOLS.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-    }))]
+  /** 内置工具目录条目（catalog 用）：本地工具 + 设备工具 */
+  catalogEntries() {
+    const out = []
+    for (const def of this.local.values()) {
+      out.push({
+        id: def.name,
+        name: def.name,
+        description: def.description,
+        provider: 'builtin',
+        access: def.ownerOnly ? 'owner' : 'all',
+        approval: !!def.approval,
+      })
+    }
+    for (const def of DEVICE_TOOLS) {
+      out.push({
+        id: def.name,
+        name: def.name,
+        description: def.description,
+        provider: 'device',
+        access: 'all',
+        approval: false,
+      })
+    }
+    return out
   }
 
-  hints(userId) {
+  /** 每用户启停状态（没有 userId / 存储时按默认值） */
+  _enabledForUser(userId, id, fallback = true) {
+    if (!userId || !this.dataDir) return fallback
+    return isToolEnabled(this.dataDir, userId, id, fallback)
+  }
+
+  _userToolsFor({ userId = null, role = 'owner' } = {}) {
+    if (!this.dataDir) return []
+    return listUserToolManifests(this.dataDir)
+      .map((manifest) => userToolToDefinition(manifest))
+      .filter((def) => def.enabled !== false)
+      .filter((def) => def.access !== 'owner' || isOwnerOrMaintainer(role))
+      .filter((def) => this._enabledForUser(userId, def.id, true))
+      .sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  _externalToolsFor({ userId = null, role = 'owner' } = {}) {
+    if (!this.dataDir) return []
+    return listExternalToolDefinitions(this.dataDir)
+      .filter((def) => def.available !== false)
+      .filter((def) => this._enabledForUser(userId, def.id, def.enabledByDefault === true))
+      .sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  /** 模型可见的工具 schema；传 { userId, role } 时按用户启停 + access 过滤 */
+  schemas(opts = {}) {
+    const { userId = null, role = 'owner' } = opts || {}
+    const local = [...this.local.values()]
+      .filter((t) => !t.ownerOnly || isOwnerOrMaintainer(role))
+      .filter((t) => this._enabledForUser(userId, t.name, true))
+      .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))
+    const device = DEVICE_TOOLS
+      .filter((t) => this._enabledForUser(userId, t.name, true))
+      .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))
+    const user = this._userToolsFor({ userId, role }).map((def) => ({
+      name: def.id,
+      description: def.description,
+      inputSchema: def.inputSchema,
+    }))
+    const external = this._externalToolsFor({ userId, role }).map((def) => ({
+      name: def.id,
+      description: def.description,
+      inputSchema: def.inputSchema,
+    }))
+    return [...local, ...device, ...user, ...external]
+  }
+
+  hints(userId, role = 'owner') {
     const online = this.devices.list(userId)
     const deviceNames = new Set(DEVICE_TOOLS.map((t) => t.name))
     const localNames = new Set(this.localExec ? LOCAL_TOOL_NAMES : [])
-    return this.schemas().map((t) => {
+    const androidNativeNames = new Set(this._externalToolsFor({ userId, role })
+      .filter((def) => def.provider === 'android-native')
+      .map((def) => def.id))
+    return this.schemas({ userId, role }).map((t) => {
       let suffix = ''
       if (deviceNames.has(t.name)) {
         suffix = localNames.has(t.name)
           ? `（默认天枢本地执行；需在设备上执行时传 device 参数，当前 ${online.length} 台在线）`
           : `（需设备在线，当前 ${online.length} 台）`
+      } else if (androidNativeNames.has(t.name)) {
+        suffix = `（手机外接工具，需 Android 设备在线，当前 ${online.length} 台）`
       }
       return { name: t.name, description: `${t.description}${suffix}` }
     })
   }
 
+  async _runProvider(def, args, ctx, providerType) {
+    const provider = getToolProvider(providerType)
+    if (!provider) {
+      throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `工具 ${def.id} 的 provider 不支持：${providerType}`)
+    }
+    const timeoutMs = Math.min(
+      Number(args?.timeoutMs) || 120000,
+      this.config?.limits?.execTimeoutMs || 1800000,
+    )
+    const callCtx = {
+      ...ctx,
+      dataDir: this.dataDir,
+      devices: this.devices,
+      config: this.config,
+      timeoutMs,
+      toolConfig: this.dataDir && ctx.userId
+        ? { ...getToolConfig(this.dataDir, ctx.userId, def.id), ...getToolSecrets(this.dataDir, ctx.userId, def.id) }
+        : {},
+    }
+    try {
+      return await provider.execute(def, args, callCtx)
+    } catch (err) {
+      if (err && err.code) throw err
+      throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `工具 ${def.id} 执行失败：${err?.message || err}`)
+    }
+  }
+
   async execute(name, args = {}, ctx = {}) {
+    const input = args && typeof args === 'object' ? args : {}
+    const userId = ctx.userId || null
+
     if (this.local.has(name)) {
       const def = this.local.get(name)
-      if (def.ownerOnly && ctx.role !== 'owner') {
+      if (def.ownerOnly && !isOwnerOrMaintainer(ctx.role)) {
         throw makeError(ERROR_CODES.AUTH_FORBIDDEN, `工具 ${name} 仅 owner 可用`)
       }
-      try {
-        const data = await def.handler(args, ctx)
-        return { ok: true, data }
-      } catch (err) {
-        throw err
+      if (userId && !this._enabledForUser(userId, name, true)) {
+        throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
+      }
+      return { ok: true, data: await def.handler(input, ctx) }
+    }
+
+    if (this.dataDir) {
+      // 用户工具（data/tools/<owner>/<name>）：本地 stdio MCP server
+      const manifest = findUserTool(this.dataDir, name)
+      if (manifest) {
+        const def = userToolToDefinition(manifest)
+        if (def.access === 'owner' && !isOwnerOrMaintainer(ctx.role)) {
+          throw makeError(ERROR_CODES.AUTH_FORBIDDEN, `工具 ${name} 仅 owner 可用`)
+        }
+        if (manifest.enabled === false) throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
+        if (userId && !this._enabledForUser(userId, name, true)) {
+          throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
+        }
+        return { ok: true, data: await this._runProvider(def, input, ctx, 'local-mcp') }
+      }
+      // 外接工具（全局定义）：android-native / mcp / http
+      const external = getExternalToolDefinition(this.dataDir, name)
+      if (external) {
+        if (external.available === false) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `工具 ${name} 待接入，暂不可用`)
+        }
+        if (!this._enabledForUser(userId, name, external.enabledByDefault === true)) {
+          throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
+        }
+        return { ok: true, data: await this._runProvider(external, input, ctx, external.provider) }
       }
     }
+
     if (!DEVICE_TOOLS.some((t) => t.name === name)) {
       throw makeError(ERROR_CODES.TOOL_NOT_FOUND, `未知工具：${name}`, { details: { tool: name } })
     }
-    const { device, ...rest } = args || {}
+    if (userId && !this._enabledForUser(userId, name, true)) {
+      throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
+    }
+    const { device, ...rest } = input
     if (name === 'android.app.update') {
       // 安装包信息由服务端的已发布版本决定，模型只需要调用工具本身
       const release = readAppRelease(this.config._dataDir)
@@ -736,5 +880,171 @@ export class ToolRegistry {
         timeoutMs,
       }),
     }
+  }
+
+  /** 工具管理器（_meta）：用户工具 CRUD + 外接工具管理 */
+  _registerMetaTools() {
+    const fail = (err) => makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+    const template = (name, description) => `import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { z } from 'zod'
+
+const server = new McpServer({ name: '${name}', version: '1.0.0' })
+
+server.tool(
+  '${name}',
+  '${description}',
+  {
+    // 参数示例：query: z.string().describe('搜索关键词'),
+  },
+  async (args) => {
+    return { content: [{ type: 'text', text: 'TODO: 实现工具逻辑' }] }
+  }
+)
+
+await server.connect(new StdioServerTransport())
+`
+    this.local.set('_meta', {
+      name: '_meta',
+      description: '工具管理器：查看/创建/修改/删除/启停用户工具，以及查看、管理全局外接工具。'
+        + '用户工具是一段完整的 stdio MCP server 代码（@modelcontextprotocol/sdk 的 McpServer，结尾 await server.connect(new StdioServerTransport())）；创建后所有用户都能使用，只有创建者或主人/主会话能改删；access=owner 仅主人和主会话可用。'
+        + '外接工具全局定义，只有主人/主会话可以增删改（provider：android-native / mcp / http）；普通用户只能在设置里启停。'
+        + 'action 取值：list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'list_tools', 'create_tool', 'update_tool', 'delete_tool', 'toggle_tool', 'get_tool_template',
+              'list_external_tools', 'create_external_tool', 'update_external_tool', 'delete_external_tool',
+            ],
+            description: '要执行的操作',
+          },
+          name: { type: 'string', description: 'create_tool / update_tool / delete_tool / toggle_tool / get_tool_template 用：工具名称' },
+          id: { type: 'string', description: 'create_external_tool / update_external_tool / delete_external_tool 用：外接工具 id' },
+          description: { type: 'string', description: '给模型看的能力说明（create_tool / update_tool / create_external_tool / update_external_tool）' },
+          summary: { type: 'string', description: '给用户看的一句话简介，10-30 字，用于工具列表展示' },
+          code: { type: 'string', description: 'create_tool 必填；update_tool 可选（不传只改描述/简介/访问范围）：完整 MCP server 代码' },
+          access: { type: 'string', enum: ['all', 'owner'], description: '访问范围：all=所有用户（默认），owner=仅主人和主会话' },
+          enabled: { type: 'boolean', description: 'toggle_tool 必填：true 启用 / false 禁用' },
+          provider: { type: 'string', enum: ['android-native', 'mcp', 'http'], description: '外接工具实现方式' },
+          icon: { type: 'string', description: '外接工具 emoji 图标' },
+          category: { type: 'string', description: '外接工具分类' },
+          risk: { type: 'string', enum: ['low', 'medium', 'high'], description: '外接工具风险等级' },
+          tags: { type: 'array', items: { type: 'string' }, description: '外接工具标签' },
+          available: { type: 'boolean', description: '外接工具是否可用（创建/更新时默认 true；android-native 仅内置已接入工具可为 true）' },
+          enabledByDefault: { type: 'boolean', description: '外接工具是否默认对所有用户启用（默认 false）' },
+          impl: { type: 'object', description: '外接工具实现参数：mcp → {command,args,env,tool} 或 {url,headers,tool}；http → {url,method,headers,query,body,timeoutMs}；android-native → {deviceTool} 或 {deviceToolMap,defaultAction}' },
+          config: { type: 'object', description: '外接工具配置值（含密钥；在 impl 里用 {{config.xxx}} 占位符引用）' },
+          configFields: { type: 'array', description: '配置字段定义 [{key,label,secret?,placeholder?}]' },
+          inputSchema: { type: 'object', description: '给模型看的参数 JSON Schema（mcp 不传时自动从 MCP server 读取）' },
+        },
+        required: ['action'],
+        additionalProperties: true,
+      },
+      exec: 'local',
+      handler: async (args, ctx) => {
+        if (!this.dataDir) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '工具存储未启用')
+        const action = String(args?.action || '')
+        const role = ctx.role || 'user'
+        const userId = ctx.userId || ''
+        const reservedNames = () => [
+          ...this.catalogEntries().map((e) => e.id),
+          ...listUserToolManifests(this.dataDir).map((m) => m.name),
+        ]
+        try {
+          if (action === 'list_tools') {
+            const entries = this.catalogEntries().filter((e) => e.access !== 'owner' || isOwnerOrMaintainer(role))
+            const manifests = listUserToolManifests(this.dataDir).filter((m) => m.access !== 'owner' || isOwnerOrMaintainer(role))
+            const lines = []
+            for (const e of entries) {
+              const flags = [
+                e.access === 'owner' ? '仅主人可用' : '',
+                userId && !this._enabledForUser(userId, e.id, true) ? '当前用户已停用' : '',
+              ].filter(Boolean)
+              lines.push(`✅ **${e.id}** [system${flags.length ? `，${flags.join('，')}` : ''}] — ${String(e.description || '').slice(0, 100)}`)
+            }
+            for (const m of manifests) {
+              const flags = [`创建者 ${m.ownerId}`, m.access === 'owner' ? '仅主人可用' : ''].filter(Boolean)
+              lines.push(`${m.enabled !== false ? '✅' : '⏸'} **${m.name}** [user，${flags.join('，')}] — ${m.description || ''}`)
+            }
+            return `共 ${lines.length} 个工具：\n\n${lines.join('\n')}`
+          }
+          if (action === 'create_tool') {
+            if (!args.name) throw new Error('create_tool 需要 name')
+            const result = await createUserTool(this.dataDir, {
+              ownerId: userId,
+              name: args.name,
+              description: args.description,
+              summary: args.summary,
+              code: args.code,
+              access: args.access,
+              configFields: args.configFields,
+            }, { reservedNames: reservedNames() })
+            const scopeText = result.manifest.access === 'owner' ? '仅主人和主会话可用' : '所有用户都可以使用'
+            return `✅ 工具 "${result.manifest.name}" 已创建（${scopeText}）。\n简介：${result.manifest.summary}\n路径：${result.dir}${result.warning ? `\n⚠️ ${result.warning}` : ''}`
+          }
+          if (action === 'update_tool') {
+            if (!args.name) throw new Error('update_tool 需要 name')
+            const result = await updateUserTool(this.dataDir, {
+              ownerId: userId,
+              role,
+              name: args.name,
+              code: args.code,
+              description: args.description,
+              summary: args.summary,
+              access: args.access,
+              configFields: args.configFields,
+            })
+            const scopeText = result.manifest.access === 'owner' ? '，仅主人和主会话可用' : ''
+            return `✅ 工具 "${args.name}" 已更新到 v${result.manifest.version}${scopeText}。${result.warning ? `\n⚠️ ${result.warning}` : ''}`
+          }
+          if (action === 'delete_tool') {
+            if (!args.name) throw new Error('delete_tool 需要 name')
+            deleteUserTool(this.dataDir, { ownerId: userId, role, name: args.name })
+            return `✅ 工具 "${args.name}" 已删除。`
+          }
+          if (action === 'toggle_tool') {
+            if (!args.name) throw new Error('toggle_tool 需要 name')
+            if (args.enabled === undefined) throw new Error('toggle_tool 需要 enabled')
+            toggleUserTool(this.dataDir, { ownerId: userId, role, name: args.name, enabled: !!args.enabled })
+            return `${args.enabled ? '✅ 已启用' : '⏸ 已禁用'}工具 "${args.name}"。`
+          }
+          if (action === 'get_tool_template') {
+            const name = String(args.name || 'my_tool').trim()
+            return template(name, String(args.description || '工具描述').replace(/\s+/g, ' '))
+          }
+          if (action === 'list_external_tools') {
+            const list = listExternalToolDefinitions(this.dataDir)
+            if (!list.length) return '当前没有外接工具。'
+            const lines = list.map((t) => {
+              const enabled = isToolEnabled(this.dataDir, userId, t.id, t.enabledByDefault === true)
+              return `- **${t.id}** ${t.name} [${t.provider}] ${t.available !== false ? '可用' : '待接入'} · 当前用户${enabled ? '已启用' : '未启用'} — ${t.summary || t.description || ''}`
+            })
+            return `共 ${list.length} 个外接工具：\n\n${lines.join('\n')}`
+          }
+          if (action === 'create_external_tool') {
+            const { action: _action, ...input } = args
+            const def = await createExternalTool(this.dataDir, input, { role, reservedNames: reservedNames() })
+            return `✅ 外接工具 "${def.id}" 已创建（${def.provider}${def.available !== false ? '，可用' : '，待接入'}）。`
+          }
+          if (action === 'update_external_tool') {
+            if (!args.id) throw new Error('update_external_tool 需要 id')
+            const { action: _action, id, ...patch } = args
+            const def = await updateExternalTool(this.dataDir, id, patch, { role })
+            return `✅ 外接工具 "${def.id}" 已更新（${def.provider}${def.available !== false ? '，可用' : '，待接入'}）。`
+          }
+          if (action === 'delete_external_tool') {
+            if (!args.id) throw new Error('delete_external_tool 需要 id')
+            deleteExternalTool(this.dataDir, args.id, { role })
+            return `✅ 外接工具 "${args.id}" 已删除。`
+          }
+          throw new Error(`未知 action：${action || '（空）'}`)
+        } catch (err) {
+          throw fail(err)
+        }
+      },
+    })
   }
 }
