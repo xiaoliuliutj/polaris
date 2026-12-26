@@ -856,8 +856,9 @@ private fun buildContextBar(context: JSONObject?): ContextBarData? {
     val free = if (maxTokens > 0) maxOf(0, maxTokens - used) else 0
     val rows = legend.toMutableList()
     if (free > 0) rows.add(ContextBarItem("空闲", Color(0xFFB8C2BC), free))
-    val percentage = context.optInt("percentage", 0).let {
-        if (it > 0) it else if (maxTokens > 0) Math.round(totalTokens * 100.0 / maxTokens).toInt() else 0
+    // percentage 是小数（如 20.93），与 /app/ 前端一致四舍五入成 21%，不要直接截断成 20
+    val percentage = context.optDouble("percentage", 0.0).let {
+        if (it > 0) Math.round(it).toInt() else if (maxTokens > 0) Math.round(totalTokens * 100.0 / maxTokens).toInt() else 0
     }
     return ContextBarData(
         visible = visible,

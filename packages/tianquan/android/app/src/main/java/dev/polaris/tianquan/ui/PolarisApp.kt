@@ -1,6 +1,7 @@
 package dev.polaris.tianquan.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -9,6 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.data.MessageAttachment
@@ -95,6 +99,7 @@ fun PolarisApp() {
         hasMore = false
         loadingOlder = false
         unread = 0
+        contextInfo = null
         loggedIn = false
     }
 
@@ -115,6 +120,8 @@ fun PolarisApp() {
         hasMore = data.optBoolean("hasMore", false)
         val r = data.optJSONObject("running")
         running = if (r != null) RunState(r.optString("state").ifBlank { "thinking" }, "", parseSince(r.opt("since"))) else null
+        // session/current 也带当前会话的上下文快照，顺手同步（不依赖 /api/v1/context 单独那一次请求）
+        data.optJSONObject("context")?.let { contextInfo = it }
     }
 
     /** 上滑加载更早消息（v1: /api/v1/session/history?before=<oldestSeq>） */
@@ -178,10 +185,36 @@ fun PolarisApp() {
         if (loggedIn) {
             client.connect()
             runCatching { NotifyService.start(app) }
+            // 冷启动先 REST 拉一遍：不依赖 WS hello 事件有没有赶上收集器，顶栏上下文窗口等立刻有数据
+            loadSession()
+            loadMood()
+            loadContext()
+            loadSettings()
+            loadApprovals()
         } else {
             client.disconnect()
             runCatching { NotifyService.stop(app) }
         }
+    }
+
+    // 从后台切回前台时补一次刷新：上下文窗口、会话、心情拿最新快照（不重启进程也能更新）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, loggedIn) {
+        if (!loggedIn) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    if (!client.isConnected()) client.connect()
+                    loadSession()
+                    loadMood()
+                    loadContext()
+                    loadSettings()
+                    loadApprovals()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
