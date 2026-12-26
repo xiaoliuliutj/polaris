@@ -139,6 +139,38 @@ export async function understandImage(config, {
   return { text, model: data?.model || model || s.model, usage: data?.usage || null }
 }
 
+/** 多图理解（视频抽帧等）：一次请求塞多张图 + 一个问题，返回 { text, model }。 */
+export async function understandImages(config, {
+  images = [],
+  prompt = '请描述这些图片的内容。',
+  capability = 'videoUnderstanding',
+  model,
+  maxTokens = 1200,
+  temperature = 0.2,
+  timeoutMs,
+} = {}) {
+  const s = requireSettings(config, capability)
+  if (!Array.isArray(images) || !images.length) throw new Error('没有图片')
+  const content = images.map((img) => ({
+    type: 'image_url',
+    image_url: { url: `data:${img.mime || 'image/jpeg'};base64,${img.buffer.toString('base64')}` },
+  }))
+  content.push({ type: 'text', text: String(prompt) })
+  const data = await fetchJson(s.baseUrl + PATHS.chat, {
+    apiKey: s.apiKey,
+    body: {
+      model: model || s.model || 'qwen3.8-omni-flash',
+      messages: [{ role: 'user', content }],
+      max_tokens: maxTokens,
+      temperature,
+    },
+    timeoutMs: timeoutMs || s.timeoutMs || 120000,
+  })
+  const text = joinContentText(data?.choices?.[0]?.message?.content).trim()
+  if (!text) throw new Error('图片理解返回内容为空')
+  return { text, model: data?.model || model || s.model, usage: data?.usage || null }
+}
+
 // ── 语音理解（识别 / 转写） ────────────────────────────────────────────────────
 
 function audioFormatOf(fileName, mime) {

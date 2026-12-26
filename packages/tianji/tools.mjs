@@ -2,6 +2,7 @@
  * Tianji 工具实现（Windows 执行器）
  *
  * 短时原子工具：echo / sys.info / fs.list / fs.read / fs.write / exec.run
+ * 桌面工具：screenshot / mouse_control / keyboard_control / input_session / browser_control（见 desktop.mjs）
  * 长时执行会话在 exec.mjs。
  */
 import fs from 'node:fs'
@@ -9,8 +10,12 @@ import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { screenshot, mouseControl, keyboardControl, inputSession, browserControl } from './desktop.mjs'
 
-export const TIANJI_CAPS = ['echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run']
+export const TIANJI_CAPS = [
+  'echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run',
+  'screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control',
+]
 
 function hashOf(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
@@ -138,6 +143,11 @@ export function createTools({ workspace, limits }) {
     if (tool === 'fs.read') return readFile(args)
     if (tool === 'fs.write') return writeFile(args)
     if (tool === 'exec.run') return execRun(args)
+    if (tool === 'screenshot') return screenshot(args)
+    if (tool === 'mouse_control') return mouseControl(args)
+    if (tool === 'keyboard_control') return keyboardControl(args)
+    if (tool === 'input_session') return inputSession(args)
+    if (tool === 'browser_control') return browserControl(args)
     throw new Error('UNKNOWN_TOOL')
   }
 

@@ -187,7 +187,7 @@ try {
   const missing = await ConversationService.prototype._describeAttachments.call(svc, 'u1', [
     { id: 'f-img', kind: 'video', fileName: 'a.mp4', mime: 'video/mp4' },
   ], '')
-  check('视频附件给模型一句不可用说明', /暂未接入视频理解/.test(missing), missing)
+  check('视频附件在无法理解时给模型一句说明', /无法抽帧理解视频画面|暂未接入视频理解|未配置视频理解模型|视频理解失败/.test(missing), missing)
 
   const noCfg = await ConversationService.prototype._describeAttachments.call({ config: { multimodal: {} }, files: fakeFiles }, 'u1', [
     { id: 'f-img', kind: 'image', fileName: 'cat.png', mime: 'image/png' },
