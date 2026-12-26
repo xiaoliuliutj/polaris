@@ -13,7 +13,7 @@ import { ERROR_CODES, AppError, makeError, toAppError } from '../../packages/sha
 import { newId, newTraceId } from '../../packages/shared/ids.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
-import { buildSystemPrompt } from './prompt.mjs'
+import { buildSystemPrompt, buildTurnContext } from './prompt.mjs'
 import { runSdkAgent } from './agent-sdk.mjs'
 import { createModelClient } from './model.mjs'
 import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from './context-store.mjs'
@@ -615,6 +615,23 @@ export class ConversationService {
       const toolChars = JSON.stringify(this.tools.schemas({ userId, role: turnRole }) || []).length
       const handoffSuffix = handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : ''
 
+      // 每回合动态上下文（时间/渠道/设备/主人状态/内部状态）拼在本回合用户消息前面，
+      // 不进 system prompt —— system prompt 保持跨轮稳定，prompt 前缀缓存才命得中。
+      const turnContext = buildTurnContext({
+        userId,
+        channel,
+        devices: devicesSnap,
+        stateLine: ctxInfo.stateLine,
+        userContextLine: ctxInfo.userContextLine,
+      })
+      for (let i = modelMessages.length - 1; i >= 0; i -= 1) {
+        if (modelMessages[i].role === 'user') {
+          const prev = modelMessages[i].content || ''
+          modelMessages[i] = { ...modelMessages[i], content: `${turnContext}\n\n${prev}` }
+          break
+        }
+      }
+
       while (toolCallCount <= this.config.agent.maxToolCalls) {
         if (controller.signal.aborted) throw makeError(ERROR_CODES.RUN_INTERRUPTED, '回合已中断')
         this._drainInstructions(userId, runId, sessionId, modelMessages)
@@ -625,11 +642,7 @@ export class ConversationService {
           userId,
           memoryText,
           toolHints,
-          devices: devicesSnap,
-          channel,
           voiceReply: voiceReplyOn,
-          stateLine: ctxInfo.stateLine,
-          userContextLine: ctxInfo.userContextLine,
         }) + handoffSuffix
         lastSystem = system
 
@@ -975,21 +988,26 @@ export class ConversationService {
       const interactiveChannel = channel === 'app' || channel === 'client'
       const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
       const ctxInfo = this._turnContext(userId, sessionId, { isChat: interactiveChannel })
+      // 动态上下文（时间/渠道/设备/主人状态/内部状态）拼在用户消息前面，system prompt 跨轮保持稳定以便缓存命中
+      const turnContext = buildTurnContext({
+        userId,
+        channel,
+        devices: this.devices.snapshot(userId),
+        stateLine: ctxInfo.stateLine,
+        userContextLine: ctxInfo.userContextLine,
+      })
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
         userId,
         memoryText,
         toolHints: this.tools.hints(userId, this.getUserRole(userId)),
-        devices: this.devices.snapshot(userId),
-        channel,
         voiceReply: voiceReplyOn,
-        stateLine: ctxInfo.stateLine,
-        userContextLine: ctxInfo.userContextLine,
       }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
       const attachmentNotes = await this._describeAttachments(userId, attachments, text)
-      const sdkText = attachmentNotes ? `${text ? `${text}\n\n` : ''}${attachmentNotes}` : text
+      const userBody = attachmentNotes ? `${text ? `${text}\n\n` : ''}${attachmentNotes}` : text
+      const sdkText = `${turnContext}\n\n${userBody}`
       const result = await runSdkAgent({
         config: runtime.config,
         dataDir: this.dataDir,

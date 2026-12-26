@@ -1,8 +1,11 @@
 /**
  * 系统提示组装（稳定、可缓存）
  *
- * 结构固定：身份 → 全局规则 → 用户人设 → 长期记忆 → 环境 → 工具说明
- * 同一会话内输入不变则输出字节级稳定，利于上游缓存命中。
+ * 结构固定：身份 → 全局规则 → 用户人设 → 长期记忆 → 工具说明 → 输出要求
+ * 只放跨轮稳定的内容：同一会话内输入不变则输出字节级稳定，利于上游 prompt 前缀缓存。
+ *
+ * 每回合会变的内容（时间 / 渠道 / 设备在线 / 主人状态 / 内部状态）不走 system prompt，
+ * 由 buildTurnContext 生成后拼在用户消息前面——前缀一变缓存就全断。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -41,34 +44,57 @@ export function loadPersona(dataDir, userId) {
   return readTextCached(personaFile(dataDir, userId), DEFAULT_PERSONA)
 }
 
+/**
+ * 每回合动态上下文（时间 / 渠道 / 设备在线状态 / 主人状态 / 内部状态）。
+ *
+ * 这些内容每轮都可能变化，直接拼在用户消息前面，不进 system prompt。
+ */
+export function buildTurnContext({
+  userId = '',
+  channel = 'client',
+  devices = [],
+  now = new Date(),
+  stateLine = '',
+  userContextLine = '',
+} = {}) {
+  const time = now.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+  const deviceLines = devices.length
+    ? devices.map((d) => `- ${d.name}（${d.id}）：${d.online ? '在线' : '离线'}，能力：${(d.caps || []).join(', ') || '无'}`).join('\n')
+    : '- 暂无已连接设备'
+  const lines = [
+    '## 当前环境',
+    `- 时间：${time}`,
+    `- 用户：${userId}`,
+    `- 渠道：${channel}`,
+    '- 设备：',
+    deviceLines,
+  ]
+  for (const block of [userContextLine, stateLine]) {
+    const text = String(block || '').trim()
+    if (text) lines.push('', text)
+  }
+  return lines.join('\n')
+}
+
 export function buildSystemPrompt({
   root,
   dataDir,
   userId,
   memoryText = '',
   toolHints = [],
-  devices = [],
-  now = new Date(),
-  channel = 'client',
   voiceReply = false,
-  stateLine = '',
-  userContextLine = '',
 }) {
   const rules = loadRules(root)
   const persona = loadPersona(dataDir, userId)
-  const time = now.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
-  const deviceLines = devices.length
-    ? devices.map((d) => `- ${d.name}（${d.id}）：${d.online ? '在线' : '离线'}，能力：${(d.caps || []).join(', ') || '无'}`).join('\n')
-    : '- 暂无已连接设备'
   const toolLines = toolHints.length
     ? toolHints.map((t) => `- ${t.name}：${t.description}`).join('\n')
     : '- 无可用工具'
   const hasTool = (name) => toolHints.some((t) => t.name === name)
   const stateGuide = hasTool('state')
-    ? `\n\n## 心情状态\n- 上面的【内部状态】只用于语气，不要向用户播报数值或状态名。\n- 本轮有明确情绪事件（被夸/关心/摸头/被凶/抓尾巴/被逗/道歉/叫醒干活等）时调用 state 工具上报一次；普通任务不用调用。\n- 睡眠时段被叫起来干活：先 state event=wake_for_work 再干活，干完 event=sleep_again；闲聊/玩耍不用切醒着。`
+    ? `\n\n## 心情状态\n- 消息里的【内部状态】只用于语气，不要向用户播报数值或状态名。\n- 本轮有明确情绪事件（被夸/关心/摸头/被凶/抓尾巴/被逗/道歉/叫醒干活等）时调用 state 工具上报一次；普通任务不用调用。\n- 睡眠时段被叫起来干活：先 state event=wake_for_work 再干活，干完 event=sleep_again；闲聊/玩耍不用切醒着。`
     : ''
   const userContextGuide = hasTool('user_context')
-    ? `\n\n## 主人状态\n- 主人说自己在哪、在做什么（“我在公司”“今天在家”“在加班”“累了”）时，顺手用 user_context 更新；上面的【主人状态】就是它。`
+    ? `\n\n## 主人状态\n- 主人说自己在哪、在做什么（“我在公司”“今天在家”“在加班”“累了”）时，顺手用 user_context 更新；消息里的【主人状态】就是它。`
     : ''
   const hasScheduleTool = hasTool('schedule.list')
   const scheduleGuide = hasScheduleTool
@@ -77,7 +103,6 @@ export function buildSystemPrompt({
   const metaGuide = hasTool('_meta')
     ? `\n\n## 工具管理\n- 需要创建/修改/删除/启停用户工具，或管理外接工具时，用 _meta 工具（action: list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool）。\n- 创建用户工具前先用 get_tool_template 取标准模板；用户工具是完整的 stdio MCP server 代码。外接工具管理仅主人可用，普通用户只能在设置里启停。`
     : ''
-  const contextExtra = [userContextLine, stateLine].filter(Boolean).map((s) => s.trim()).join('\n')
   const voiceLine = voiceReply
     ? `\n\n## 语音回复\n已开启「语音回复」：用 <voice>…</voice>（必须是半角尖括号，别写成 [voice] 或全角括号）只圈住「适合念给用户听的口语部分」——通常放在回复开头，用自然口语说一两句和一个简单结论（不超过 2-3 句）；具体信息、列表、步骤、细节写在标签外面。只有被 <voice> 圈住的内容会被合成为语音条，不会重复显示在正文里（正文只显示标签外面的文字，所以别把关键信息只写在标签里）；标签里只写要说出口的话，不要把括号里的动作/神态描写圈进去。纯技术长回复可以只给一句 <voice> 概括；没有合适口语内容时可以不写标签。`
     : ''
@@ -90,7 +115,7 @@ export function buildSystemPrompt({
 
   return `# Polaris
 
-你是 Polaris（北极星），一个云端常驻的个人 AI 助手。当前通过「${channel}」与用户交互。
+你是 Polaris（北极星），一个云端常驻的个人 AI 助手。
 
 ## 全局规则
 ${rules.trim()}
@@ -100,12 +125,6 @@ ${persona.trim()}
 
 ## 长期记忆
 ${memoryText.trim() || '（暂无）'}
-
-## 当前环境
-- 时间：${time}
-- 用户：${userId}
-- 设备：
-${deviceLines}${contextExtra ? `\n${contextExtra}` : ''}
 
 ## 工具说明
 ${toolLines}
