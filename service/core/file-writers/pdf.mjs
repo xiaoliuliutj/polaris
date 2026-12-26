@@ -11,9 +11,11 @@ import { normRows } from './render.mjs'
 
 const FONT_CANDIDATES = [
   process.env.POLARIS_PDF_FONT || '',
-  '/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc',
+  '/opt/polaris/fonts/NotoSansCJKsc-Regular.otf',
+  '/opt/polaris/fonts/NotoSansSC-Regular.otf',
   '/usr/share/fonts/google-noto-cjk/NotoSansCJKsc-Regular.otf',
   '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+  '/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/wqy-microhei/wqy-microhei.ttc',
   '/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc',
   '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
