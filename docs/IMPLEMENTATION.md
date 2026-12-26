@@ -799,6 +799,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-26 部署与字体修复（批次 3 收尾）
+
+- `core/deploy-source.mjs`：`package-lock.json` 变化执行 `npm ci` 前，把源码 `package.json` 同步到稳定根目录（此前只同步 lock，新增依赖不会安装）
+- `file-writers/pdf.mjs`：PDF 中文字体优先单字体 OTF（`/opt/polaris/fonts/NotoSansCJKsc-Regular.otf`，从 Noto CJK TTC 提取；pdfkit 不支持 TTC 集合）
+- 云端：安装 `google-noto-sans-cjk-ttc-fonts` 并提取 SC 单字体；rpmfusion 阿里云镜像安装 ffmpeg/ffprobe；`npm ci` 补装批次 3 依赖
+
 ### 2026-12-26 批次 3：扩展系统工具（天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 表情包 / 图片·视频理解 / 解压 / 读 Word / 邮件 / PC 桌面工具）
 
 - 新增 `weather.mjs`（Open-Meteo，中英文地名，实时 + 1~7 天预报）、`calendar.mjs`（cn_calendar 多镜像容错 + 离线降级；festival_query 20 国公共假日 + 国际纪念日）
