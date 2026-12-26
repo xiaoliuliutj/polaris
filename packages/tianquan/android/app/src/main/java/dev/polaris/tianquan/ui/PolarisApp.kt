@@ -74,6 +74,12 @@ fun PolarisApp() {
     var oldestSeq by remember { mutableStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
     var loadingOlder by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf("chat") }
+    var unread by remember { mutableStateOf(0) }
+
+    LaunchedEffect(tab) {
+        if (tab == "chat") unread = 0
+    }
 
     fun logout() {
         client.disconnect()
@@ -85,6 +91,7 @@ fun PolarisApp() {
         oldestSeq = 0
         hasMore = false
         loadingOlder = false
+        unread = 0
         loggedIn = false
     }
 
@@ -208,6 +215,7 @@ fun PolarisApp() {
                                     cronSummary = event.json.optString("cronSummary", ""),
                                 )
                             )
+                            if (tab != "chat") unread += 1
                         }
                     }
                 }
@@ -279,6 +287,9 @@ fun PolarisApp() {
             hasMore = hasMore,
             loadingOlder = loadingOlder,
             onLoadOlder = { scope.launch { loadOlder() } },
+            tab = tab,
+            onTabChange = { tab = it },
+            unread = unread,
             onSend = { text ->
                 val messageId = UUID.randomUUID().toString()
                 messages.add(ChatMessage(id = messageId, role = "user", text = text))

@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
@@ -63,6 +65,9 @@ fun MainScreen(
     hasMore: Boolean,
     loadingOlder: Boolean,
     onLoadOlder: () -> Unit,
+    tab: String,
+    onTabChange: (String) -> Unit,
+    unread: Int,
     onSend: (String) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
@@ -72,7 +77,6 @@ fun MainScreen(
     onSendTestNotification: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    var tab by remember { mutableStateOf("chat") }
     var appsSub by remember { mutableStateOf<String?>(null) }
     var settingsSub by remember { mutableStateOf<String?>(null) }
     var showPersona by remember { mutableStateOf(false) }
@@ -128,8 +132,8 @@ fun MainScreen(
             }
         }
         if (!imeVisible) {
-            BottomNav(tab) { selected ->
-                tab = selected
+            BottomNav(tab, unread) { selected ->
+                onTabChange(selected)
                 if (selected == "apps") appsSub = null
                 if (selected == "settings") settingsSub = null
             }
@@ -142,7 +146,7 @@ fun MainScreen(
 }
 
 @Composable
-private fun BottomNav(tab: String, onSelect: (String) -> Unit) {
+private fun BottomNav(tab: String, unread: Int, onSelect: (String) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -154,7 +158,7 @@ private fun BottomNav(tab: String, onSelect: (String) -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            NavItem("会话", Icons.Outlined.ChatBubbleOutline, tab == "chat") { onSelect("chat") }
+            NavItem("会话", Icons.Outlined.ChatBubbleOutline, tab == "chat", badge = unread) { onSelect("chat") }
             NavItem("应用", Icons.Outlined.GridView, tab == "apps") { onSelect("apps") }
             NavItem("用量", Icons.Outlined.BarChart, tab == "usage") { onSelect("usage") }
             NavItem("设置", Icons.Outlined.Settings, tab == "settings") { onSelect("settings") }
@@ -163,7 +167,7 @@ private fun BottomNav(tab: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun RowScope.NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+private fun RowScope.NavItem(label: String, icon: ImageVector, selected: Boolean, badge: Int = 0, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
@@ -174,20 +178,39 @@ private fun RowScope.NavItem(label: String, icon: ImageVector, selected: Boolean
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .width(42.dp)
-                .height(25.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(if (selected) Color(0x17123B2F) else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = if (selected) JarvisGreen else JarvisNavInactive,
-                modifier = Modifier.size(19.dp),
-            )
+        Box(Modifier.width(42.dp).height(25.dp)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (selected) Color(0x17123B2F) else Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = if (selected) JarvisGreen else JarvisNavInactive,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            if (badge > 0) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 4.dp, y = (-4).dp)
+                        .clip(CircleShape)
+                        .background(JarvisDanger)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        if (badge > 99) "99+" else badge.toString(),
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        lineHeight = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(2.dp))
         Text(
