@@ -1,21 +1,25 @@
 package dev.polaris.tianquan.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -39,7 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.polaris.tianquan.data.ChatMessage
@@ -55,16 +62,25 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    fun submit() {
+        val text = input.trim()
+        if (text.isNotEmpty()) {
+            onSend(text)
+            input = ""
+        }
+    }
+
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
     Scaffold(
+        containerColor = JarvisCanvas,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Polaris")
+                        Text("Polaris", fontWeight = FontWeight.SemiBold)
                         Text(
                             if (connected) "已连接天枢" else "连接中…",
                             style = MaterialTheme.typography.labelSmall,
@@ -78,7 +94,7 @@ fun ChatScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
+                    containerColor = JarvisGreen,
                     titleContentColor = Color.White,
                     actionIconContentColor = Color.White,
                 ),
@@ -88,7 +104,7 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(Color(0xFFF2F1EC))
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -98,44 +114,62 @@ fun ChatScreen(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("给 Polaris 发消息…") },
+                    placeholder = { Text("给 Polaris 发消息…", color = JarvisMuted) },
                     maxLines = 5,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        focusedBorderColor = JarvisGreen,
+                        unfocusedBorderColor = JarvisLine,
+                    ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        val text = input.trim()
-                        if (text.isNotEmpty()) {
-                            onSend(text)
-                            input = ""
-                        }
-                    }),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
                 )
                 Spacer(Modifier.width(8.dp))
+                val canSend = input.isNotBlank()
                 IconButton(
-                    enabled = input.isNotBlank(),
-                    onClick = {
-                        val text = input.trim()
-                        if (text.isNotEmpty()) {
-                            onSend(text)
-                            input = ""
-                        }
-                    },
+                    enabled = canSend,
+                    onClick = { submit() },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) Color(0xFF07C160) else Color(0xFFE3E1DA)),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "发送",
+                        tint = if (canSend) Color.White else Color(0xFFA8A69F),
+                    )
                 }
             }
         },
     ) { padding ->
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 14.dp),
+                .padding(padding),
         ) {
-            items(messages, key = { it.id }) { message ->
-                MessageBubble(message)
+            if (messages.isEmpty()) {
+                Text(
+                    "和 Polaris 说点什么喵～",
+                    color = JarvisMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
+                ) {
+                    items(messages, key = { it.id }) { message ->
+                        MessageBubble(message)
+                    }
+                }
             }
         }
     }
@@ -145,42 +179,46 @@ fun ChatScreen(
 private fun MessageBubble(message: ChatMessage) {
     val isUser = message.role == "user"
     val isSmall = message.role == "tool" || message.role == "system"
-    val bubbleColor = when {
-        isUser -> MaterialTheme.colorScheme.primary
-        isSmall -> MaterialTheme.colorScheme.surfaceVariant
-        else -> MaterialTheme.colorScheme.surface
+
+    if (isSmall) {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(
+                text = message.text.ifBlank { "…" },
+                color = JarvisMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .background(Color(0xFFEFECE1), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+        return
     }
-    val textColor = when {
-        isUser -> Color.White
-        isSmall -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.onSurface
+
+    val shape = if (isUser) {
+        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 4.dp)
+    } else {
+        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 4.dp, bottomEnd = 12.dp)
     }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
+        val bubbleModifier = if (isUser) {
+            Modifier.background(JarvisGreenSoft, shape)
+        } else {
+            Modifier.background(Color.White, shape).border(1.dp, JarvisLine, shape)
+        }
         Box(
-            modifier = Modifier
-                .fillMaxWidth(if (isSmall) 0.9f else 0.82f)
-                .background(bubbleColor, RoundedCornerShape(14.dp))
-                .padding(horizontal = 13.dp, vertical = 10.dp),
+            modifier = bubbleModifier
+                .widthIn(max = 300.dp)
+                .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
-            Column {
-                if (isSmall) {
-                    Text(
-                        if (message.role == "tool") "工具" else "系统",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = textColor,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                }
-                Text(
-                    text = message.text.ifBlank { if (message.pending) "…" else "" },
-                    color = textColor,
-                    style = if (isSmall) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                )
-            }
+            Text(
+                text = message.text.ifBlank { if (message.pending) "…" else "" },
+                color = if (isUser) JarvisUserText else JarvisText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }
