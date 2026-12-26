@@ -19,6 +19,7 @@ baseConfig.server.port = PORT
 baseConfig.paths.dataDir = path.join(tmp, 'data')
 baseConfig.paths.logsDir = path.join(tmp, 'logs')
 baseConfig.paths.releasesDir = path.join(tmp, 'releases')
+baseConfig.localExec = { enabled: false } // 本冒烟专测设备链路：关掉天枢本地优先
 fs.writeFileSync(configFile, JSON.stringify(baseConfig, null, 2))
 
 const service = spawn(process.execPath, [path.join(ROOT, 'service', 'index.mjs')], {

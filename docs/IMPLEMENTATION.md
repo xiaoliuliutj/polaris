@@ -176,7 +176,7 @@ registry.execute(name, args, ctx)   // → { ok, data }
 ```
 
 - local 工具：直接 handler
-- device 工具：`DEVICE_TOOLS` 登记 schema，`DeviceManager.call` 路由
+- device 工具：`DEVICE_TOOLS` 登记 schema；`localExec` 支持的同名能力本地优先，显式 `device` 参数才走 `DeviceManager.call`
 - 新增工具：登记 schema +（local handler / device 能力名）
 
 ### 3.3 设备路由（service/core/devices.mjs）
@@ -193,6 +193,18 @@ devices.unregister(conn)
 `fs.write` / `exec.run` / `exec` 会按设备上报的 `workspaceId` 加写锁（60s TTL）；
 Agent Run 持锁到 Run 结束，直接调用按单次操作释放；
 同一工作区并发写返回 `TASK_WORKSPACE_LOCKED`，超时/断线自动释放。
+
+### 3.3.1 天枢本地优先（service/core/local-exec.mjs）
+
+天枢能执行的都在天枢执行，只有天枢做不了的才上设备：
+
+- `LocalExecutor` 提供与 Tianji 对齐的能力：`echo` / `sys.info` / `fs.list` / `fs.read` / `fs.write` / `exec.run` + 流式 exec 会话（`exec.start/write/cancel/status`）
+- 路由（`ToolRegistry.execute`）：本地有 handler 且未显式传 `device` → 本地执行；显式 `device` / 本地无该能力 / 本地工作区不存在 → 回退 `DeviceManager`
+- 工作区：`config.localExec.workspace`，留空 = `selfUpdate` 工作区（云端 `/opt/polaris/src`）；`config.localExec.enabled=false` 可关闭
+- 保护：沿用 self-update 的受限路径（`.env` / 配置 / `data` / `releases` / `.git` 等），`fs.*` 读取写入拒绝、`fs.list` 标 `protected`
+- 子进程环境剔除 `KEY`/`TOKEN`/`SECRET`/`PASSWORD` 等敏感变量，服务端凭据不进命令环境
+- 写工具（`fs.write` / `exec.run`）与流式 exec 会话走 `WorkspaceLockManager` 本地工作区锁（与设备共用同一管理器，Run 结束统一释放）
+- `exec.run` 默认仍在 `requireApprovalTools` 里，本地执行同样要 owner 审批
 
 ### 3.4 会话（service/core/session-store.mjs）
 
@@ -712,6 +724,15 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 天枢本地优先（local-first 执行）
+
+- 新增 `service/core/local-exec.mjs`：`LocalExecutor`（echo / sys.info / fs.list / fs.read / fs.write / exec.run + 流式 exec 会话），工作区路径限制 + 受限路径保护 + 子进程 env 脱敏 + 工作区写锁
+- `ToolRegistry.execute`：设备工具本地优先，显式 `device` 才上设备；本地工作区不可用回退设备；`hints` 标注「默认天枢本地执行」
+- `DeviceManager.execStart/execControl/failForClient` 接入本地流式 exec 会话
+- 配置新增 `localExec.enabled`（默认 true）、`localExec.workspace`（留空 = selfUpdate 工作区）；`SelfUpdateManager.isProtectedPath` 复用于本地 fs 保护
+- mock 模型支持 `[tool:exec.run] <cmd>` → `{ cmd }` 参数
+- 新增冒烟 `smoke:local-exec`（16 项）；`smoke-self-update` 保持 47 项；预检 74 个文件通过
 
 ### 2026-12-26 自更新两层边界（核心只读 / 外层可进化）
 

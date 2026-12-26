@@ -35,6 +35,7 @@ import { UsageStore } from './core/usage-store.mjs'
 import { WorkspaceLockManager } from './core/locks.mjs'
 import { runMigrations } from './core/migrate.mjs'
 import { DeviceManager } from './core/devices.mjs'
+import { LocalExecutor } from './core/local-exec.mjs'
 import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
@@ -90,10 +91,6 @@ if (expiredApprovals.length) {
   }
 }
 const locks = new WorkspaceLockManager({ ttlMs: 60000 })
-const devices = new DeviceManager({
-  locks,
-  onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
-})
 const model = createModelClient(config)
 // 自更新管理器（工具执行时才用到 conversation，闭包延迟取）
 // 两层边界：coreDir 是不可变核心（只读调用 build-release）；root 是可写源码工作区（self.write/构建来源）
@@ -109,7 +106,27 @@ const selfUpdate = new SelfUpdateManager({
 })
 console.log(`[tianshu] self-update workspace=${selfPaths.workspace} core=${selfPaths.coreDir}`)
 try { selfUpdate.reconcileOnBoot() } catch {}
-const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate })
+// 天枢本地执行器（local-first）：工作区默认取 selfUpdate 工作区，保护规则沿用同一套受限路径
+const localWorkspace = config.localExec.workspace
+  ? path.resolve(config._root, config.localExec.workspace)
+  : selfPaths.workspace
+const localExec = config.localExec.enabled
+  ? new LocalExecutor({
+      workspace: localWorkspace,
+      limits: config.limits,
+      locks,
+      protect: localWorkspace === path.resolve(selfPaths.workspace)
+        ? (rel) => selfUpdate.isProtectedPath(rel)
+        : null,
+    })
+  : null
+console.log(`[tianshu] local-exec ${localExec ? `workspace=${localExec.workspace}` : 'disabled'}`)
+const devices = new DeviceManager({
+  locks,
+  localExec,
+  onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
+})
+const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate, localExec })
 const conversation = new ConversationService({
   config,
   root: config._root,

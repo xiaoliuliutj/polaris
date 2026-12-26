@@ -114,7 +114,9 @@ function createMockAdapter(config) {
             ? { type: 'fact', content: value }
             : name === 'file.write'
               ? { name: 'note.md', content: value }
-              : { text: value }
+              : name === 'exec.run'
+                ? { cmd: value }
+                : { text: value }
         return {
           text: '',
           toolCalls: [{ id: newId('call'), name, args }],

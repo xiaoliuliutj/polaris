@@ -77,6 +77,12 @@ export const DEFAULT_CONFIG = Object.freeze({
     // 可写源码工作区（相对项目根或绝对路径）；留空=自动（仓库根/项目根/src）
     workspace: '',
   },
+  localExec: {
+    // 天枢本地优先执行：能本地执行的 fs.*/exec.run 在服务端工作区跑，显式 device 才上设备
+    enabled: true,
+    // 本地工作区（相对项目根或绝对路径）；留空=selfUpdate 工作区
+    workspace: '',
+  },
   compat: {
     minSupportedProtocol: 1,
   },
@@ -190,6 +196,10 @@ export function validateConfig(config) {
   if (!intInRange(config.limits.maxActiveRuns, 1, 100)) errors.push('limits.maxActiveRuns 必须是 1~100')
   if (!intInRange(config.limits.execTimeoutMs, 1000, 24 * 3600000)) errors.push('limits.execTimeoutMs 超出范围')
   if (!intInRange(config.limits.outputMaxBytes, 1024, 100 * 1024 * 1024)) errors.push('limits.outputMaxBytes 超出范围')
+  if (typeof config.localExec?.enabled !== 'boolean') errors.push('localExec.enabled 必须是布尔值')
+  if (config.localExec?.workspace !== undefined && typeof config.localExec.workspace !== 'string') {
+    errors.push('localExec.workspace 必须是字符串')
+  }
 
   return errors
 }
