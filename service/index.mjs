@@ -142,6 +142,7 @@ const conversation = new ConversationService({
   model,
   modelStore,
   contextStore,
+  files,
   tools,
   devices,
   runStore,

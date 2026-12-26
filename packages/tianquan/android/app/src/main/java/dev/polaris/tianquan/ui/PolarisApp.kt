@@ -254,6 +254,40 @@ fun PolarisApp() {
                     }
                 }
 
+                "file" -> {
+                    // 语音回复等文件消息（WS file 事件）：音频作为助手消息附件展示，可点按播放
+                    val fileId = event.json.optString("id")
+                    if (fileId.isNotBlank()) {
+                        val already = messages.any { m -> m.attachments.any { it.mediaId == fileId } }
+                        if (!already) {
+                            val kind = event.json.optString("kind").ifBlank { "file" }
+                            val fileName = event.json.optString("fileName").ifBlank { "文件" }
+                            val mime = if (kind == "audio") {
+                                if (fileName.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "audio/wav"
+                            } else ""
+                            messages.add(
+                                ChatMessage(
+                                    id = "file-$fileId",
+                                    role = "assistant",
+                                    text = "",
+                                    ts = parseIsoMillis(event.json.optString("timestamp")),
+                                    attachments = listOf(
+                                        MessageAttachment(
+                                            id = fileId,
+                                            mediaId = fileId,
+                                            fileName = fileName,
+                                            mime = mime,
+                                            size = event.json.optLong("size", 0),
+                                            kind = kind,
+                                        )
+                                    ),
+                                )
+                            )
+                            if (tab != "chat") unread += 1
+                        }
+                    }
+                }
+
                 "delivery" -> {
                     val content = event.json.optJSONObject("delivery")?.optString("content").orEmpty()
                     if (content.isNotBlank()) runCatching { native.notify("Polaris", content) }

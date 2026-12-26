@@ -44,6 +44,16 @@
     "fallbackModels": [],
     "stream": true
   },
+  "speech": {
+    "provider": "aliyun",
+    "baseUrl": "https://dashscope.aliyuncs.com",
+    "model": "qwen-audio-3.1-tts-plus",
+    "voice": "longanlingxin_v3.1",
+    "format": "wav",
+    "sampleRate": 24000,
+    "apiKeyEnv": "POLARIS_SPEECH_KEY",
+    "timeoutMs": 120000
+  },
   "scheduler": {
     "tickMs": 30000,
     "timezone": "Asia/Shanghai",

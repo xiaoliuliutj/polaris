@@ -39,7 +39,8 @@
     "smoke:model": "node scripts/smoke-model-store.mjs",
     "smoke:context": "node scripts/smoke-context.mjs",
     "smoke:app-release": "node scripts/smoke-app-release.mjs",
-    "smoke:ledger": "node scripts/smoke-ledger.mjs"
+    "smoke:ledger": "node scripts/smoke-ledger.mjs",
+    "smoke:speech": "node scripts/smoke-speech.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.335",

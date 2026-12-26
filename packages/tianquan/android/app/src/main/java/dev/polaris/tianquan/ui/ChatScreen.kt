@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -943,8 +945,8 @@ private fun MessageBubble(
             if (message.attachments.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     message.attachments.forEach { att ->
-                        if (att.kind == "image") {
-                            MediaThumb(
+                        when (att.kind) {
+                            "image" -> MediaThumb(
                                 client = client,
                                 mediaId = att.mediaId,
                                 modifier = Modifier
@@ -953,8 +955,8 @@ private fun MessageBubble(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { onOpenImage(att) },
                             )
-                        } else {
-                            Row(
+                            "audio" -> AudioBubble(client = client, att = att, isUser = isUser, textColor = textColor)
+                            else -> Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
@@ -1335,6 +1337,98 @@ private fun displayNameOf(context: Context, uri: Uri): String {
         }
     }
     return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "附件"
+}
+
+/** 音频附件（语音回复 / 语音输入）：点按播放/暂停（下载到缓存后用 MediaPlayer 播放） */
+@Composable
+private fun AudioBubble(client: PolarisClient, att: MessageAttachment, isUser: Boolean, textColor: Color) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var durationSec by remember { mutableStateOf(0) }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { player?.release() } }
+    }
+
+    fun toggle() {
+        val current = player
+        if (current != null) {
+            runCatching {
+                if (current.isPlaying) current.pause() else current.start()
+                playing = current.isPlaying
+            }.onFailure { playing = false }
+            return
+        }
+        if (loading) return
+        loading = true
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { client.fetchMedia(att.mediaId).getOrNull() }
+            if (bytes == null || bytes.isEmpty()) {
+                loading = false
+                showToast(context, "语音加载失败")
+                return@launch
+            }
+            val ext = if (att.mime.contains("mpeg") || att.fileName.endsWith(".mp3", ignoreCase = true)) "mp3" else "wav"
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(context.cacheDir, "voice_${att.mediaId}.$ext")
+                    file.writeBytes(bytes)
+                    val mp = MediaPlayer()
+                    try {
+                        mp.setDataSource(file.absolutePath)
+                        mp.prepare()
+                        mp
+                    } catch (e: Exception) {
+                        runCatching { mp.release() }
+                        throw e
+                    }
+                }.getOrNull()
+            }
+            loading = false
+            if (prepared == null) {
+                showToast(context, "语音播放失败")
+                return@launch
+            }
+            durationSec = (prepared.duration / 1000).coerceAtLeast(1)
+            prepared.setOnCompletionListener {
+                playing = false
+                runCatching { prepared.seekTo(0) }
+            }
+            player = prepared
+            runCatching {
+                prepared.start()
+                playing = true
+            }.onFailure {
+                playing = false
+                showToast(context, "语音播放失败")
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
+            .clickable { toggle() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (playing) "⏸" else "▶", fontSize = 12.sp, color = textColor)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            when {
+                loading -> "语音加载中…"
+                playing -> "正在播放 ${durationSec}″"
+                durationSec > 0 -> "语音 ${durationSec}″"
+                else -> "语音"
+            },
+            fontSize = 12.sp,
+            color = textColor,
+        )
+    }
 }
 
 @Composable

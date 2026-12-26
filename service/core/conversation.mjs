@@ -11,10 +11,14 @@
  */
 import { ERROR_CODES, AppError, makeError, toAppError } from '../../packages/shared/errors.mjs'
 import { newId, newTraceId } from '../../packages/shared/ids.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
 import { buildSystemPrompt } from './prompt.mjs'
 import { runSdkAgent } from './agent-sdk.mjs'
 import { createModelClient } from './model.mjs'
 import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from './context-store.mjs'
+import { appDir } from './paths.mjs'
+import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -114,7 +118,7 @@ function buildCompactTranscript(rows) {
 }
 
 export class ConversationService {
-  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, contextStore = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
+  constructor({ config, root, dataDir, sessions, memory, model, modelStore = null, contextStore = null, files = null, tools, devices, runStore, approvals, usageStore, emit, getUserRole = null }) {
     this.config = config
     this.root = root
     this.dataDir = dataDir
@@ -123,6 +127,7 @@ export class ConversationService {
     this.model = model
     this.modelStore = modelStore
     this.contextStore = contextStore
+    this.files = files
     this.tools = tools
     this.devices = devices
     this.runStore = runStore || null
@@ -352,6 +357,50 @@ export class ConversationService {
     return saved
   }
 
+  _appSettings(userId) {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(appDir(this.dataDir, userId), 'settings.json'), 'utf8')) || {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** App 设置 → 语音回复开关 */
+  _voiceReplyEnabled(userId) {
+    return !!this._appSettings(userId).voiceReply
+  }
+
+  /**
+   * 语音回复：把 <voice> 口语段合成为音频 → 存文件库 → 作为一条带音频附件的助手消息落盘 → 推送 voice.reply。
+   * 合成失败或未配置语音合成时静默降级（只发文字）。
+   */
+  async _deliverVoiceReply(userId, sessionId, voiceText) {
+    const text = String(voiceText || '').trim()
+    if (!text) return null
+    if (!this.files || !isSpeechConfigured(this.config)) return null
+    try {
+      const speech = await synthesizeSpeech(this.config, text)
+      const d = new Date()
+      const pad = (n) => String(n).padStart(2, '0')
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+      const fileName = `语音回复_${stamp}.${speech.format === 'mp3' ? 'mp3' : 'wav'}`
+      const entry = this.files.saveInbound(userId, { name: fileName, buffer: speech.buffer, kind: 'voice_reply' })
+      const attachment = { id: entry.id, mediaId: entry.id, fileName: entry.name, mime: speech.mimeType, size: entry.size, kind: 'audio' }
+      const message = this.sessions.append(userId, sessionId, {
+        type: 'assistant',
+        role: 'assistant',
+        text: '',
+        attachments: [attachment],
+        meta: { voiceReply: true },
+      })
+      this.emit(userId, 'voice.reply', { sessionId, messageId: message.id, attachment, timestamp: message.timestamp })
+      return attachment
+    } catch (err) {
+      console.warn('[voice] 语音回复合成失败：', err?.message || err)
+      return null
+    }
+  }
+
   async _runCustomTurn({ userId, sessionId, text, messageId, sourceDevice, channel = 'client', attachments = [] }, runtime) {
     const runRecord = this.runStore
       ? this.runStore.create(userId, {
@@ -366,6 +415,9 @@ export class ConversationService {
     const meta = this.sessions.get(userId, sessionId)
     const compactedSeq = Number(meta.compactedSeq) || 0
     const handoff = String(meta.handoff || '')
+    const voiceReplyOn = this._voiceReplyEnabled(userId)
+    const interactiveChannel = channel === 'app' || channel === 'client'
+    let voiceText = ''
 
     const userMessage = this.sessions.append(userId, sessionId, {
       type: 'user',
@@ -426,6 +478,7 @@ export class ConversationService {
           toolHints,
           devices: devicesSnap,
           channel,
+          voiceReply: voiceReplyOn,
         }) + handoffSuffix
         lastSystem = system
 
@@ -629,14 +682,19 @@ export class ConversationService {
         }
 
         // 无工具调用：落盘回复；若期间收到插话，继续下一轮
-        if (!lastAssistant || textOut) {
+        // 语音回复开启时：<voice> 口语段只进语音条（voiceText），正文只保留标签外的内容
+        const split = splitVoiceText(textOut, { hideVoice: voiceReplyOn })
+        const displayText = split.text
+        voiceText = split.voiceText
+        if (displayText && (!lastAssistant || textOut)) {
           lastAssistant = this.sessions.append(userId, sessionId, {
             type: 'assistant',
             role: 'assistant',
-            text: textOut,
+            text: displayText,
             meta: { runId, usage: { ...usage } },
           })
-          modelMessages.push({ role: 'assistant', content: textOut })
+          modelMessages.push({ role: 'assistant', content: displayText })
+          finalText = displayText
         }
         if (this._drainInstructions(userId, runId, sessionId, modelMessages) > 0) {
           continue
@@ -675,6 +733,9 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      if (interactiveChannel && voiceText) {
+        await this._deliverVoiceReply(userId, sessionId, voiceText)
+      }
       return { ok: true, ...finished }
     } catch (err) {
       const appErr = err instanceof AppError
@@ -757,6 +818,8 @@ export class ConversationService {
     try {
       const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
       const handoff = String(meta.handoff || '')
+      const voiceReplyOn = this._voiceReplyEnabled(userId)
+      const interactiveChannel = channel === 'app' || channel === 'client'
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
@@ -765,6 +828,7 @@ export class ConversationService {
         toolHints: this.tools.hints(userId),
         devices: this.devices.snapshot(userId),
         channel,
+        voiceReply: voiceReplyOn,
       }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
       const result = await runSdkAgent({
@@ -804,10 +868,12 @@ export class ConversationService {
       })
 
       const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
+      const split = splitVoiceText(cleaned.text, { hideVoice: voiceReplyOn })
+      const voiceText = split.voiceText
       const lastAssistant = this.sessions.append(userId, sessionId, {
         type: 'assistant',
         role: 'assistant',
-        text: cleaned.text,
+        text: split.text,
         meta: { runId, usage: { ...result.usage }, engine: 'sdk' },
       })
 
@@ -840,6 +906,9 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      if (interactiveChannel && voiceText) {
+        await this._deliverVoiceReply(userId, sessionId, voiceText)
+      }
       return { ok: true, ...finished }
     } catch (err) {
       const appErr = err instanceof AppError

@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { publishAppRelease } from '../service/core/app-release.mjs'
@@ -20,11 +21,38 @@ config.server.port = PORT
 config.paths.dataDir = path.join(tmp, 'data')
 config.paths.logsDir = path.join(tmp, 'logs')
 config.paths.releasesDir = path.join(tmp, 'releases')
+
+// 本地假 TTS 服务（语音回复冒烟用）：按 DashScope SpeechSynthesizer 协议返回一段假 wav
+const ttsRequests = []
+const fakeWav = Buffer.from('RIFF-fake-wav-voice-reply')
+const ttsServer = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/api/v1/services/audio/tts/SpeechSynthesizer') {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      try { ttsRequests.push({ auth: req.headers.authorization || '', body: JSON.parse(body || '{}') }) } catch {}
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ output: { audio: { data: `data:audio/wav;base64,${fakeWav.toString('base64')}` } } }))
+    })
+    return
+  }
+  res.writeHead(404).end()
+})
+await new Promise((resolve) => ttsServer.listen(0, '127.0.0.1', resolve))
+config.speech = {
+  provider: 'aliyun',
+  baseUrl: `http://127.0.0.1:${ttsServer.address().port}`,
+  model: 'qwen-tts-smoke',
+  voice: 'smoke-voice',
+  format: 'wav',
+  sampleRate: 16000,
+  apiKeyEnv: 'POLARIS_SPEECH_KEY',
+}
 fs.writeFileSync(configFile, JSON.stringify(config, null, 2))
 
 const child = spawn(process.execPath, [path.join(ROOT, 'service', 'index.mjs')], {
   cwd: ROOT,
-  env: { ...process.env, POLARIS_CONFIG: configFile },
+  env: { ...process.env, POLARIS_CONFIG: configFile, POLARIS_SPEECH_KEY: 'smoke-speech-key' },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 })
@@ -209,6 +237,26 @@ try {
   const set2 = await api('/api/v1/settings', { token })
   check('settings 写入并读回', set1.json.settings?.assistantName === '测试助手' && set2.json.settings?.assistantName === '测试助手')
 
+  // ---- 语音回复（TTS + 音频文件消息） ----
+  const vSet = await api('/api/v1/settings', { method: 'PUT', token, body: { voiceReply: true } })
+  check('语音回复开关写入', vSet.json.settings?.voiceReply === true)
+  const sinceVoice = conn.events.length
+  const vSend = await api('/api/v1/session/message', { method: 'POST', token, body: { text: '<voice>喵～语音回复测试</voice>正文说明', clientMessageId: 'cm-v1-voice' } })
+  check('语音回复消息发送', vSend.json.ok === true, JSON.stringify(vSend.json))
+  const gotVoiceFile = await waitFor(() => conn.events.slice(sinceVoice).some((e) => e.type === 'file' && e.kind === 'audio'), 15000)
+  const voiceEv = conn.events.slice(sinceVoice).find((e) => e.type === 'file' && e.kind === 'audio') || {}
+  const voiceAssistant = conn.events.slice(sinceVoice).find((e) => e.type === 'assistant')
+  check('语音回复：文字只留标签外正文', gotVoiceFile && String(voiceAssistant?.text || '').includes('正文说明') && !String(voiceAssistant?.text || '').includes('<voice>') && !String(voiceAssistant?.text || '').includes('喵～语音回复测试'), JSON.stringify(voiceAssistant))
+  check('语音回复：WS file 事件（音频 + 媒体地址）', voiceEv.kind === 'audio' && String(voiceEv.fileName).startsWith('语音回复_') && String(voiceEv.url).includes('/api/v1/media/') && voiceEv.size === fakeWav.length, JSON.stringify(voiceEv))
+  check('语音回复：TTS 收到口语段与鉴权', ttsRequests.length >= 1 && ttsRequests[0].auth === 'Bearer smoke-speech-key' && ttsRequests[0].body.model === 'qwen-tts-smoke' && ttsRequests[0].body.input.voice === 'smoke-voice' && ttsRequests[0].body.input.text === '喵～语音回复测试', JSON.stringify(ttsRequests[0]))
+  const voiceDownload = await fetch(`${base}${voiceEv.url}`)
+  const voiceBytes = Buffer.from(await voiceDownload.arrayBuffer())
+  check('语音回复：音频文件可下载且内容一致', voiceDownload.status === 200 && voiceBytes.equals(fakeWav), `${voiceDownload.status} ${voiceBytes.length}`)
+  const curVoice = await api('/api/v1/session/current', { token })
+  const voiceMsg = (curVoice.json.messages || []).find((m) => m.role === 'bot' && Array.isArray(m.attachments) && m.attachments.some((a) => a.kind === 'audio'))
+  check('语音回复：会话历史含音频附件消息', !!voiceMsg && voiceMsg.attachments[0].fileName.startsWith('语音回复_') && voiceMsg.attachments[0].mediaId, JSON.stringify(voiceMsg))
+  await api('/api/v1/settings', { method: 'PUT', token, body: { voiceReply: false } })
+
   // ---- 模型与能力（设置） ----
   const modelCreate = await api('/api/v1/settings/models', { method: 'POST', token, body: { capability: 'chat', rawConfig: { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'sk-smoke-secret' }, model: 'smoke-llm' }, contextWindow: 200000 } })
   const mId = modelCreate.json.model?.id
@@ -390,6 +438,7 @@ try {
   child.kill('SIGTERM')
   await sleep(600)
   try { child.kill('SIGKILL') } catch {}
+  try { ttsServer.close() } catch {}
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
   console.log(`\n结果：${passed} passed, ${failed} failed`)
   if (failed) process.exitCode = 1

@@ -52,6 +52,17 @@ export const DEFAULT_CONFIG = Object.freeze({
     fallbackModels: [],
     stream: true,
   },
+  // 语音回复（TTS）：App 设置开启「语音回复」后把 <voice> 口语段合成为音频；API Key 只从 apiKeyEnv 环境变量读
+  speech: {
+    provider: 'aliyun',
+    baseUrl: 'https://dashscope.aliyuncs.com',
+    model: 'qwen-audio-3.1-tts-plus',
+    voice: 'longanlingxin_v3.1',
+    format: 'wav',
+    sampleRate: 24000,
+    apiKeyEnv: 'POLARIS_SPEECH_KEY',
+    timeoutMs: 120000,
+  },
   scheduler: {
     tickMs: 30000,
     timezone: 'Asia/Shanghai',

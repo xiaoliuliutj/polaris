@@ -40,27 +40,28 @@ export function mapSessionMessage(msg, { runSource = null } = {}) {
     ts: msg.timestamp || msg.ts || isoNow(),
     text: String(msg.text ?? ''),
   }
+  const mapAttachments = (items) => items.map((item) => {
+    const id = item.id || item.fileId || ''
+    return {
+      id,
+      mediaId: item.mediaId || item.fileId || id,
+      fileName: item.fileName || item.name || '附件',
+      mime: item.mime || '',
+      size: Number(item.size) || 0,
+      kind: item.kind || kindOfMime(item.mime),
+    }
+  })
   if (msg.type === 'user') {
     const out = { ...base, role: 'user' }
     const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
-    if (attachments.length) {
-      out.attachments = attachments.map((item) => {
-        const id = item.id || item.fileId || ''
-        return {
-          id,
-          mediaId: item.mediaId || item.fileId || id,
-          fileName: item.fileName || item.name || '附件',
-          mime: item.mime || '',
-          size: Number(item.size) || 0,
-          kind: item.kind || kindOfMime(item.mime),
-        }
-      })
-    }
+    if (attachments.length) out.attachments = mapAttachments(attachments)
     return out
   }
   if (msg.type === 'assistant') {
     const out = { ...base, role: 'bot' }
     if (runSource === 'cron') out.tag = 'cron'
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
+    if (attachments.length) out.attachments = mapAttachments(attachments)
     return out
   }
   if (msg.type === 'system') return { ...base, role: 'system' }
