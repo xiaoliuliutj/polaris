@@ -579,7 +579,7 @@
     { id: 'system', label: '系统', color: '#3987e5', ids: ['system_prompt'] },
     { id: 'messages', label: '历史', color: '#d95926', ids: ['messages'] },
     { id: 'tools', label: '工具', color: '#199e70', ids: ['system_tools', 'mcp_tools', 'mcp_instructions', 'custom_agents'] },
-    { id: 'memory', label: '记忆', color: '#9085e9', ids: ['memory_files', 'skills'] },
+    { id: 'memory', label: '长期记忆', color: '#9085e9', ids: ['memory_files', 'skills'] },
     { id: 'buffer', label: '预留', color: '#c98500', ids: ['autocompact_buffer', 'compact_buffer'] },
     { id: 'other', label: '其他', color: '#d55181', ids: [] },
   ]
@@ -652,12 +652,14 @@
       ? '已压缩：这里按压缩后的预估占用显示，下一轮回复后更新为精确统计'
       : ''
 
-    for (const group of visible) {
+    // 图例固定五类：系统 / 历史 / 工具 / 长期记忆 / 预留（0 也显示，和记忆系统对应）
+    for (const group of groups.filter(item => item.id !== 'other')) {
       const item = document.createElement('span')
-      item.className = 'context-legend-item'
+      item.className = 'context-legend-item' + (group.tokens > 0 ? '' : ' empty')
       const dot = document.createElement('span')
       dot.className = 'context-legend-dot'
       dot.style.background = group.color
+      if (group.tokens <= 0) dot.style.opacity = '0.45'
       const label = document.createElement('span')
       label.textContent = group.label
       item.appendChild(dot)
@@ -667,7 +669,7 @@
 
     const usedForBar = Math.max(total, summed)
     const free = Math.max(0, max - usedForBar)
-    const rows = [...visible]
+    const rows = groups.filter(item => item.id !== 'other')
     if (free > 0) rows.push({ id: 'free', label: '空闲', color: 'rgba(242,239,228,0.28)', tokens: free })
     for (const row of rows) {
       const rowEl = document.createElement('div')

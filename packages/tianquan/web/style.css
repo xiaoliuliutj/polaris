@@ -200,6 +200,7 @@ body { overflow: hidden; }
 }
 .persona-entry:hover { background: rgba(242, 239, 228, 0.22); }
 .persona-entry:focus-visible { outline: 2px solid #cfe6d8; outline-offset: 1px; }
+.context-legend-item.empty { opacity: 0.55; }
 .context-legend {
   flex: 1 1 auto;
   min-width: 0;

@@ -553,10 +553,11 @@ private fun ChatTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (contextData != null) {
-                contextData.visible.forEach { item ->
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(item.color))
+                contextData.legend.forEach { item ->
+                    val a = if (item.tokens > 0) 1f else 0.45f
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(item.color.copy(alpha = a)))
                     Spacer(Modifier.width(3.dp))
-                    Text(item.label, color = Color(0xFFD8E3DD), fontSize = 9.sp)
+                    Text(item.label, color = Color(0xFFD8E3DD).copy(alpha = a), fontSize = 9.sp, maxLines = 1)
                     Spacer(Modifier.width(6.dp))
                 }
             }
@@ -715,6 +716,7 @@ private data class ContextBarItem(val label: String, val color: Color, val token
 
 private data class ContextBarData(
     val visible: List<ContextBarItem>,
+    val legend: List<ContextBarItem>,
     val rows: List<ContextBarItem>,
     val maxTokens: Int,
     val totalTokens: Int,
@@ -728,7 +730,7 @@ private val CONTEXT_GROUP_SPECS = listOf(
     ContextGroupSpec("system", "系统", Color(0xFF3987E5), listOf("system_prompt")),
     ContextGroupSpec("messages", "历史", Color(0xFFD95926), listOf("messages")),
     ContextGroupSpec("tools", "工具", Color(0xFF199E70), listOf("system_tools", "mcp_tools", "mcp_instructions", "custom_agents")),
-    ContextGroupSpec("memory", "记忆", Color(0xFF9085E9), listOf("memory_files", "skills")),
+    ContextGroupSpec("memory", "长期记忆", Color(0xFF9085E9), listOf("memory_files", "skills")),
     ContextGroupSpec("buffer", "预留", Color(0xFFC98500), listOf("autocompact_buffer", "compact_buffer")),
     ContextGroupSpec("other", "其他", Color(0xFFD55181), emptyList()),
 )
@@ -756,16 +758,21 @@ private fun buildContextBar(context: JSONObject?): ContextBarData? {
         if (tokens > 0) ContextBarItem(spec.label, spec.color, tokens) else null
     }
     if (visible.isEmpty()) return null
+    // 图例固定显示五类：系统 / 历史 / 工具 / 长期记忆 / 预留（0 也显示，和记忆系统对应）
+    val legend = CONTEXT_GROUP_SPECS.filter { it.id != "other" }.map { spec ->
+        ContextBarItem(spec.label, spec.color, sums[spec.id] ?: 0)
+    }
     val maxTokens = context.optInt("maxTokens", 0).let { if (it > 0) it else context.optInt("rawMaxTokens", 0) }
     val used = maxOf(totalTokens, summed)
     val free = if (maxTokens > 0) maxOf(0, maxTokens - used) else 0
-    val rows = visible.toMutableList()
+    val rows = legend.toMutableList()
     if (free > 0) rows.add(ContextBarItem("空闲", Color(0xFFB8C2BC), free))
     val percentage = context.optInt("percentage", 0).let {
         if (it > 0) it else if (maxTokens > 0) Math.round(totalTokens * 100.0 / maxTokens).toInt() else 0
     }
     return ContextBarData(
         visible = visible,
+        legend = legend,
         rows = rows,
         maxTokens = maxTokens,
         totalTokens = totalTokens,
