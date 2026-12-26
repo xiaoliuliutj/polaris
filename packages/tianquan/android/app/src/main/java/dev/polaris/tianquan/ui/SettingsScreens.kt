@@ -36,13 +36,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.net.PolarisClient
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -75,6 +78,10 @@ fun SettingsScreen(
     var personaStatusSuffix by remember { mutableStateOf("") }
     var updateStatus by remember { mutableStateOf("") }
     var updateUrl by remember { mutableStateOf("") }
+    var pairingState by remember { mutableStateOf("") } // "" | pending | done
+    var pairingCode by remember { mutableStateOf("") }
+    var pairingMsg by remember { mutableStateOf("") }
+    var pairedDeviceId by remember { mutableStateOf(prefs.deviceId) }
 
     var editingNickname by remember { mutableStateOf(false) }
     var nicknameInput by remember { mutableStateOf("") }
@@ -103,6 +110,45 @@ fun SettingsScreen(
         }
     }
     LaunchedEffect(Unit) { loadAll() }
+
+    // 配对本机为执行设备：申请配对码 → 轮询状态 → 批准后保存设备令牌并立即连接 /ws/device
+    fun startPairing() {
+        scope.launch {
+            client.requestPairing()
+                .onSuccess { data ->
+                    pairingCode = data.optString("code")
+                    val pairId = data.optString("pairId")
+                    pairingState = "pending"
+                    pairingMsg = "等待控制端批准…"
+                    val deadline = System.currentTimeMillis() + data.optInt("expiresInSec", 300) * 1000L
+                    while (pairingState == "pending" && System.currentTimeMillis() < deadline) {
+                        delay(2000)
+                        val st = client.pairingStatus(pairId).getOrNull() ?: continue
+                        when (st.optString("status")) {
+                            "approved" -> {
+                                prefs.deviceId = st.optString("deviceId")
+                                prefs.deviceToken = st.optString("deviceToken")
+                                pairedDeviceId = prefs.deviceId
+                                pairingState = "done"
+                                pairingMsg = "配对成功，本机已作为执行设备上线"
+                                runCatching { (context.applicationContext as PolarisApplication).deviceClient.start() }
+                                return@launch
+                            }
+                            "expired", "consumed" -> {
+                                pairingState = ""
+                                showToast(context, "配对码已失效，请重新发起")
+                                return@launch
+                            }
+                        }
+                    }
+                    if (pairingState == "pending") {
+                        pairingState = ""
+                        showToast(context, "配对超时，请重新发起")
+                    }
+                }
+                .onFailure { showToast(context, "发起配对失败：${it.message ?: "未知错误"}") }
+        }
+    }
 
     fun openSystem(intent: Intent) {
         runCatching {
@@ -273,6 +319,34 @@ fun SettingsScreen(
             }
         }
 
+        /* 执行设备 */
+        Spacer(Modifier.height(20.dp))
+        SectionHead("执行设备", trailing = {
+            Text(if (pairedDeviceId.isNotBlank()) "已配对" else "未配对", fontSize = 12.sp, color = JarvisMuted)
+        })
+        HintText("配对本机为执行设备后，天枢可调用本机的 android.* 工具（定位 / 短信 / 闹钟 / 通知）。")
+        SettingsCard {
+            SettingRow("设备 ID", pairedDeviceId.ifBlank { "—" })
+        }
+        Spacer(Modifier.height(8.dp))
+        if (pairedDeviceId.isBlank()) {
+            GhostButton("配对本机为执行设备", onClick = { startPairing() }, modifier = Modifier.fillMaxWidth())
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("重新配对", onClick = {
+                    prefs.clearDevice()
+                    pairedDeviceId = ""
+                    startPairing()
+                }, modifier = Modifier.weight(1f))
+                GhostButton("解除配对", onClick = {
+                    runCatching { (context.applicationContext as PolarisApplication).deviceClient.stop() }
+                    prefs.clearDevice()
+                    pairedDeviceId = ""
+                    showToast(context, "已解除配对")
+                }, modifier = Modifier.weight(1f))
+            }
+        }
+
         /* Jarvis 工具 */
         Spacer(Modifier.height(20.dp))
         SectionHead("Jarvis 工具")
@@ -401,6 +475,40 @@ fun SettingsScreen(
                         onReconnect()
                     }
                 })
+            }
+        }
+    }
+
+    if (pairingState.isNotBlank()) {
+        JarvisDialog(title = "配对本机为执行设备", onDismiss = { if (pairingState != "pending") pairingState = "" }) {
+            if (pairingState == "pending") {
+                Text("配对码", fontSize = 12.sp, color = JarvisMuted)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    pairingCode,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 4.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = JarvisGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                HintText("在天枢控制端输入这个配对码批准：网页控制台 / CLI `node packages/tianquan/cli.mjs pair ${pairingCode}`")
+                HintText(pairingMsg)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    GhostButton("取消", onClick = { pairingState = "" })
+                }
+            } else {
+                Text(pairingMsg.ifBlank { "配对成功" }, fontSize = 14.sp, color = JarvisText)
+                Spacer(Modifier.height(8.dp))
+                HintText("设备 ID：$pairedDeviceId")
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    PrimaryButton("好的", onClick = { pairingState = "" })
+                }
             }
         }
     }
