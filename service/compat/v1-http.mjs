@@ -11,7 +11,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { personaFile, appDir, ensureUserDirs, usageDir } from '../core/paths.mjs'
-import { DEFAULT_SESSION_ID } from '../core/session-store.mjs'
 import { readAppRelease } from '../core/app-release.mjs'
 import {
   mapApproval,
@@ -386,9 +385,52 @@ export function createV1Handler(deps) {
       }
 
       // ---------- 会话 ----------
+      if (req.method === 'GET' && p === '/api/v1/sessions') {
+        const user = requireUser(req)
+        const current = sessions.getCurrentId(user.id)
+        const rows = sessions.list(user.id)
+          .map((s) => {
+            const messages = sessions.history(user.id, s.id, { limit: 0 })
+            const firstUser = messages.find((m) => m.type === 'user' && String(m.text || '').trim())
+            return {
+              sessionId: s.id,
+              name: s.name || s.id,
+              createdAt: s.createdAt || null,
+              lastActiveAt: s.lastActiveAt || null,
+              isCurrent: s.id === current,
+              messageCount: messages.length,
+              preview: firstUser ? shortText(firstUser.text, 40) : '',
+            }
+          })
+          .sort((a, b) => String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')))
+        return reply(200, { ok: true, current, sessions: rows })
+      }
+
+      if (req.method === 'POST' && p === '/api/v1/sessions') {
+        const user = requireUser(req)
+        const body = await readJsonBody(req)
+        const meta = sessions.create(user.id, { name: body.name })
+        return reply(200, {
+          ok: true,
+          sessionId: meta.id,
+          session: { sessionId: meta.id, name: meta.name, createdAt: meta.createdAt, lastActiveAt: meta.lastActiveAt, isCurrent: true },
+        })
+      }
+
+      const sessionSwitchMatch = req.method === 'POST' && p.match(/^\/api\/v1\/sessions\/([^/]+)\/switch$/)
+      if (sessionSwitchMatch) {
+        const user = requireUser(req)
+        const id = decodeURIComponent(sessionSwitchMatch[1])
+        const exists = sessions.list(user.id).some((s) => s.id === id)
+        if (!exists) return reply(404, { ok: false, error: '会话不存在' })
+        const meta = sessions.setCurrent(user.id, id)
+        if (!meta) return reply(404, { ok: false, error: '会话不存在' })
+        return reply(200, { ok: true, sessionId: id, session: { sessionId: id, name: meta.name } })
+      }
+
       if (req.method === 'GET' && p === '/api/v1/session/current') {
         const user = requireUser(req)
-        const sessionId = DEFAULT_SESSION_ID
+        const sessionId = sessions.getCurrentId(user.id)
         sessions.get(user.id, sessionId)
         const all = sessions.history(user.id, sessionId, { limit: 0 })
         const page = all.slice(-SESSION_PAGE)
@@ -412,12 +454,13 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const before = Number(url.searchParams.get('before') || 0)
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 120, 500))
-        const all = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+        const sessionId = sessions.getCurrentId(user.id)
+        const all = sessions.history(user.id, sessionId, { limit: 0 })
         const older = before > 0 ? all.filter((m) => m.seq < before) : all
         const page = older.slice(-limit)
         const cache = new Map()
         return reply(200, {
-          sessionId: DEFAULT_SESSION_ID,
+          sessionId,
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           oldestSeq: page.length ? page[0].seq : (before || 0),
           hasMore: older.length > page.length,
@@ -428,14 +471,15 @@ export function createV1Handler(deps) {
         const user = requireUser(req)
         const after = Number(url.searchParams.get('after') || 0)
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 200, 500))
-        const all = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+        const sessionId = sessions.getCurrentId(user.id)
+        const all = sessions.history(user.id, sessionId, { limit: 0 })
         const fresh = all.filter((m) => m.seq > after)
         const page = fresh.slice(0, limit)
         const cache = new Map()
         return reply(200, {
           ok: true,
-          session: { sessionId: DEFAULT_SESSION_ID },
-          sessionId: DEFAULT_SESSION_ID,
+          session: { sessionId },
+          sessionId,
           messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
           cursor: page.length ? page[page.length - 1].seq : after,
           unread: 0,
@@ -450,8 +494,9 @@ export function createV1Handler(deps) {
         const attachmentIds = Array.isArray(body.attachmentIds) ? body.attachmentIds : []
         if (!text.trim() && !attachmentIds.length) return reply(400, { ok: false, error: '消息不能为空' })
         const clientMessageId = body.clientMessageId ? String(body.clientMessageId) : null
+        const sessionId = sessions.getCurrentId(user.id)
         if (clientMessageId) {
-          const existing = sessions.history(user.id, DEFAULT_SESSION_ID, { limit: 0 })
+          const existing = sessions.history(user.id, sessionId, { limit: 0 })
             .find((m) => m.messageId === clientMessageId)
           if (existing) return reply(200, { ok: true, deduped: true })
         }
@@ -468,7 +513,7 @@ export function createV1Handler(deps) {
           }))
         conversation.runTurn({
           userId: user.id,
-          sessionId: DEFAULT_SESSION_ID,
+          sessionId,
           text,
           messageId: clientMessageId,
           channel: 'app',
@@ -487,7 +532,7 @@ export function createV1Handler(deps) {
 
       if (req.method === 'POST' && p === '/api/v1/session/compact') {
         const user = requireUser(req)
-        const result = await conversation.compactSession(user.id, DEFAULT_SESSION_ID)
+        const result = await conversation.compactSession(user.id, sessions.getCurrentId(user.id))
         if (!result.ok) return reply(400, { ok: false, error: result.error || '压缩失败' })
         const { ok: _ok, ...rest } = result
         return reply(200, { ok: true, ...rest })
@@ -500,7 +545,7 @@ export function createV1Handler(deps) {
 
       if (req.method === 'GET' && p === '/api/v1/context') {
         const user = requireUser(req)
-        return reply(200, { ok: true, context: contextStore.read(user.id, DEFAULT_SESSION_ID) })
+        return reply(200, { ok: true, context: contextStore.read(user.id, sessions.getCurrentId(user.id)) })
       }
 
       // ---------- 附件上传 / 媒体 ----------

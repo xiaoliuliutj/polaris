@@ -175,6 +175,29 @@ try {
   const read = await api('/api/v1/read', { method: 'POST', token, body: {} })
   check('read ok', read.json.ok === true)
 
+  // ---- 多会话 ----
+  const sess0 = await api('/api/v1/sessions', { token })
+  check('v1 会话列表初始含默认会话', sess0.json.current === 'default' && sess0.json.sessions?.some((s) => s.sessionId === 'default' && s.isCurrent === true), JSON.stringify(sess0.json))
+  const sessNew = await api('/api/v1/sessions', { method: 'POST', token, body: { name: '第二会话' } })
+  const newSid = sessNew.json.sessionId
+  check('v1 新建会话并设为当前', sessNew.status === 200 && !!newSid && newSid !== 'default' && sessNew.json.session?.name === '第二会话', JSON.stringify(sessNew.json))
+  const curNew = await api('/api/v1/session/current', { token })
+  check('session/current 跟随新会话（空历史）', curNew.json.sessionId === newSid && (curNew.json.messages || []).length === 0, JSON.stringify({ sid: curNew.json.sessionId, n: curNew.json.messages?.length }))
+  const sentNew = await api('/api/v1/session/message', { method: 'POST', token, body: { text: '第二会话第一句', clientMessageId: 'cm-v1-s2' } })
+  const newReplied = await waitFor(async () => {
+    const r = await api('/api/v1/session/current', { token })
+    return (r.json.messages || []).some((m) => m.role === 'bot' && String(m.text).includes('第二会话第一句'))
+  }, 15000)
+  check('新会话消息只进新会话', sentNew.json.ok === true && newReplied)
+  const sessList = await api('/api/v1/sessions', { token })
+  check('会话列表含两个会话且当前为新会话', sessList.json.sessions?.length === 2 && sessList.json.sessions.find((s) => s.sessionId === newSid)?.isCurrent === true && sessList.json.sessions.find((s) => s.sessionId === 'default')?.isCurrent === false && sessList.json.sessions.find((s) => s.sessionId === newSid)?.preview?.includes('第二会话'), JSON.stringify(sessList.json))
+  const switched = await api('/api/v1/sessions/default/switch', { method: 'POST', token, body: {} })
+  check('v1 切回默认会话', switched.status === 200 && switched.json.sessionId === 'default', JSON.stringify(switched.json))
+  const curDefault = await api('/api/v1/session/current', { token })
+  check('切回默认会话历史保留', curDefault.json.sessionId === 'default' && (curDefault.json.messages || []).some((m) => String(m.text).includes('v1 冒烟 你好')), JSON.stringify({ sid: curDefault.json.sessionId, n: curDefault.json.messages?.length }))
+  const badSwitch = await api('/api/v1/sessions/not-exist/switch', { method: 'POST', token, body: {} })
+  check('切换不存在会话 404', badSwitch.status === 404, JSON.stringify(badSwitch.json))
+
   // ---- 人设 / 设置 / 账号 / 心情 / 设备 / 工具 ----
   const personaPut = await api('/api/v1/persona', { method: 'PUT', token, body: { persona: '测试人设 v1', statusStyle: 'cat', statusSuffix: '' } })
   const personaGet = await api('/api/v1/persona', { token })

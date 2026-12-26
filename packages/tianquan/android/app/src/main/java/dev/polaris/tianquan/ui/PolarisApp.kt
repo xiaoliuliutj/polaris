@@ -338,6 +338,13 @@ fun PolarisApp() {
             },
             contextInfo = contextInfo,
             onRefreshContext = { scope.launch { loadContext() } },
+            onSessionSwitched = {
+                scope.launch {
+                    unread = 0
+                    loadSession()
+                    loadContext()
+                }
+            },
             onAssistantNameChange = { assistantName = it },
             onApprovalDecision = { allow ->
                 val id = approval?.optString("id").orEmpty()

@@ -74,6 +74,7 @@ fun MainScreen(
     onRefresh: () -> Unit,
     contextInfo: JSONObject?,
     onRefreshContext: () -> Unit,
+    onSessionSwitched: () -> Unit,
     onAssistantNameChange: (String) -> Unit,
     onApprovalDecision: (Boolean) -> Unit,
     onReconnect: () -> Unit,
@@ -109,6 +110,7 @@ fun MainScreen(
                     onRefresh = onRefresh,
                     contextInfo = contextInfo,
                     onRefreshContext = onRefreshContext,
+                    onSessionSwitched = onSessionSwitched,
                     onOpenPersona = { showPersona = true },
                     onApprovalDecision = onApprovalDecision,
                 )

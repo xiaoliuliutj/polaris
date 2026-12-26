@@ -99,6 +99,7 @@ import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.net.PolarisClient
 import java.io.File
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -151,6 +152,7 @@ fun ChatScreen(
     onRefresh: () -> Unit,
     contextInfo: JSONObject?,
     onRefreshContext: () -> Unit,
+    onSessionSwitched: () -> Unit,
     onOpenPersona: () -> Unit,
     onApprovalDecision: (Boolean) -> Unit,
 ) {
@@ -307,6 +309,7 @@ fun ChatScreen(
             contextInfo = contextInfo,
             onRefresh = onRefresh,
             onRefreshContext = onRefreshContext,
+            onSessionSwitched = onSessionSwitched,
             onOpenPersona = onOpenPersona,
         )
         Column(
@@ -422,9 +425,11 @@ private fun ChatTopBar(
     contextInfo: JSONObject?,
     onRefresh: () -> Unit,
     onRefreshContext: () -> Unit,
+    onSessionSwitched: () -> Unit,
     onOpenPersona: () -> Unit,
 ) {
     var showContextDialog by remember { mutableStateOf(false) }
+    var showSessionsDialog by remember { mutableStateOf(false) }
     val contextData = remember(contextInfo) { buildContextBar(contextInfo) }
     Column(
         Modifier
@@ -460,6 +465,16 @@ private fun ChatTopBar(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val pillShape = RoundedCornerShape(999.dp)
+                Box(
+                    Modifier
+                        .clip(pillShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, Color(0x57F2EFE4), pillShape)
+                        .clickable { showSessionsDialog = true }
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text("会话", color = JarvisCream, fontSize = 9.sp)
+                }
                 Box(
                     Modifier
                         .size(24.dp)
@@ -559,6 +574,132 @@ private fun ChatTopBar(
             onDismiss = { showContextDialog = false },
             onRefreshContext = onRefreshContext,
         )
+    }
+
+    if (showSessionsDialog) {
+        SessionsDialog(
+            client = client,
+            onDismiss = { showSessionsDialog = false },
+            onSwitched = {
+                showSessionsDialog = false
+                onSessionSwitched()
+            },
+        )
+    }
+}
+
+/* ---------------- 多会话 ---------------- */
+
+@Composable
+private fun SessionsDialog(
+    client: PolarisClient,
+    onDismiss: () -> Unit,
+    onSwitched: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sessions by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var current by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        client.getJson("/api/v1/sessions")
+            .onSuccess {
+                sessions = it.optJSONArray("sessions")?.objects() ?: emptyList()
+                current = it.str("current")
+            }
+            .onFailure { showToast(context, "加载会话失败：${it.message}") }
+        loading = false
+    }
+
+    JarvisDialog(title = "会话", onDismiss = { if (!busy) onDismiss() }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            HintText("点一个会话切换；新会话从空历史开始")
+            Spacer(Modifier.weight(1f))
+            PrimaryButton(
+                text = "＋ 新会话",
+                enabled = !busy,
+                onClick = {
+                    if (busy) return@PrimaryButton
+                    busy = true
+                    scope.launch {
+                        client.postJson("/api/v1/sessions", JSONObject())
+                            .onSuccess {
+                                busy = false
+                                onSwitched()
+                            }
+                            .onFailure {
+                                busy = false
+                                showToast(context, "新建会话失败：${it.message ?: "未知错误"}")
+                            }
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (loading) {
+            EmptyNote("加载中…")
+        } else if (sessions.isEmpty()) {
+            EmptyNote("还没有会话")
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                sessions.forEach { item ->
+                    val id = item.str("sessionId")
+                    val isCurrent = id == current
+                    val shape = RoundedCornerShape(10.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(if (isCurrent) Color(0xFFEAF3EE) else JarvisCard)
+                            .border(1.dp, if (isCurrent) JarvisGreenSoft else JarvisLine, shape)
+                            .clickable(enabled = !busy) {
+                                if (busy) return@clickable
+                                if (isCurrent) {
+                                    onDismiss()
+                                    return@clickable
+                                }
+                                busy = true
+                                scope.launch {
+                                    client.postJson("/api/v1/sessions/${URLEncoder.encode(id, "UTF-8")}/switch")
+                                        .onSuccess {
+                                            busy = false
+                                            onSwitched()
+                                        }
+                                        .onFailure {
+                                            busy = false
+                                            showToast(context, "切换失败：${it.message ?: "未知错误"}")
+                                        }
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.str("name").ifBlank { "会话" },
+                                fontSize = 12.5.sp,
+                                color = JarvisText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val preview = item.str("preview")
+                            if (preview.isNotBlank()) {
+                                Text(preview, fontSize = 10.5.sp, color = JarvisMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            val last = item.str("lastActiveAt")
+                            if (last.isNotBlank()) {
+                                Text("最近：${formatTaskTime(last)}", fontSize = 10.5.sp, color = JarvisMuted)
+                            }
+                        }
+                        if (isCurrent) {
+                            Text("当前", fontSize = 11.sp, color = JarvisGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
