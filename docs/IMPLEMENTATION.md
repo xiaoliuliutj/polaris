@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新；2026-12-26 App v1 适配）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -29,7 +29,8 @@
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
-| 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent |
+| 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；上传保留 Content-Type，媒体接口支持 Range |
+| 多模态 | ✅ 可用 | 入站图片理解 / 语音转写自动进对话；出站 `image.generate` / `speech.generate` / `video.generate` 工具生成图片·语音·视频并作为附件消息发给用户（WS `file` 事件） |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
 | App v1 适配（`/app/`） | ✅ 可用 | 拷自 Jarvis App 的前端（`packages/tianquan/web`）；`service/compat/` 提供 `/api/v1/*` 与 `/ws` 适配，登录/会话/流式回复/审批/日程/定时/用量/附件 |
@@ -79,7 +80,10 @@ polaris/
 │     ├─ delivery-store.mjs    # 投递队列
 │     ├─ scheduler.mjs         # 调度 tick
 │     ├─ approvals.mjs         # 工具审批
-│     ├─ files.mjs             # 文件收发
+│     ├─ files.mjs             # 文件收发（上传 / 生成媒体保存）
+│     ├─ media-type.mjs        # 扩展名/MIME → mime 与附件 kind
+│     ├─ speech.mjs            # 语音回复（TTS 合成、<voice> 拆分）
+│     ├─ multimodal.mjs        # 图片理解 / 语音转写 / 图片生成 / 视频生成（阿里云百炼）
 │     ├─ usage-store.mjs       # 用量记账
 │     ├─ prompt.mjs            # 系统提示组装
 │     ├─ agent-sdk.mjs         # Claude Code SDK Agent（默认引擎）
@@ -172,11 +176,13 @@ await client.stream({ system, messages, tools, signal, onDelta })
 registry.schemas()                  // 给模型的工具定义
 registry.hints(userId)              // 给提示词的简短说明
 registry.execute(name, args, ctx)   // → { ok, data }
-// ctx: { userId, sessionId, sourceDevice, messageId, runId }
+// ctx: { userId, sessionId, sourceDevice, messageId, runId, media }
+// media：本轮工具生成媒体的收集数组（attachment 对象），回合结束后由 conversation._deliverGeneratedMedia 落盘并推送
 ```
 
 - local 工具：直接 handler
 - device 工具：`DEVICE_TOOLS` 登记 schema；`localExec` 支持的同名能力本地优先，显式 `device` 参数才走 `DeviceManager.call`
+- 多模态生成工具（local）：`image.generate`（文生图/图生图，ownerOnly）、`video.generate`（Wan 3.0 异步任务）、`speech.generate`（TTS）；生成结果存文件库并登记到 `ctx.media`，回合结束后以附件消息发给用户
 - 新增工具：登记 schema +（local handler / device 能力名）
 
 ### 3.3 设备路由（service/core/devices.mjs）
@@ -319,8 +325,9 @@ approvals.listApprovedTools(userId)
 ### 3.10 文件 / 用量
 
 ```js
-files.saveInbound(userId, { name, buffer })
-files.saveOutbound(userId, { name, buffer })
+files.saveInbound(userId, { name, buffer, mime })
+files.saveOutbound(userId, { name, buffer, mime })
+files.saveGenerated(userId, { name, buffer, mime })   // 服务端生成的媒体，不受上传大小上限约束
 files.get/list/archiveOutbound/cleanup
 usageStore.record(userId, { runId, messageId, model, usage })
 usageStore.summary(userId, { month })
@@ -479,10 +486,11 @@ v1 的失败响应是 `{ ok:false, error:<文案> }`（前端直接显示 `error
 **WS `/ws?token=<token>&device=<deviceId>`**（浏览器 WS 不能带 header，token 放 query；无效 token 以 4401 关闭）
 
 - 服务端 → 客户端：`hello {clientId, owner}`、`turn_status {state: thinking|tool|writing|done, tool?, since?}`、
-  `approval_request {approval}`、`assistant {id, text, timestamp, tag?, cronSummary?}`、`error {text}`
+  `approval_request {approval}`、`assistant {id, text, timestamp, tag?, cronSummary?}`、`error {text}`、
+  `file {id, fileName, mime, kind, isImage, size, url, timestamp}`（语音回复 / 工具生成的图片·语音·视频）
 - 客户端 → 服务端：`ping` → `pong`；发消息、审批决策走 REST
 - 实现：进程内 `events.on(userId)` 订阅 EventHub（不注册进 `clients`，不影响原生 `delivery` 投递语义），
-  把 `turn.started/tool.call/tool.result/text.delta/approval.request/turn.finished/turn.failed` 翻成上面的 v1 事件；
+  把 `turn.started/tool.call/tool.result/text.delta/approval.request/turn.finished/turn.failed/voice.reply/media.delivered` 翻成上面的 v1 事件；
   `turn.finished` 的助手消息以 `assistant` 整段下发（v1 前端不做 delta 渲染）
 
 **REST `/api/v1/*` 路由**
@@ -497,7 +505,7 @@ v1 的失败响应是 `{ ok:false, error:<文案> }`（前端直接显示 `error
 | POST | `/api/v1/session/message` | `{text, attachmentIds, clientMessageId}` → `conversation.runTurn`（`clientMessageId` 作 `messageId` 幂等） |
 | POST | `/api/v1/session/interrupt` | 打断当前用户进行中的回合（无进行中 → 409） |
 | POST | `/api/v1/session/compact` `/api/v1/read`、GET `/api/v1/context` | 压缩明确报不支持；已读 no-op；上下文返回 `null` |
-| POST | `/api/v1/upload`、GET `/api/v1/media/:id`、`/api/file/:id`、`/api/v1/file/:id/preview` | 附件上传（`X-File-Name`）与媒体读取（header 或 query token） |
+| POST | `/api/v1/upload`、GET `/api/v1/media/:id`、`/api/file/:id`、`/api/v1/file/:id/preview` | 附件上传（`X-File-Name`；保留 `Content-Type`，缺失/octet-stream 按扩展名推断）与媒体读取（header 或 query token；支持 Range 206） |
 | GET/PUT | `/api/v1/settings`、GET/PUT `/api/v1/persona`、GET `/api/v1/mood`、GET `/api/v1/devices`、GET `/api/v1/app/version` | 设置/人设读写同 core 文件；心情中性值；设备并入配对表与在线表 |
 | GET | `/api/v1/admin/approvals`、POST `/api/v1/admin/approvals/:id/decide` | 待审批列表与决策（`decision: allow|deny`） |
 | GET | `/api/v1/tasks`、POST `/api/v1/schedules`、PUT/DELETE `/api/v1/schedules/:id`、POST `/api/v1/crons`、PUT/DELETE `/api/v1/crons/:id`、GET `/api/v1/crons/:id/archive` | 应用页：日程与定时任务（v1 的 `{hour,minute}` / `{dayOfWeek,hour,minute}` 映射到 Polaris 的 daily/weekly/every；`at`/`idleHours`/`dayOfMonth` 明确报不支持） |
@@ -730,6 +738,18 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 多模态全链路（入站图片/语音解析 + 出站图片/语音/视频生成）
+
+- 新增 `service/core/media-type.mjs`：`mimeOfName` / `kindOfMime` / `kindOfFile` 统一扩展名与 MIME 判定；`files.mjs` 扩展音频/视频 MIME、支持上传 `mime` 覆盖与 `saveGenerated`（服务端生成媒体不受上传大小上限约束）
+- `/api/v1/upload`：保留请求 `Content-Type`（Android 语音 m4a → `audio/mp4`），缺失/octet-stream 按扩展名推断；`/api/v1/session/message` 附件 kind 用 `kindOfFile(entry.mime, entry.name)` 判定
+- `/api/v1/media/:id` 等媒体读取支持 `Range`（206 + `Content-Range` + `Accept-Ranges`），视频/音频可拖动进度
+- 对话入站附件说明带「文件ID」（供模型图生图引用），视频附件给模型一句「暂未接入视频理解」说明；kind 以 MIME 为准、文件名兜底（旧上传记录同样可转写）
+- 工具注册表新增多模态生成工具：`image.generate`（文生图/图生图，ownerOnly）、`video.generate`（Wan 3.0 异步任务轮询）、`speech.generate`（TTS）；生成文件存入文件库并登记 `ctx.media`
+- `conversation.mjs` 两套引擎（custom / SDK）在回合结束调用 `_deliverGeneratedMedia`：每条媒体落一条带附件的助手消息并推 `media.delivered`；v1-ws 把它与 `voice.reply` 统一转成 `file` 事件（带 `mime` / `kind` / `isImage`）
+- Prompt 增加「多模态」段（有生成工具时提示直接调用，不用 file.write）；mock 适配器支持 `image.generate` / `video.generate` 入参、`hasToolResult` 只看本轮工具结果
+- 安卓 0.1.18：`file` 事件支持图片/语音/视频附件（读 `mime`），新增 `VideoBubble` + `VideoPlayerDialog`（下载到缓存后弹窗播放）
+- 冒烟：`smoke:multimodal` 扩到 32 项；`smoke:app-v1` 扩到 122 项（新增入站图片/语音端到端、出站图片/语音/视频端到端、Range、历史附件消息）
 
 ### 2026-12-26 多模态能力接入（D1 第一步：入站图片理解 / 语音转写）
 

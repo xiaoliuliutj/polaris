@@ -18,9 +18,9 @@ import {
   mapSchedule,
   mapSessionMessage,
   shortText,
-  kindOfMime,
   polarisCronSchedule,
 } from './v1-shared.mjs'
+import { kindOfFile, mimeOfName } from '../core/media-type.mjs'
 
 const SESSION_PAGE = 80
 const MILLION = 1_000_000
@@ -510,7 +510,7 @@ export function createV1Handler(deps) {
             fileName: entry.name,
             mime: entry.mime,
             size: entry.size,
-            kind: kindOfMime(entry.mime),
+            kind: kindOfFile(entry.mime, entry.name),
           }))
         conversation.runTurn({
           userId: user.id,
@@ -557,7 +557,12 @@ export function createV1Handler(deps) {
         const rawName = req.headers['x-file-name']
           ? decodeURIComponent(String(req.headers['x-file-name']))
           : `upload-${Date.now()}.bin`
-        const entry = files.saveInbound(user.id, { name: rawName, buffer, kind: 'inbox' })
+        // 优先用上传请求声明的 Content-Type（App 端语音是 audio/mp4 等）；缺失或 octet-stream 时按扩展名推断
+        const headerMime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+        const declaredMime = headerMime && headerMime !== 'application/octet-stream'
+          ? headerMime
+          : mimeOfName(rawName)
+        const entry = files.saveInbound(user.id, { name: rawName, buffer, kind: 'inbox', mime: declaredMime })
         const token = bearerToken(req)
         return reply(200, {
           id: entry.id,
@@ -582,11 +587,42 @@ export function createV1Handler(deps) {
         const user = requireUserAny(req, url)
         const entry = files.get(user.id, decodeURIComponent(mediaMatch[1]))
         if (!entry) return reply(404, { ok: false, error: '文件不存在' })
-        res.writeHead(200, {
+        const size = Number(entry.size) || fs.statSync(entry.path).size
+        const baseHeaders = {
           'content-type': entry.mime,
-          'content-length': entry.size,
+          'accept-ranges': 'bytes',
           'cache-control': 'private, max-age=3600',
-        })
+        }
+        // 视频 / 音频播放器会带 Range 请求：支持字节范围，网页与系统播放器才能拖动进度
+        const rangeRaw = req.headers.range
+        const range = typeof rangeRaw === 'string' ? /^bytes=(\d*)-(\d*)$/i.exec(rangeRaw.trim()) : null
+        if (range) {
+          const startRaw = range[1]
+          const endRaw = range[2]
+          let start
+          let end
+          if (startRaw === '' && endRaw !== '') {
+            const suffix = Number(endRaw)
+            start = Math.max(0, size - suffix)
+            end = size - 1
+          } else {
+            start = Number(startRaw || 0)
+            end = endRaw !== '' ? Math.min(Number(endRaw), size - 1) : size - 1
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+            res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${size}` })
+            res.end()
+            return true
+          }
+          res.writeHead(206, {
+            ...baseHeaders,
+            'content-length': end - start + 1,
+            'content-range': `bytes ${start}-${end}/${size}`,
+          })
+          fs.createReadStream(entry.path, { start, end }).pipe(res)
+          return true
+        }
+        res.writeHead(200, { ...baseHeaders, 'content-length': size })
         fs.createReadStream(entry.path).pipe(res)
         return true
       }

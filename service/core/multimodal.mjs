@@ -48,7 +48,7 @@ function capabilitySettings(config, capability) {
     baseUrl: String(raw.baseUrl || '').replace(/\/+$/, ''),
     model: String(raw.model || ''),
     voice: String(raw.voice || ''),
-    timeoutMs: Number(raw.timeoutMs) || 120000,
+    timeoutMs: Number(raw.timeoutMs) || 0,
     apiKey: apiKeyEnv ? (process.env[apiKeyEnv] || '') : '',
   }
 }
@@ -132,7 +132,7 @@ export async function understandImage(config, {
       max_tokens: maxTokens,
       temperature,
     },
-    timeoutMs: timeoutMs || s.timeoutMs,
+    timeoutMs: timeoutMs || s.timeoutMs || 120000,
   })
   const text = joinContentText(data?.choices?.[0]?.message?.content).trim()
   if (!text) throw new Error('图片理解返回内容为空')
@@ -175,7 +175,7 @@ export async function transcribeAudio(config, {
       input: { messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: dataUri } }] }] },
       parameters: { format },
     },
-    timeoutMs: timeoutMs || s.timeoutMs,
+    timeoutMs: timeoutMs || s.timeoutMs || 120000,
   })
   const text = data?.output?.text
     ?? data?.text
@@ -221,7 +221,7 @@ export async function generateImage(config, {
       input: { messages: [{ role: 'user', content }] },
       parameters,
     },
-    timeoutMs: timeoutMs || 240000,
+    timeoutMs: timeoutMs || s.timeoutMs || 300000,
   })
   const parts = data?.output?.choices?.[0]?.message?.content || []
   const imagePart = Array.isArray(parts) ? parts.find((p) => p?.image || p?.image_url?.url) : null

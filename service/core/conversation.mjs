@@ -20,6 +20,7 @@ import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DE
 import { appDir } from './paths.mjs'
 import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
+import { kindOfFile } from './media-type.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -373,6 +374,7 @@ export class ConversationService {
 
   /**
    * 入站附件多模态预处理：图片 → 图片理解，语音 → 转写，拼成给模型看的文字说明。
+   * 附件 kind 以 MIME 为准、文件名兜底（旧上传记录 kind 可能是 file）。
    * 未配置对应能力或调用失败时不抛错，返回一句说明，由模型如实告知主人。
    */
   async _describeAttachments(userId, attachments, text = '') {
@@ -380,27 +382,30 @@ export class ConversationService {
     if (!list.length || !this.files) return ''
     const notes = []
     for (const att of list) {
-      const kind = String(att.kind || '')
-      if (kind !== 'image' && kind !== 'audio') continue
       const entry = this.files.get(userId, att.id || att.mediaId)
       if (!entry) continue
-      let buffer
-      try { buffer = fs.readFileSync(entry.path) } catch { continue }
       const name = att.fileName || entry.name || '附件'
       const mime = att.mime || entry.mime || ''
+      const declared = String(att.kind || '')
+      let kind = kindOfFile(mime, name)
+      if (kind === 'file' && ['image', 'audio', 'video'].includes(declared)) kind = declared
+      if (kind !== 'image' && kind !== 'audio' && kind !== 'video') continue
+      let buffer
+      try { buffer = fs.readFileSync(entry.path) } catch { continue }
+      const fileId = entry.id || att.id || att.mediaId || ''
       if (kind === 'image') {
         if (!isCapabilityConfigured(this.config, 'imageUnderstanding')) {
-          notes.push(`[用户发来图片「${name}」：服务端未配置图片理解能力，无法看到图片内容]`)
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}）：服务端未配置图片理解能力，无法看到图片内容]`)
           continue
         }
         try {
           const prompt = String(text || '').trim() || '请描述这张图片的内容。'
           const res = await understandImage(this.config, { buffer, mime, prompt })
-          notes.push(`[用户发来图片「${name}」，图片理解结果]\n${res.text}`)
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}），图片理解结果]\n${res.text}`)
         } catch (err) {
-          notes.push(`[用户发来图片「${name}」，图片理解失败：${err.message || err}]`)
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}），图片理解失败：${err.message || err}]`)
         }
-      } else {
+      } else if (kind === 'audio') {
         if (!isCapabilityConfigured(this.config, 'speechUnderstanding')) {
           notes.push(`[用户发来语音「${name}」：服务端未配置语音理解能力，无法转写语音内容]`)
           continue
@@ -411,9 +416,35 @@ export class ConversationService {
         } catch (err) {
           notes.push(`[用户发来语音「${name}」，语音转写失败：${err.message || err}]`)
         }
+      } else if (kind === 'video') {
+        notes.push(`[用户发来视频「${name}」（文件ID：${fileId}）：服务端暂未接入视频理解，无法看到视频画面]`)
       }
     }
     return notes.join('\n\n')
+  }
+
+  /**
+   * 工具生成的媒体（图片 / 语音 / 视频）发给用户：每条媒体单独落一条带附件的助手消息，并推 media.delivered。
+   * 与语音回复同构：历史里是附件消息，在线时 v1-ws 转成 file 事件让 App 直接展示。
+   */
+  async _deliverGeneratedMedia(userId, sessionId, mediaList, { runId = null } = {}) {
+    const items = Array.isArray(mediaList) ? mediaList : []
+    for (const att of items) {
+      if (!att || !att.id) continue
+      const message = this.sessions.append(userId, sessionId, {
+        type: 'assistant',
+        role: 'assistant',
+        text: '',
+        attachments: [att],
+        meta: { generatedMedia: true, runId },
+      })
+      this.emit(userId, 'media.delivered', {
+        sessionId,
+        messageId: message.id,
+        attachment: att,
+        timestamp: message.timestamp,
+      })
+    }
   }
 
   /**
@@ -464,6 +495,7 @@ export class ConversationService {
     const voiceReplyOn = this._voiceReplyEnabled(userId)
     const interactiveChannel = channel === 'app' || channel === 'client'
     let voiceText = ''
+    const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
 
     const userMessage = this.sessions.append(userId, sessionId, {
       type: 'user',
@@ -685,6 +717,7 @@ export class ConversationService {
                 defaultDeviceId: meta.defaultDeviceId || null,
                 messageId,
                 runId,
+                media: mediaOut,
               })
               this.runStore?.finishStep(userId, runId, toolStep?.stepId, {
                 status: 'ok',
@@ -789,6 +822,7 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      await this._deliverGeneratedMedia(userId, sessionId, mediaOut, { runId })
       if (interactiveChannel && voiceText) {
         await this._deliverVoiceReply(userId, sessionId, voiceText)
       }
@@ -876,6 +910,7 @@ export class ConversationService {
       const handoff = String(meta.handoff || '')
       const voiceReplyOn = this._voiceReplyEnabled(userId)
       const interactiveChannel = channel === 'app' || channel === 'client'
+      const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
@@ -907,6 +942,7 @@ export class ConversationService {
         runStore: this.runStore,
         sessions: this.sessions,
         emit: this.emit,
+        mediaOut,
         abortController: controller,
         drainInstructions: () => {
           const active = this.activeRuns.get(runId)
@@ -964,6 +1000,7 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      await this._deliverGeneratedMedia(userId, sessionId, mediaOut, { runId })
       if (interactiveChannel && voiceText) {
         await this._deliverVoiceReply(userId, sessionId, voiceText)
       }

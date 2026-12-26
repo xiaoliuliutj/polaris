@@ -39,6 +39,25 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
   // 每个 run 只发一次「整理回复中」，避免每个 delta 都刷状态
   const writingSent = new Set()
 
+  // 服务端发出的媒体消息（语音回复 / 工具生成的图片、语音、视频）→ App 的 file 事件
+  const sendFileEvent = (att, timestamp) => {
+    if (!att?.id) return
+    const kind = att.kind || (String(att.mime || '').startsWith('image/') ? 'image'
+      : String(att.mime || '').startsWith('video/') ? 'video'
+        : String(att.mime || '').startsWith('audio/') ? 'audio' : 'file')
+    send({
+      type: 'file',
+      id: att.id,
+      fileName: att.fileName || '文件',
+      mime: att.mime || '',
+      kind,
+      isImage: kind === 'image',
+      size: att.size || 0,
+      url: `/api/v1/media/${encodeURIComponent(att.id)}?token=${encodeURIComponent(token)}`,
+      timestamp: timestamp || new Date().toISOString(),
+    })
+  }
+
   const onEvent = (ev) => {
     if (!ev || !ev.type) return
     switch (ev.type) {
@@ -63,21 +82,10 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
       case 'context.updated':
         if (ev.context) send({ type: 'context', context: ev.context })
         break
-      case 'voice.reply': {
-        // 语音回复：照 Jarvis App 的 file 事件推一条音频文件消息（/app/ 前端直接渲染成语音条）
-        const att = ev.attachment
-        if (att?.id) {
-          send({
-            type: 'file',
-            id: att.id,
-            fileName: att.fileName || '语音回复.wav',
-            kind: att.kind || 'audio',
-            isImage: false,
-            size: att.size || 0,
-            url: `/api/v1/media/${encodeURIComponent(att.id)}?token=${encodeURIComponent(token)}`,
-            timestamp: ev.timestamp || new Date().toISOString(),
-          })
-        }
+      case 'voice.reply':
+      case 'media.delivered': {
+        // 语音回复 / 工具生成的图片·语音·视频：照 Jarvis App 的 file 事件推一条文件消息
+        sendFileEvent(ev.attachment, ev.timestamp)
         break
       }
       case 'turn.finished': {

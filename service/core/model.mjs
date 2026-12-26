@@ -100,8 +100,10 @@ function createMockAdapter(config) {
   const adapter = {
     id: 'mock',
     async complete({ messages }) {
-      const hasToolResult = messages.some((m) => m.role === 'tool')
-      const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+      const lastUserIndex = messages.map((m) => m.role).lastIndexOf('user')
+      const lastUser = lastUserIndex >= 0 ? messages[lastUserIndex] : null
+      // 只看本轮（最后一条用户消息之后）有没有工具结果；历史里旧回合的工具结果不影响本轮
+      const hasToolResult = lastUserIndex >= 0 && messages.slice(lastUserIndex + 1).some((m) => m.role === 'tool')
       const text = lastUser?.content || ''
       if (!hasToolResult && text.includes('[slow]')) {
         await new Promise((resolve) => setTimeout(resolve, 2000))
@@ -117,7 +119,9 @@ function createMockAdapter(config) {
               ? { name: 'note.md', content: value }
               : name === 'exec.run'
                 ? { cmd: value }
-                : { text: value }
+                : name === 'image.generate' || name === 'video.generate'
+                  ? { prompt: value }
+                  : { text: value }
         return {
           text: '',
           toolCalls: [{ id: newId('call'), name, args }],

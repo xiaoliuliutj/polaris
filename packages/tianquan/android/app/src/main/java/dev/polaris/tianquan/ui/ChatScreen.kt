@@ -8,6 +8,8 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -28,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,6 +97,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -956,6 +960,7 @@ private fun MessageBubble(
                                     .clickable { onOpenImage(att) },
                             )
                             "audio" -> AudioBubble(client = client, att = att, isUser = isUser, textColor = textColor)
+                            "video" -> VideoBubble(client = client, att = att, isUser = isUser, textColor = textColor)
                             else -> Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -1428,6 +1433,134 @@ private fun AudioBubble(client: PolarisClient, att: MessageAttachment, isUser: B
             fontSize = 12.sp,
             color = textColor,
         )
+    }
+}
+
+/** 视频附件（AI 生成的视频）：点按下载到缓存后在弹窗里播放 */
+@Composable
+private fun VideoBubble(client: PolarisClient, att: MessageAttachment, isUser: Boolean, textColor: Color) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var playPath by remember { mutableStateOf<String?>(null) }
+
+    fun open() {
+        if (loading) return
+        loading = true
+        failed = false
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { client.fetchMedia(att.mediaId).getOrNull() }
+            if (bytes == null || bytes.isEmpty()) {
+                loading = false
+                failed = true
+                showToast(context, "视频加载失败")
+                return@launch
+            }
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "video").apply { mkdirs() }
+                    val f = File(dir, "video_${att.mediaId}.mp4")
+                    f.writeBytes(bytes)
+                    f.absolutePath
+                }.getOrNull()
+            }
+            loading = false
+            if (path == null) {
+                failed = true
+                showToast(context, "视频保存失败")
+                return@launch
+            }
+            playPath = path
+        }
+    }
+
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (isUser) Color(0x1F123B2F) else JarvisCanvas)
+            .clickable { open() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (loading) "⏳" else "🎬", fontSize = 12.sp, color = textColor)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                when {
+                    loading -> "视频加载中…"
+                    failed -> "视频加载失败 · 点按重试"
+                    else -> "视频 · 点击播放"
+                },
+                fontSize = 12.sp,
+                color = textColor,
+            )
+        }
+        if (att.fileName.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                att.fileName,
+                fontSize = 10.5.sp,
+                color = JarvisMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 190.dp),
+            )
+        }
+    }
+    playPath?.let { path ->
+        VideoPlayerDialog(path = path) { playPath = null }
+    }
+}
+
+@Composable
+private fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
+    var videoView by remember { mutableStateOf<VideoView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { videoView?.stopPlayback() }
+        }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xE6000000)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setVideoPath(path)
+                            start()
+                            videoView = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "关闭",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x33FFFFFF))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 22.dp, vertical = 8.dp),
+                )
+            }
+        }
     }
 }
 

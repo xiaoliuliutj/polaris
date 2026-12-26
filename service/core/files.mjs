@@ -15,6 +15,7 @@ import {
 } from './paths.mjs'
 import { readJson, writeJson, ensureDir } from './json-store.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
+import { mimeOfName } from './media-type.mjs'
 
 const INBOX_KEEP_DAYS = 30
 const SENT_KEEP_DAYS = 30
@@ -30,24 +31,6 @@ export function sanitizeFileName(name) {
     .replace(/\s+/g, ' ')
     .trim()
   return (cleaned || 'file').slice(0, 100)
-}
-
-function mimeOf(name) {
-  const ext = path.extname(name).toLowerCase()
-  const map = {
-    '.txt': 'text/plain; charset=utf-8',
-    '.md': 'text/markdown; charset=utf-8',
-    '.json': 'application/json; charset=utf-8',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.pdf': 'application/pdf',
-    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  }
-  return map[ext] || 'application/octet-stream'
 }
 
 export class FileStore {
@@ -78,15 +61,17 @@ export class FileStore {
     const stored = `${Date.now()}-${id}-${safe}`
     const abs = path.join(dir, stored)
     fs.writeFileSync(abs, buffer)
+    const { mime: declaredMime, ...rest } = extra
+    const mime = String(declaredMime || '').trim() || mimeOfName(safe)
     const entry = {
       id,
       name: safe,
       box,
       size: buffer.length,
-      mime: mimeOf(safe),
+      mime,
       stored,
       createdAt: nowIso(),
-      ...extra,
+      ...rest,
     }
     const data = this._read(userId)
     data.items.push(entry)
@@ -94,15 +79,21 @@ export class FileStore {
     return entry
   }
 
-  saveInbound(userId, { name, buffer, kind = 'inbox', messageId = null } = {}) {
+  saveInbound(userId, { name, buffer, kind = 'inbox', messageId = null, mime = '' } = {}) {
     if (!Buffer.isBuffer(buffer)) throw new Error('buffer required')
     if (buffer.length > this.maxUploadMb * 1024 * 1024) throw new Error('FILE_TOO_LARGE')
-    return this._store(userId, 'inbox', name, buffer, { kind, messageId })
+    return this._store(userId, 'inbox', name, buffer, { kind, messageId, mime })
   }
 
-  saveOutbound(userId, { name, buffer, kind = 'outbox' } = {}) {
+  /** 服务端生成的媒体（图片 / 视频 / 语音）：不受上传大小上限约束，存入 inbox 供媒体接口读取 */
+  saveGenerated(userId, { name, buffer, kind = 'generated', mime = '' } = {}) {
     if (!Buffer.isBuffer(buffer)) throw new Error('buffer required')
-    return this._store(userId, 'outbox', name, buffer, { kind })
+    return this._store(userId, 'inbox', name, buffer, { kind, mime })
+  }
+
+  saveOutbound(userId, { name, buffer, kind = 'outbox', mime = '' } = {}) {
+    if (!Buffer.isBuffer(buffer)) throw new Error('buffer required')
+    return this._store(userId, 'outbox', name, buffer, { kind, mime })
   }
 
   get(userId, fileId) {
