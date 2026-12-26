@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,6 +117,9 @@ fun ChatScreen(
     moodSpecial: String,
     running: RunState?,
     approval: JSONObject?,
+    hasMore: Boolean,
+    loadingOlder: Boolean,
+    onLoadOlder: () -> Unit,
     onSend: (String) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: () -> Unit,
@@ -138,8 +142,21 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty()) runCatching { listState.animateScrollToItem(messages.lastIndex) }
+    // 只有末尾消息变化才滚到底；往前插入更早消息时不动位置
+    var scrolledOnce by remember { mutableStateOf(false) }
+    val lastMessage = messages.lastOrNull()
+    LaunchedEffect(lastMessage?.id, lastMessage?.text?.length) {
+        if (lastMessage != null) {
+            // 列表第 0 项是「加载更早」提示条，最后一条消息的下标 = messages.size
+            runCatching { listState.animateScrollToItem(messages.size) }
+            scrolledOnce = true
+        }
+    }
+    val atTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex <= 0 && listState.firstVisibleItemScrollOffset <= 2 }
+    }
+    LaunchedEffect(atTop, hasMore, loadingOlder, scrolledOnce) {
+        if (scrolledOnce && atTop && hasMore && !loadingOlder) onLoadOlder()
     }
 
     Column(
@@ -179,6 +196,20 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
+                        item(key = "older-hint") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    when {
+                                        loadingOlder -> "正在加载更早的消息…"
+                                        hasMore -> "上滑加载更早消息"
+                                        else -> "没有更多消息了"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = JarvisMuted.copy(alpha = if (loadingOlder || hasMore) 0.9f else 0.55f),
+                                    modifier = Modifier.padding(vertical = 2.dp),
+                                )
+                            }
+                        }
                         items(messages, key = { it.id }) { message ->
                             MessageBubble(message, onCopy = {
                                 clipboard.setText(AnnotatedString(message.text))
