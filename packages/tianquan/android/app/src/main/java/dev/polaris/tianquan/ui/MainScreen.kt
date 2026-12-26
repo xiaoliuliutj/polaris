@@ -4,11 +4,16 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -97,30 +102,52 @@ fun MainScreen(
                 "settings" -> SettingsScreen(client, prefs, onLogout)
             }
         }
-        NavigationBar(containerColor = Color.White) {
-            NavItem("会话", Icons.Default.Chat, tab == "chat") { tab = "chat" }
-            NavItem("应用", Icons.Default.Apps, tab == "apps") { tab = "apps"; subpage = null }
-            NavItem("用量", Icons.Default.BarChart, tab == "usage") { tab = "usage" }
-            NavItem("设置", Icons.Default.Settings, tab == "settings") { tab = "settings" }
+        BottomNav(tab) { selected ->
+            tab = selected
+            if (selected == "apps") subpage = null
+        }
+    }
+}
+
+@Composable
+private fun BottomNav(tab: String, onSelect: (String) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        Row(Modifier.fillMaxWidth().height(52.dp)) {
+            NavItem("会话", Icons.Default.Chat, tab == "chat") { onSelect("chat") }
+            NavItem("应用", Icons.Default.Apps, tab == "apps") { onSelect("apps") }
+            NavItem("用量", Icons.Default.BarChart, tab == "usage") { onSelect("usage") }
+            NavItem("设置", Icons.Default.Settings, tab == "settings") { onSelect("settings") }
         }
     }
 }
 
 @Composable
 private fun RowScope.NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
-    NavigationBarItem(
-        selected = selected,
-        onClick = onClick,
-        icon = { Icon(icon, contentDescription = label) },
-        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-        colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = JarvisGreen,
-            selectedTextColor = JarvisGreen,
-            indicatorColor = Color(0xFFDDEDE6),
-            unselectedIconColor = JarvisMuted,
-            unselectedTextColor = JarvisMuted,
-        ),
-    )
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (selected) JarvisGreen else JarvisMuted,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) JarvisGreen else JarvisMuted,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
