@@ -110,6 +110,24 @@ class PolarisClient(private val prefs: AppPrefs) {
             }
         }
 
+    suspend fun deleteJson(path: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url(prefs.serverUrl.trimEnd('/') + path)
+                .header("authorization", "Bearer ${prefs.token}")
+                .delete()
+                .build()
+            http.newCall(request).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                val json = JSONObject(text)
+                if (!res.isSuccessful || !json.optBoolean("ok")) {
+                    error(json.optJSONObject("error")?.optString("message") ?: "请求失败（HTTP ${res.code}）")
+                }
+                json.optJSONObject("data") ?: JSONObject()
+            }
+        }
+    }
+
     suspend fun requestPairing(): Result<JSONObject> = postJson(
         "/api/pair/init",
         JSONObject()

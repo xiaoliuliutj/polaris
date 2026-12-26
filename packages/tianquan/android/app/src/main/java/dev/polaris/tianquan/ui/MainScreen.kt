@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,19 +14,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -46,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.polaris.tianquan.PolarisApplication
@@ -72,29 +80,34 @@ fun MainScreen(
     onLogout: () -> Unit,
 ) {
     var tab by remember { mutableStateOf("chat") }
+    var subpage by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
             when (tab) {
                 "chat" -> ChatScreen(messages, connected, onSend, onLogout)
-                "tasks" -> TasksScreen(client)
-                "schedules" -> SchedulesScreen(client)
-                "approvals" -> ApprovalsScreen(client)
+                "apps" -> when (subpage) {
+                    "schedules" -> SchedulesScreen(client) { subpage = null }
+                    "cron" -> CronScreen(client) { subpage = null }
+                    "tasks" -> TasksScreen(client) { subpage = null }
+                    "approvals" -> ApprovalsScreen(client) { subpage = null }
+                    else -> AppsScreen { subpage = it }
+                }
+                "usage" -> UsageScreen(client)
                 "settings" -> SettingsScreen(client, prefs, onLogout)
             }
         }
         NavigationBar(containerColor = Color.White) {
             NavItem("会话", Icons.Default.Chat, tab == "chat") { tab = "chat" }
-            NavItem("任务", Icons.Default.TaskAlt, tab == "tasks") { tab = "tasks" }
-            NavItem("日程", Icons.Default.CalendarMonth, tab == "schedules") { tab = "schedules" }
-            NavItem("审批", Icons.Default.CheckCircle, tab == "approvals") { tab = "approvals" }
+            NavItem("应用", Icons.Default.Apps, tab == "apps") { tab = "apps"; subpage = null }
+            NavItem("用量", Icons.Default.BarChart, tab == "usage") { tab = "usage" }
             NavItem("设置", Icons.Default.Settings, tab == "settings") { tab = "settings" }
         }
     }
 }
 
 @Composable
-private fun RowScope.NavItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, onClick: () -> Unit) {
+private fun RowScope.NavItem(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
     NavigationBarItem(
         selected = selected,
         onClick = onClick,
@@ -112,14 +125,22 @@ private fun RowScope.NavItem(label: String, icon: androidx.compose.ui.graphics.v
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScreenScaffold(title: String, content: @Composable (Modifier) -> Unit) {
+private fun ScreenScaffold(title: String, onBack: (() -> Unit)? = null, content: @Composable (Modifier) -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(title) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
-                    titleContentColor = androidx.compose.ui.graphics.Color.White,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
                 ),
             )
         },
@@ -128,9 +149,198 @@ private fun ScreenScaffold(title: String, content: @Composable (Modifier) -> Uni
     }
 }
 
+/* ---------------- 应用 ---------------- */
+@Composable
+private fun AppsScreen(onOpen: (String) -> Unit) {
+    ScreenScaffold("应用") { modifier ->
+        Column(modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppTile("日程", "安排 · 提醒", Icons.Default.CalendarMonth, Modifier.weight(1f)) { onOpen("schedules") }
+                AppTile("定时任务", "自动执行", Icons.Default.Schedule, Modifier.weight(1f)) { onOpen("cron") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppTile("任务", "后台任务", Icons.Default.TaskAlt, Modifier.weight(1f)) { onOpen("tasks") }
+                AppTile("审批", "待我确认", Icons.Default.CheckCircle, Modifier.weight(1f)) { onOpen("approvals") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppTile(title: String, subtitle: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Card(modifier = modifier.clickable(onClick = onClick)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Icon(icon, contentDescription = null, tint = JarvisGreen, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = JarvisMuted)
+        }
+    }
+}
+
+/* ---------------- 用量 ---------------- */
+@Composable
+private fun UsageScreen(client: PolarisClient) {
+    var summary by remember { mutableStateOf<JSONObject?>(null) }
+    var error by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        client.getJson("/api/usage")
+            .onSuccess { summary = it }
+            .onFailure { error = it.message ?: "加载失败" }
+    }
+
+    ScreenScaffold("用量") { modifier ->
+        Column(modifier.fillMaxSize().padding(14.dp)) {
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            val total = summary?.optJSONObject("total")
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("本月用量 · ${summary?.optString("month") ?: "—"}", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                    UsageRow("回合", total?.optInt("turns") ?: 0)
+                    UsageRow("输入 tokens", total?.optInt("input") ?: 0)
+                    UsageRow("输出 tokens", total?.optInt("output") ?: 0)
+                    UsageRow("缓存读", total?.optInt("cacheRead") ?: 0)
+                    UsageRow("缓存写", total?.optInt("cacheWrite") ?: 0)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("最近记录", style = MaterialTheme.typography.titleSmall)
+            val records = summary?.optJSONArray("records")?.objects() ?: emptyList()
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(records) { row ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(row.optString("model"), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "入 ${row.optInt("input")} · 出 ${row.optInt("output")} · 缓存 ${row.optInt("cacheRead")}/${row.optInt("cacheWrite")} · ${row.optString("ts").take(16)}".replace("T", " "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisMuted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageRow(label: String, value: Int) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = JarvisMuted)
+        Text(value.toString(), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/* ---------------- 定时任务 ---------------- */
+@Composable
+private fun CronScreen(client: PolarisClient, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var jobs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var prompt by remember { mutableStateOf("") }
+    var hour by remember { mutableStateOf("8") }
+    var minute by remember { mutableStateOf("0") }
+    var error by remember { mutableStateOf("") }
+
+    fun load() {
+        scope.launch {
+            client.getJson("/api/cron")
+                .onSuccess { jobs = it.optJSONArray("jobs")?.objects() ?: emptyList() }
+                .onFailure { error = it.message ?: "加载失败" }
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    ScreenScaffold("定时任务", onBack) { modifier ->
+        Column(modifier.fillMaxSize().padding(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    placeholder = { Text("每天要 Polaris 做什么？") },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 3,
+                )
+                Spacer(Modifier.width(6.dp))
+                OutlinedTextField(
+                    value = hour,
+                    onValueChange = { hour = it },
+                    placeholder = { Text("时") },
+                    modifier = Modifier.width(60.dp),
+                    singleLine = true,
+                )
+                Spacer(Modifier.width(6.dp))
+                OutlinedTextField(
+                    value = minute,
+                    onValueChange = { minute = it },
+                    placeholder = { Text("分") },
+                    modifier = Modifier.width(60.dp),
+                    singleLine = true,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                enabled = prompt.isNotBlank(),
+                onClick = {
+                    val h = hour.trim().toIntOrNull()
+                    val m = minute.trim().toIntOrNull() ?: 0
+                    if (h == null || h !in 0..23 || m !in 0..59) {
+                        error = "时间要 0-23 时 / 0-59 分"
+                        return@Button
+                    }
+                    scope.launch {
+                        val schedule = JSONObject().put("type", "daily").put("hour", h).put("minute", m)
+                        client.postJson("/api/cron", JSONObject().put("prompt", prompt.trim()).put("schedule", schedule))
+                            .onSuccess { prompt = ""; error = ""; load() }
+                            .onFailure { error = it.message ?: "创建失败" }
+                    }
+                },
+            ) { Text("添加定时任务") }
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(jobs) { job ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(job.optString("prompt"), style = MaterialTheme.typography.bodyMedium)
+                                val s = job.optJSONObject("schedule")
+                                val desc = when (s?.optString("type")) {
+                                    "daily" -> "每天 %02d:%02d".format(s.optInt("hour"), s.optInt("minute"))
+                                    "weekly" -> "每周${s.optInt("dayOfWeek")} %02d:%02d".format(s.optInt("hour"), s.optInt("minute"))
+                                    "every" -> "每 ${s.optInt("minutes")} 分钟"
+                                    else -> s?.optString("type").orEmpty()
+                                }
+                                Text(
+                                    "$desc · ${if (job.optBoolean("enabled")) "启用" else "停用"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisMuted,
+                                )
+                            }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    client.deleteJson("/api/cron/${job.optString("id")}")
+                                    load()
+                                }
+                            }) { Text("删除") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* ---------------- 任务 ---------------- */
 @Composable
-private fun TasksScreen(client: PolarisClient) {
+private fun TasksScreen(client: PolarisClient, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var taskItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var prompt by remember { mutableStateOf("") }
@@ -145,7 +355,7 @@ private fun TasksScreen(client: PolarisClient) {
     }
     LaunchedEffect(Unit) { load() }
 
-    ScreenScaffold("任务") { modifier ->
+    ScreenScaffold("任务", onBack) { modifier ->
         Column(modifier.fillMaxSize().padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -206,7 +416,7 @@ private fun TaskCard(client: PolarisClient, task: JSONObject, refresh: () -> Uni
 
 /* ---------------- 日程 ---------------- */
 @Composable
-private fun SchedulesScreen(client: PolarisClient) {
+private fun SchedulesScreen(client: PolarisClient, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var scheduleItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var title by remember { mutableStateOf("") }
@@ -222,7 +432,7 @@ private fun SchedulesScreen(client: PolarisClient) {
     }
     LaunchedEffect(Unit) { load() }
 
-    ScreenScaffold("日程") { modifier ->
+    ScreenScaffold("日程", onBack) { modifier ->
         Column(modifier.fillMaxSize().padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -287,7 +497,7 @@ private fun SchedulesScreen(client: PolarisClient) {
 
 /* ---------------- 审批 ---------------- */
 @Composable
-private fun ApprovalsScreen(client: PolarisClient) {
+private fun ApprovalsScreen(client: PolarisClient, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var approvalItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember { mutableStateOf("") }
@@ -301,7 +511,7 @@ private fun ApprovalsScreen(client: PolarisClient) {
     }
     LaunchedEffect(Unit) { load() }
 
-    ScreenScaffold("审批") { modifier ->
+    ScreenScaffold("审批", onBack) { modifier ->
         Column(modifier.fillMaxSize().padding(14.dp)) {
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             if (approvalItems.isEmpty()) {
