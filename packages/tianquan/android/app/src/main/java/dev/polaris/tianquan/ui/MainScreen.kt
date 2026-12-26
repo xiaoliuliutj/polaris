@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +47,7 @@ import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.net.PolarisClient
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(
     client: PolarisClient,
@@ -70,6 +73,8 @@ fun MainScreen(
     var appsSub by remember { mutableStateOf<String?>(null) }
     var settingsSub by remember { mutableStateOf<String?>(null) }
     var showPersona by remember { mutableStateOf(false) }
+    // 输入法弹起时隐藏底部导航：否则导航栏占的高度被键盘盖住，输入栏和键盘之间会空出一条
+    val imeVisible = WindowInsets.isImeVisible
 
     SystemStatusBarStyle(darkIcons = tab != "chat")
 
@@ -116,10 +121,12 @@ fun MainScreen(
                 }
             }
         }
-        BottomNav(tab) { selected ->
-            tab = selected
-            if (selected == "apps") appsSub = null
-            if (selected == "settings") settingsSub = null
+        if (!imeVisible) {
+            BottomNav(tab) { selected ->
+                tab = selected
+                if (selected == "apps") appsSub = null
+                if (selected == "settings") settingsSub = null
+            }
         }
     }
 
