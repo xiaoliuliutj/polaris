@@ -140,7 +140,8 @@ fun ChatScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .background(JarvisGreen)
+            // 输入法弹起时 imePadding 会在底部留出等高的 padding；底色用画布色，避免出现一大块绿框
+            .background(JarvisCanvas)
             .imePadding(),
     ) {
         ChatTopBar(
@@ -419,12 +420,22 @@ private fun MessageBubble(message: ChatMessage) {
                     )
                 }
             }
-            Text(
-                text = message.text.ifBlank { "" },
-                color = if (isUser) JarvisUserText else JarvisText,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
-            )
+            val textColor = if (isUser) JarvisUserText else JarvisText
+            if (isUser) {
+                Text(
+                    text = message.text.ifBlank { "" },
+                    color = textColor,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                )
+            } else {
+                MarkdownText(
+                    text = message.text,
+                    color = textColor,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                )
+            }
         }
     }
 }
