@@ -8,12 +8,19 @@
  * 新增工具只在这里登记 schema + handler，不改 Agent 循环。
  */
 import fs from 'node:fs'
+import path from 'node:path'
 import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
 import { LOCAL_TOOL_NAMES } from './local-exec.mjs'
 import { readAppRelease } from './app-release.mjs'
-import { generateImage, generateVideo, isCapabilityConfigured } from './multimodal.mjs'
+import { generateImage, generateVideo, isCapabilityConfigured, understandImage } from './multimodal.mjs'
 import { synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
-import { kindOfFile } from './media-type.mjs'
+import { kindOfFile, mimeOfName } from './media-type.mjs'
+import { userDir } from './paths.mjs'
+import { queryWeather } from './weather.mjs'
+import { queryCnCalendar, queryFestival } from './calendar.mjs'
+import { notesAdd, notesRead, notesTaskDone } from './notes.mjs'
+import { handleAmap } from './amap.mjs'
+import { handleAbstractImage } from './abstract-image.mjs'
 import { stateEvent, stateSet, stateStatus, reloadStateDefinition } from './state.mjs'
 import { ACTIVITY_KEYS, ACTIVITY_TEXT, formatUserContextLine, updateUserContext } from './user-context.mjs'
 import { formatScheduleLine, formatDateTime, formatAdvance } from './schedule-store.mjs'
@@ -64,7 +71,7 @@ const DEVICE_PARAM = {
   device: { type: 'string', description: '可选：指定设备 ID；不填则自动路由' },
 }
 
-function deviceTool(name, description, properties = {}, required = []) {
+function deviceTool(name, description, properties = {}, required = [], options = {}) {
   return {
     name,
     description,
@@ -75,6 +82,7 @@ function deviceTool(name, description, properties = {}, required = []) {
       additionalProperties: true,
     },
     exec: 'device',
+    ...(options.ownerOnly ? { ownerOnly: true } : {}),
   }
 }
 
@@ -100,7 +108,66 @@ export const DEVICE_TOOLS = Object.freeze([
     timeoutMs: { type: 'number', description: '超时毫秒，默认 120000' },
   }, ['cmd']),
   deviceTool('android.app.update', '让已配对的 Android 手机下载并安装天权 App 新版本：手机先校验 sha256，再拉起系统安装界面确认；服务端需先发布新版本 APK'),
+  deviceTool('screenshot', '截取电脑屏幕（全屏 / 区域 / 按窗口标题模糊匹配），保存为图片直接发给用户（需天玑 PC 执行器在线）。返回 fileId 可用于 image_understand 查看截图内容。', {
+    mode: { type: 'string', enum: ['screen', 'region', 'window'], description: '截图模式：screen 全屏（默认）/ region 区域 / window 窗口' },
+    x: { type: 'number', description: 'region 模式：左上角 X 坐标' },
+    y: { type: 'number', description: 'region 模式：左上角 Y 坐标' },
+    width: { type: 'number', description: 'region 模式：宽度（像素）' },
+    height: { type: 'number', description: 'region 模式：高度（像素）' },
+    window: { type: 'string', description: 'window 模式：窗口标题关键词（模糊匹配）' },
+    bringToFront: { type: 'boolean', description: 'window 模式：截图前是否把窗口切到前台，默认 true' },
+    sendToUser: { type: 'boolean', description: '是否直接发给用户（默认 true）' },
+    fileName: { type: 'string', description: '可选：发送给用户的文件名' },
+  }, [], { ownerOnly: true }),
+  deviceTool('mouse_control', '模拟鼠标操作（仅主人）：position 读取当前位置 / move 移动 / click 点击（可双击）/ scroll 滚轮 / drag 拖拽；坐标是物理屏幕像素。操作电脑前先确认目标窗口。', {
+    action: { type: 'string', enum: ['position', 'move', 'click', 'scroll', 'drag'], description: '操作类型' },
+    x: { type: 'number', description: 'move/click/drag：X 坐标' },
+    y: { type: 'number', description: 'move/click/drag：Y 坐标' },
+    button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'click/drag：鼠标键，默认 left' },
+    double: { type: 'boolean', description: 'click：是否双击' },
+    direction: { type: 'string', enum: ['up', 'down'], description: 'scroll：滚动方向，默认 up' },
+    amount: { type: 'integer', description: 'scroll：滚动格数，默认 3' },
+    toX: { type: 'number', description: 'drag：终点 X 坐标' },
+    toY: { type: 'number', description: 'drag：终点 Y 坐标' },
+    window: { type: 'string', description: '可选：操作前先把标题匹配的窗口切到前台' },
+  }, ['action'], { ownerOnly: true }),
+  deviceTool('keyboard_control', '模拟键盘操作（仅主人）：type 输入文本（支持中文）/ press 按组合键（如 ctrl+c、enter、alt+tab，可重复）；可先聚焦指定窗口。', {
+    action: { type: 'string', enum: ['type', 'press'], description: '操作类型' },
+    text: { type: 'string', description: 'type：要输入的文本（最多 4000 字）' },
+    keys: { type: 'string', description: 'press：组合键，例如 ctrl+c、ctrl+shift+s、enter、f5、alt+tab' },
+    repeat: { type: 'integer', description: 'press：重复次数，默认 1' },
+    intervalMs: { type: 'integer', description: 'press：每次重复的间隔毫秒数' },
+    window: { type: 'string', description: '可选：操作前先把标题匹配的窗口切到前台' },
+  }, ['action'], { ownerOnly: true }),
+  deviceTool('input_session', '键鼠控制会话（仅主人）：start 进入快速控制模式（后续键鼠操作毫秒级）；stop 结束；status 查询。', {
+    action: { type: 'string', enum: ['start', 'stop', 'status'], description: 'start / stop / status' },
+  }, ['action'], { ownerOnly: true }),
+  deviceTool('browser_control', '无感浏览器控制（Playwright 无头浏览器，不弹窗口、不抢键鼠；网页操作优先用它，需天玑 PC 执行器在线）。action：open(url)；click(selector/text/role+name)；fill(selector+value)；type(text)；press(key)；text/html/title/url；eval(code)；wait(selector 或 ms)；shot(path/full，截图会直接发给用户)；tabs；newtab(url)；close。', {
+    action: { type: 'string', enum: ['open', 'click', 'fill', 'type', 'press', 'text', 'html', 'title', 'url', 'shot', 'eval', 'wait', 'tabs', 'newtab', 'close'], description: '操作类型' },
+    url: { type: 'string', description: 'open/newtab 的目标网址' },
+    selector: { type: 'string', description: 'click/fill/wait 的 CSS 选择器' },
+    text: { type: 'string', description: 'click 按可见文字匹配；type 要输入的文字' },
+    role: { type: 'string', description: 'click 的 ARIA role（配合 name）' },
+    name: { type: 'string', description: 'click getByRole 的可访问名称' },
+    value: { type: 'string', description: 'fill 填写的内容' },
+    key: { type: 'string', description: 'press 按键，如 Enter / Control+A' },
+    code: { type: 'string', description: 'eval 在页面执行的 JS' },
+    path: { type: 'string', description: 'shot 截图保存路径（可选）' },
+    full: { type: 'boolean', description: 'shot 是否整页截图' },
+    ms: { type: 'number', description: 'wait 等待毫秒数' },
+    timeout: { type: 'number', description: '超时毫秒数' },
+    delay: { type: 'number', description: 'type 打字间隔毫秒' },
+  }, ['action'], { ownerOnly: true }),
 ])
+
+// 这些设备工具需要更长超时（截屏 / 浏览器操作 / 键鼠模拟）
+const DEVICE_TOOL_TIMEOUTS = {
+  screenshot: 30000,
+  mouse_control: 30000,
+  keyboard_control: 30000,
+  input_session: 25000,
+  browser_control: 90000,
+}
 
 export class ToolRegistry {
   constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null }) {
@@ -118,6 +185,7 @@ export class ToolRegistry {
     this._registerMultimodalTools()
     this._registerStateTools()
     this._registerMetaTools()
+    this._registerExtendedTools()
   }
 
   /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
@@ -701,7 +769,7 @@ export class ToolRegistry {
         name: def.name,
         description: def.description,
         provider: 'device',
-        access: 'all',
+        access: def.ownerOnly ? 'owner' : 'all',
         approval: false,
       })
     }
@@ -740,6 +808,7 @@ export class ToolRegistry {
       .filter((t) => this._enabledForUser(userId, t.name, true))
       .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))
     const device = DEVICE_TOOLS
+      .filter((t) => !t.ownerOnly || isOwnerOrMaintainer(role))
       .filter((t) => this._enabledForUser(userId, t.name, true))
       .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))
     const user = this._userToolsFor({ userId, role }).map((def) => ({
@@ -844,8 +913,12 @@ export class ToolRegistry {
       }
     }
 
-    if (!DEVICE_TOOLS.some((t) => t.name === name)) {
+    const deviceDef = DEVICE_TOOLS.find((t) => t.name === name)
+    if (!deviceDef) {
       throw makeError(ERROR_CODES.TOOL_NOT_FOUND, `未知工具：${name}`, { details: { tool: name } })
+    }
+    if (deviceDef.ownerOnly && !isOwnerOrMaintainer(ctx.role)) {
+      throw makeError(ERROR_CODES.AUTH_FORBIDDEN, `工具 ${name} 仅 owner 可用`)
     }
     if (userId && !this._enabledForUser(userId, name, true)) {
       throw makeError(ERROR_CODES.TOOL_DENIED, `工具 ${name} 已停用`)
@@ -871,15 +944,337 @@ export class ToolRegistry {
       ? Math.min(Number(rest.timeoutMs) || 120000, this.config.limits.execTimeoutMs)
       : name === 'android.app.update'
         ? Math.min(Number(rest.timeoutMs) || 180000, this.config.limits.execTimeoutMs)
-        : 15000
-    return {
-      ok: true,
-      data: await this.devices.call(ctx.userId, name, rest, {
-        target: device || ctx.defaultDeviceId || null,
-        sourceDevice: ctx.sourceDevice || null,
-        timeoutMs,
-      }),
+        : (DEVICE_TOOL_TIMEOUTS[name] || 15000)
+    const raw = await this.devices.call(ctx.userId, name, rest, {
+      target: device || ctx.defaultDeviceId || null,
+      sourceDevice: ctx.sourceDevice || null,
+      timeoutMs,
+    })
+    return { ok: true, data: this._postProcessDeviceMedia(ctx, name, raw) }
+  }
+
+  /** 设备工具返回的图片（截图 / 浏览器截图）转存为文件并作为图片消息发给用户，返回 fileId 供 image_understand 使用 */
+  _postProcessDeviceMedia(ctx, toolName, raw) {
+    if (!raw || typeof raw !== 'object' || typeof raw.imageBase64 !== 'string' || !raw.imageBase64) return raw
+    try {
+      const buffer = Buffer.from(raw.imageBase64, 'base64')
+      if (!buffer.length) return raw
+      const { imageBase64, ...rest } = raw
+      const send = rest.sendToUser !== false
+      const fileName = withExtension(rest.fileName, '.png') || `${toolName}_${fileStamp()}.png`
+      if (!send) {
+        const entry = this.files.saveInbound(ctx.userId, { name: fileName, buffer, kind: 'generated_image', mime: rest.mime || 'image/png' })
+        return { ...rest, fileId: entry.id, fileName: entry.name, size: entry.size, note: '截图已保存（未发送给用户）；可调用 image_understand(fileId) 查看内容。' }
+      }
+      const att = this._saveGeneratedMedia(ctx, { kind: 'image', fileName, buffer, mime: rest.mime || 'image/png' })
+      return {
+        ...rest,
+        fileId: att.id,
+        fileName: att.fileName,
+        size: att.size,
+        note: rest.note || '图片已直接作为图片消息发给用户；需要查看内容可调用 image_understand(fileId) 分析。',
+      }
+    } catch {
+      return raw
     }
+  }
+
+  /** 解析用户文件：优先 fileId，否则按用户数据目录内相对/绝对路径（仅限当前用户目录） */
+  _resolveUserFile(ctx, args = {}) {
+    if (!ctx?.userId) throw new Error('缺少用户上下文')
+    const fileId = args.fileId || args.imageId || ''
+    if (fileId) {
+      if (!this.files) throw new Error('文件通道未启用')
+      const entry = this.files.get(ctx.userId, String(fileId))
+      if (!entry) throw new Error(`找不到文件：${fileId}`)
+      return entry
+    }
+    const raw = String(args.path || args.filePath || args.imagePath || args.archivePath || '').trim().replace(/^["']|["']$/g, '')
+    if (!raw) throw new Error('需要 fileId（用户发来的文件 ID）或 path（用户文件区路径）')
+    if (!this.dataDir) throw new Error('数据目录未启用')
+    const base = userDir(this.dataDir, ctx.userId)
+    const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(base, raw)
+    const rel = path.relative(base, abs)
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('路径越界：只能访问当前用户自己的文件')
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new Error(`文件不存在：${raw}`)
+    const name = path.basename(abs)
+    return { id: null, path: abs, name, mime: mimeOfName(name), size: fs.statSync(abs).size }
+  }
+
+  /** 扩展系统工具：天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 读 Word / 解压 / 表情包 / 图片·视频理解 / 邮件 */
+  _registerExtendedTools() {
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: true,
+        },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+    const fail = (err) => {
+      if (err && err.code) return err
+      return makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+    }
+
+    add('weather_query', '查询指定地点（中英文地名/城市名均可）的实时天气和未来 1-7 天预报（Open-Meteo，免 Key）。', {
+      location: { type: 'string', description: '地点，例如：北京、上海、Tokyo、New York' },
+      days: { type: 'integer', description: '预报天数 1-7，默认 1=仅今天；2=今天+明天' },
+    }, ['location'], async (args) => {
+      try {
+        return await queryWeather({ location: args.location, days: args.days })
+      } catch (err) { throw fail(err) }
+    })
+
+    add('amap', '高德地图能力（需高德 Web 服务 Key，可在设置页工具配置或 action=setup 配置）。action：setup=保存 key；regeo=坐标反查地址（lat/lon）；poi=周边搜索（lat/lon，可选 keywords/radius/type）；route=路径规划（destination，可选 origin/mode/city）；traffic=实时路况（lat/lon，可选 radius）；weather=天气（city 或 lat/lon，extensions=base 实时 / all 预报）。坐标 GCJ-02。', {
+      action: { type: 'string', enum: ['setup', 'regeo', 'poi', 'route', 'traffic', 'weather'], description: '操作类型' },
+      lat: { type: 'number', description: '纬度' },
+      lon: { type: 'number', description: '经度' },
+      keywords: { type: 'string', description: 'poi 搜索关键词，如 美食、加油站' },
+      radius: { type: 'integer', description: 'poi/traffic 半径（米）；poi 默认 2000，traffic 默认 1000' },
+      type: { type: 'string', description: 'poi 类型码，如 050000=餐饮' },
+      origin: { type: 'string', description: 'route 起点：地址名或 "lon,lat"；不传则用 lat/lon' },
+      destination: { type: 'string', description: 'route 终点：地址名 或 "lon,lat"' },
+      mode: { type: 'string', enum: ['driving', 'walking', 'transit', 'riding'], description: 'route 出行方式，默认 driving' },
+      city: { type: 'string', description: 'weather 城市名或 adcode；transit 需城市名' },
+      extensions: { type: 'string', enum: ['base', 'all'], description: 'weather：base=实时（默认），all=多日预报' },
+      key: { type: 'string', description: 'setup：高德 Web 服务 Key' },
+      privateKey: { type: 'string', description: 'setup：数字签名私钥（可选）' },
+    }, ['action'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('工具存储未启用'))
+      try {
+        return await handleAmap({ dataDir: this.dataDir, userId: ctx.userId, args })
+      } catch (err) { throw fail(err) }
+    })
+
+    add('cn_calendar', '查询某天的中国法定日历：是否工作日、是否调休、节假日名称（数据源 NateScarlet/holiday-cn，多镜像容错，离线按周末降级）。', {
+      date: { type: 'string', description: '查询日期 YYYY-MM-DD，不填默认今天' },
+    }, [], async (args) => {
+      try {
+        const result = await queryCnCalendar({ date: args.date, timeZone: this.config?.scheduler?.timezone })
+        return JSON.stringify(result, null, 2)
+      } catch (err) { throw fail(err) }
+    })
+
+    add('festival_query', '查询某一天世界各地的节日和纪念日（中国及 20 个主要国家公共假日 + 常见国际节日/纪念日）。', {
+      date: { type: 'string', description: '查询日期 YYYY-MM-DD，不填默认今天' },
+    }, [], async (args) => {
+      try {
+        const result = await queryFestival({ date: args.date, timeZone: this.config?.scheduler?.timezone })
+        return JSON.stringify(result, null, 2)
+      } catch (err) { throw fail(err) }
+    })
+
+    add('notes.add', '添加一条笔记/待办/日程文本记录（每用户独立）。type=task 待办（可 due）、note 笔记（按 tag 分文件）、schedule 纯文本日程记录（不会提醒，需要提醒请用 schedule.add）。', {
+      type: { type: 'string', enum: ['task', 'note', 'schedule'], description: '记录类型' },
+      title: { type: 'string', description: '标题或简短描述' },
+      content: { type: 'string', description: '详细内容（可选）' },
+      tag: { type: 'string', description: 'note 专用：标签/分类（同标签存同一文件）' },
+      due: { type: 'string', description: 'task/schedule 专用：截止或计划时间（YYYY-MM-DD 或文字）' },
+    }, ['type', 'title'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('笔记存储未启用'))
+      try { return notesAdd(this.dataDir, ctx.userId, args) } catch (err) { throw fail(err) }
+    })
+
+    add('notes.read', '读取当前用户的笔记/待办/日程文本记录。', {
+      type: { type: 'string', enum: ['task', 'schedule', 'note'], description: '记录类型' },
+      tag: { type: 'string', description: 'note 专用：标签；不传则列出所有笔记文件' },
+    }, ['type'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('笔记存储未启用'))
+      try { return notesRead(this.dataDir, ctx.userId, args) } catch (err) { throw fail(err) }
+    })
+
+    add('notes.task_done', '把待办（notes.add type=task 写入的 tasks.md）里匹配关键词的待办标记为已完成。', {
+      keyword: { type: 'string', description: '任务标题关键词' },
+    }, ['keyword'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('笔记存储未启用'))
+      try { return notesTaskDone(this.dataDir, ctx.userId, args) } catch (err) { throw fail(err) }
+    })
+
+    add('file_builder', '生成文件并发给用户：txt / md / docx / xlsx / pdf。文档型（txt/md/docx/pdf）用 content（纯文本）或 blocks（结构化：heading/paragraph/list/table/code）；表格型（xlsx）用 sheets（多工作表）。文件会直接作为文件消息发回给用户。', {
+      format: { type: 'string', enum: ['txt', 'md', 'docx', 'xlsx', 'pdf'], description: '文件格式' },
+      fileName: { type: 'string', description: '输出文件名（扩展名可省略，自动补全）' },
+      title: { type: 'string', description: '文档标题（txt/md/docx/pdf 生效）' },
+      content: { type: 'string', description: '纯文本内容（快捷方式，优先于 blocks）' },
+      blocks: { type: 'array', description: '结构化内容块 [{ type: "heading"|"paragraph"|"list"|"table"|"code", text?, level?, ordered?, items?, header?, rows? }]' },
+      sheets: { type: 'array', description: 'xlsx 工作表 [{ name?, rows: [[...]] }]' },
+      sendToUser: { type: 'boolean', description: '是否发回给用户，默认 true' },
+    }, ['format'], async (args, ctx) => {
+      try {
+        if (!this.files) throw new Error('文件通道未启用')
+        const { buildFileBuffer } = await import('./file-writers/index.mjs')
+        const { buffer, extension } = await buildFileBuffer(args.format, {
+          title: args.title,
+          content: args.content,
+          blocks: args.blocks,
+          sheets: args.sheets,
+        })
+        const base = String(args.fileName || `${args.title || '文档'}_${fileStamp()}`)
+          .trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)
+        const fileName = withExtension(base, extension) || `文档_${fileStamp()}${extension}`
+        if (args.sendToUser === false) {
+          const entry = this.files.saveInbound(ctx.userId, { name: fileName, buffer, kind: 'generated_file', mime: mimeOfName(fileName) })
+          return { fileId: entry.id, fileName: entry.name, size: entry.size, format: args.format, sent: false, note: '文件已生成并保存（未发送给用户）。' }
+        }
+        const att = this._saveGeneratedMedia(ctx, { kind: 'file', fileName, buffer, mime: mimeOfName(fileName) })
+        return {
+          fileId: att.id,
+          fileName: att.fileName,
+          size: att.size,
+          format: args.format,
+          sent: true,
+          note: '文件已生成并直接发给用户（会话里会出现文件消息），不需要再调用 file.write。',
+        }
+      } catch (err) { throw fail(err) }
+    })
+
+    add('read_word', '解析 Word (.docx) 文档内容（纯文本或 Markdown）。传 fileId（用户发来的文件 ID）或 path（当前用户文件区路径）。', {
+      fileId: { type: 'string', description: '文件 ID（用户发来文件时说明里的「文件ID」）' },
+      path: { type: 'string', description: '相对用户数据目录的文件路径（可选）' },
+      format: { type: 'string', enum: ['text', 'markdown'], description: '输出格式：text 纯文本（默认）或 markdown' },
+    }, [], async (args, ctx) => {
+      try {
+        const entry = this._resolveUserFile(ctx, args)
+        if (!/\.docx$/i.test(entry.name || '')) throw new Error(`只支持 .docx 格式的 Word 文档：${entry.name || ''}`)
+        const { readDocxBuffer } = await import('./word-reader.mjs')
+        const buffer = fs.readFileSync(entry.path)
+        return await readDocxBuffer(buffer, { format: args.format || 'text' })
+      } catch (err) { throw fail(err) }
+    })
+
+    add('unzip_file', '解压压缩文件（zip / rar / 7z / tar.gz 等）到当前用户的文件目录。传 fileId（用户发来的压缩包 ID）或 path；targetDir 默认 files/unzipped/<时间戳>/。', {
+      fileId: { type: 'string', description: '压缩包文件 ID' },
+      path: { type: 'string', description: '用户文件区内的压缩包路径' },
+      archivePath: { type: 'string', description: '同 path' },
+      targetDir: { type: 'string', description: '解压到哪个目录（相对用户数据目录；默认 files/unzipped/<时间戳>/）' },
+    }, [], async (args, ctx) => {
+      try {
+        const entry = this._resolveUserFile(ctx, args)
+        const base = userDir(this.dataDir, ctx.userId)
+        const targetRel = String(args.targetDir || '').trim() || `files/unzipped/${fileStamp()}`
+        const targetAbs = path.isAbsolute(targetRel) ? path.resolve(targetRel) : path.resolve(base, targetRel)
+        const rel = path.relative(base, targetAbs)
+        if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('targetDir 越界：只能解压到当前用户自己的目录')
+        const { unzipArchive } = await import('./unzip.mjs')
+        const result = await unzipArchive({ archivePath: entry.path, targetDir: targetAbs })
+        return `✅ 解压成功\n格式：${result.ext}\n来源：${entry.name}\n目标：${rel.split(path.sep).join('/') || '.'}\n文件数：${result.count} 个`
+      } catch (err) { throw fail(err) }
+    })
+
+    add('abstract_image', '抽象沙雕图（表情包）+ 表情库。generate（默认）：按语境生成抽象图并直接发给用户（仅主人/主会话），visibility=public 时额外存入家庭共享库（疑似个人信息强制私有）；list：搜索表情库（scope: mine/shared/all）；send：从表情库挑一张发送；unshare：撤回共享库图片。', {
+      action: { type: 'string', enum: ['generate', 'list', 'send', 'unshare'], description: '操作：generate（默认）/ list / send / unshare' },
+      scene: { type: 'string', description: 'generate：语境/画面描述' },
+      caption: { type: 'string', description: 'generate：可选，图片里叠加的文字（梗文案）' },
+      style: { type: 'string', description: 'generate：可选，覆盖默认抽象风格' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'generate：可选标签' },
+      visibility: { type: 'string', enum: ['private', 'public'], description: 'generate：private（默认）或 public（加入家庭共享库）' },
+      size: { type: 'string', description: 'generate：尺寸，默认 1024x1024' },
+      model: { type: 'string', description: 'generate：可选模型' },
+      saveToLibrary: { type: 'boolean', description: 'generate：是否存入个人表情库（默认 true）' },
+      sendToUser: { type: 'boolean', description: 'generate：是否直接发给用户（默认 true）' },
+      scope: { type: 'string', enum: ['mine', 'shared', 'all'], description: 'list/send：范围，默认 mine（send 默认 all）' },
+      id: { type: 'string', description: 'send/unshare：表情库条目 id' },
+      query: { type: 'string', description: 'list/send/unshare：关键词' },
+      limit: { type: 'integer', description: 'list：返回条数，默认 20' },
+    }, [], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('表情库未启用'))
+      try {
+        return await handleAbstractImage({
+          dataDir: this.dataDir,
+          config: this.config,
+          userId: ctx.userId,
+          role: ctx.role,
+          args,
+          saveMedia: (m) => this._saveGeneratedMedia(ctx, { kind: 'image', ...m }),
+        })
+      } catch (err) { throw fail(err) }
+    })
+
+    add('image_understand', '图片理解：用视觉大模型分析一张图片（可描述内容或回答关于图片的问题）。传 fileId（用户发来的/截图/生成的图片文件 ID）或 path。支持 png/jpg/jpeg/webp/gif/bmp，≤20MB。', {
+      fileId: { type: 'string', description: '图片文件 ID' },
+      imageId: { type: 'string', description: '同 fileId' },
+      path: { type: 'string', description: '用户文件区内的图片路径（可选）' },
+      imagePath: { type: 'string', description: '同 path' },
+      question: { type: 'string', description: '想从图片里知道什么；不传则描述图片内容' },
+      model: { type: 'string', description: '可选：覆盖视觉模型' },
+    }, [], async (args, ctx) => {
+      try {
+        if (!isCapabilityConfigured(this.config, 'imageUnderstanding')) throw new Error('服务端未配置图片理解能力')
+        const entry = this._resolveUserFile(ctx, args)
+        if (kindOfFile(entry.mime, entry.name) !== 'image') throw new Error(`不是图片文件：${entry.name || ''}`)
+        const stat = fs.statSync(entry.path)
+        if (stat.size > 20 * 1024 * 1024) throw new Error('图片超过 20MB 限制')
+        const buffer = fs.readFileSync(entry.path)
+        const res = await understandImage(this.config, {
+          buffer,
+          mime: entry.mime || 'image/png',
+          prompt: String(args.question || '').trim() || '请描述这张图片的内容。',
+          model: args.model,
+        })
+        return `🖼️ 图片理解（${res.model}）：\n${res.text}`
+      } catch (err) { throw fail(err) }
+    })
+
+    add('video_understand', '视频理解：用 ffmpeg 从视频均匀（或按间隔）抽帧，交给视觉大模型按时间顺序分析画面内容；可回答问题。传 fileId（用户发来的视频文件 ID）或 path。只处理画面，不做音频转写。', {
+      fileId: { type: 'string', description: '视频文件 ID' },
+      path: { type: 'string', description: '用户文件区内的视频路径（可选）' },
+      filePath: { type: 'string', description: '同 path' },
+      question: { type: 'string', description: '想从视频里知道什么；不传则描述视频画面内容' },
+      frames: { type: 'integer', description: '均匀抽帧数量，默认 8（最多 24）' },
+      intervalSeconds: { type: 'number', description: '按固定秒数间隔抽帧（指定后忽略 frames）' },
+      startSeconds: { type: 'number', description: '起始时间（秒），默认 0' },
+      endSeconds: { type: 'number', description: '结束时间（秒），默认到结尾' },
+      maxWidth: { type: 'integer', description: '每帧最大宽度像素，默认 768' },
+      model: { type: 'string', description: '可选：覆盖视觉模型' },
+    }, [], async (args, ctx) => {
+      try {
+        const entry = this._resolveUserFile(ctx, args)
+        const { understandVideoFile, formatDuration } = await import('./video-understanding.mjs')
+        const res = await understandVideoFile({
+          config: this.config,
+          dataDir: this.dataDir,
+          userId: ctx.userId,
+          filePath: entry.path,
+          question: args.question,
+          model: args.model,
+          frames: args.frames,
+          intervalSeconds: args.intervalSeconds,
+          startSeconds: args.startSeconds,
+          endSeconds: args.endSeconds,
+          maxWidth: args.maxWidth,
+        })
+        const meta = res.meta || {}
+        const head = `🎞️ 视频理解（${res.model}）\n时长 ${formatDuration(meta.duration)}｜${meta.width}×${meta.height}${meta.fps ? `｜${meta.fps} fps` : ''}${meta.hasAudio ? '｜有音轨' : '｜无音轨'}｜抽帧 ${res.frames.length} 张`
+        return `${head}\n\n${res.analysis}`
+      } catch (err) { throw fail(err) }
+    })
+
+    add('email', '邮箱读取（IMAP；需邮箱地址和 IMAP 授权码，可在设置页工具配置或 action=setup 配置）。action：setup=保存配置并验证连接；list=列出最近邮件（folder/limit）；search=搜索邮件（subject/from/text/since）；read=读取指定邮件正文（uid）。', {
+      action: { type: 'string', enum: ['list', 'search', 'read', 'setup'], description: '操作类型' },
+      folder: { type: 'string', description: '邮件文件夹，默认 INBOX' },
+      limit: { type: 'integer', description: '数量，默认 10' },
+      uid: { type: 'integer', description: 'read 专用：邮件 uid' },
+      subject: { type: 'string', description: 'search：主题关键词' },
+      from: { type: 'string', description: 'search：发件人关键词' },
+      text: { type: 'string', description: 'search：正文关键词' },
+      since: { type: 'string', description: 'search：起始日期 YYYY-MM-DD' },
+      email: { type: 'string', description: 'setup：邮箱地址' },
+      password: { type: 'string', description: 'setup：IMAP 授权码（不是登录密码）' },
+      imapHost: { type: 'string', description: 'setup：IMAP 服务器（默认 imap.163.com）' },
+      smtpHost: { type: 'string', description: 'setup：SMTP 服务器（默认 smtp.163.com）' },
+    }, ['action'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('工具存储未启用'))
+      try {
+        const { handleEmail } = await import('./email.mjs')
+        return await handleEmail({ dataDir: this.dataDir, userId: ctx.userId, args })
+      } catch (err) { throw fail(err) }
+    })
   }
 
   /** 工具管理器（_meta）：用户工具 CRUD + 外接工具管理 */

@@ -20,6 +20,7 @@ import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DE
 import { appDir } from './paths.mjs'
 import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
+import { videoUnderstandingAvailable, understandVideoFile } from './video-understanding.mjs'
 import { kindOfFile } from './media-type.mjs'
 import { prepareState } from './state.mjs'
 import { formatUserContextLine } from './user-context.mjs'
@@ -454,7 +455,28 @@ export class ConversationService {
           notes.push(`[用户发来语音「${name}」，语音转写失败：${err.message || err}]`)
         }
       } else if (kind === 'video') {
-        notes.push(`[用户发来视频「${name}」（文件ID：${fileId}）：服务端暂未接入视频理解，无法看到视频画面]`)
+        if (!videoUnderstandingAvailable()) {
+          notes.push(`[用户发来视频「${name}」（文件ID：${fileId}）：服务端未安装 ffmpeg，无法抽帧理解视频画面；可调用 video_understand 或告知用户]`)
+        } else if (!isCapabilityConfigured(this.config, 'videoUnderstanding')) {
+          notes.push(`[用户发来视频「${name}」（文件ID：${fileId}）：服务端未配置视频理解模型，无法看到视频画面]`)
+        } else {
+          try {
+            const question = String(text || '').trim()
+              ? `用户在这条消息里说：「${String(text).trim().slice(0, 200)}」。请结合这句话描述视频画面内容与关键变化。`
+              : ''
+            const res = await understandVideoFile({
+              config: this.config,
+              dataDir: this.dataDir,
+              userId,
+              filePath: entry.path,
+              question,
+              frames: 8,
+            })
+            notes.push(`[用户发来视频「${name}」（文件ID：${fileId}），视频理解结果：时长 ${Math.round(res.meta.duration || 0)} 秒，抽帧 ${res.frames.length} 张]\n${res.analysis}`)
+          } catch (err) {
+            notes.push(`[用户发来视频「${name}」（文件ID：${fileId}），视频理解失败：${err.message || err}；可调用 video_understand 重试]`)
+          }
+        }
       }
     }
     return notes.join('\n\n')

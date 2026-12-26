@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -24,7 +24,8 @@
 | 模型适配 | ✅ 可用 | SDK 走 Anthropic 兼容；custom 支持 mock / OpenAI 兼容 / Anthropic，SSE 真流式（`model.stream`） |
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | 工具管理 | ✅ 可用 | 内置 + 用户工具（`data/tools/<owner>/<name>` stdio MCP，`_meta` CRUD）+ 外接工具（内置 android-native / mcp / http，`data/external-tools.json`）；provider SPI（`tool-providers/`）；每用户启停/配置 `app/tools.json`；设置页 `/api/v1/tools` 与天权 0.1.19 工具页 |
-| Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式 |
+| 扩展系统工具 | ✅ 可用 | 天气 `weather_query`、高德 `amap`、日历/节日 `cn_calendar` / `festival_query`、笔记 `notes.add/read/task_done`、文件生成 `file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`、表情包 `abstract_image` + 表情库（个人/家庭共享）、`image_understand` / `video_understand`、`email`（IMAP）；天玑桌面设备工具（仅 owner） |
+| Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式；桌面工具 screenshot / mouse_control / keyboard_control / input_session / browser_control（Windows） |
 | 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
 | 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
@@ -104,6 +105,17 @@ polaris/
 │     ├─ mcp-client.mjs        # MCP 客户端（stdio / Streamable HTTP：发现 + 调用）
 │     ├─ tool-template.mjs     # 外接工具 {{args.x}} / {{config.x}} 模板替换
 │     ├─ tool-providers/       # 工具 provider SPI（local-mcp / android-native / mcp / http）
+│     ├─ weather.mjs           # 天气查询（Open-Meteo，免 Key）
+│     ├─ calendar.mjs          # 中国法定日历 + 节日/纪念日
+│     ├─ notes.mjs             # 每用户笔记（data/users/<uid>/notes）
+│     ├─ amap.mjs              # 高德地图（regeo/poi/route/traffic/weather/setup）
+│     ├─ email.mjs             # 邮箱读取（IMAP list/search/read/setup）
+│     ├─ file-writers/         # 文件生成器（txt/md/docx/xlsx/pdf）
+│     ├─ word-reader.mjs       # Word (.docx) 解析（mammoth）
+│     ├─ unzip.mjs             # 解压（7zip-min，zip/rar/7z 等）
+│     ├─ sticker-library.mjs   # 表情库（个人 + 家庭共享）
+│     ├─ abstract-image.mjs    # 抽象沙雕表情包（generate/list/send/unshare）
+│     ├─ video-understanding.mjs # 视频理解（ffmpeg 抽帧 + 视觉模型）
 │     ├─ devices.mjs           # 设备注册表 + 路由 + 执行会话转发
 │     ├─ events.mjs            # 客户端事件广播
 │     └─ conversation.mjs      # Agent 回合编排
@@ -115,8 +127,10 @@ polaris/
 │  │  └─ ids.mjs               # ID / traceId
 │  ├─ tianji/
 │  │  ├─ index.mjs             # 配对 + WS + 心跳 + 分发
-│  │  ├─ tools.mjs             # 短时工具（fs/echo/sys/exec.run）
-│  │  └─ exec.mjs              # 长时执行会话（stdin/取消/超时/流式）
+│  │  ├─ tools.mjs             # 短时工具（fs/echo/sys/exec.run）+ 桌面工具分发
+│  │  ├─ exec.mjs              # 长时执行会话（stdin/取消/超时/流式）
+│  │  ├─ desktop.mjs           # 桌面能力：screenshot / browser_control（playwright-core）/ 键鼠封装
+│  │  └─ win32-input.mjs       # Windows 键鼠模拟（user32 SendInput + 控制会话守护进程）
 │  └─ tianquan/
 │     ├─ cli.mjs               # 控制端 CLI（调试/验收用）
 │     ├─ android/              # Kotlin + Compose 原生 App（会话/任务/日程/审批/设置/设备）
@@ -205,6 +219,12 @@ registry.execute(name, args, ctx)   // → { ok, data }
   - provider 注册表（SPI）：`service/core/tool-providers/`，按 `def.provider` 分发执行（`local-mcp` / `android-native` / `mcp` / `http`）；新增 provider 只加模块并登记
   - 每用户启停/配置：`data/users/<uid>/app/tools.json`（0600）`{ enabled, config, secrets }`；用户工具执行时 `config+secrets` 合并为 `POLARIS_TOOL_CONFIG` 传给子进程；子进程环境剔除父进程敏感变量，注入 `POLARIS_USER_ID/PRINCIPAL_ID/ROLE/DATA_DIR/USER_DIR/TOOL_OWNER_ID`
   - `schemas/hints` 按用户启停 + `access=owner` 过滤；`execute` 对已停用/待接入/仅主人工具分别拒绝（`TOOL_DENIED` / `TOOL_EXEC_FAILED` / `AUTH_FORBIDDEN`）
+- 扩展系统工具（local，批次 3）：`weather_query`、`amap`、`cn_calendar`、`festival_query`、`notes.add / notes.read / notes.task_done`、`file_builder`、`read_word`、`unzip_file`、`abstract_image`、`image_understand`、`video_understand`、`email`
+  - 文件类参数统一 `fileId`（用户发来的文件 ID，来自附件说明）或 `path`（用户数据目录内路径，越界拒绝）；`file_builder` / `abstract_image` 生成结果走 `_saveGeneratedMedia`（`file` / `image` 附件消息）
+  - `amap` / `email` 在设置页可直接配置（`BUILTIN_TOOL_META` 带 `configFields`，配置/密钥存每用户 `app/tools.json`，也支持 env `POLARIS_AMAP_KEY` / `POLARIS_EMAIL_USER` / `POLARIS_EMAIL_PASS`）
+  - `abstract_image` 生成仅 owner/main；个人表情库 `data/users/<uid>/stickers/`、家庭共享库 `data/shared-stickers/`（疑似个人信息强制私有）
+  - `video_understand` 用 ffmpeg/ffprobe（`POLARIS_FFMPEG_DIR` → `/opt/polaris/tools/ffmpeg/bin` → PATH），抽帧后多图请求 `config.multimodal.videoUnderstanding`；对话入站视频附件也会自动走同一流程
+  - 设备工具新增（仅 owner，需天玑 PC 执行器在线）：`screenshot`、`mouse_control`、`keyboard_control`、`input_session`、`browser_control`；截图/浏览器 shot 返回的 `imageBase64` 由服务端转存为用户文件并作为图片消息发出（`_postProcessDeviceMedia`），返回的 `fileId` 可直接给 `image_understand`
 - 新增工具：登记 schema +（local handler / device 能力名 / provider）
 
 ### 3.3 设备路由（service/core/devices.mjs）
@@ -578,6 +598,10 @@ data/
     delivery.json
     files/{index.json,inbox,outbox,sent,screenshots}/
     app/{settings.json,models.json,tools.json,usage/}   # tools.json: 每用户启停/配置/密钥（0600）
+    notes/                # 每用户笔记（tasks.md / schedule.md / <tag>.md）
+    stickers/             # 个人表情库（index.json + sb_*.png，永久保留）
+    files/video-frames/   # 视频理解抽帧（7 天 / 最近 30 批清理）
+  shared-stickers/        # 家庭共享表情库（所有用户可读）
   tools/<ownerId>/<name>/{manifest.json,index.mjs}      # 用户工具（全局可用；按创建者分目录）
   external-tools.json       # 外接工具定义覆盖/新增（0600，可能含密钥）
   state.json                # supervisor 当前 release
@@ -774,6 +798,21 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-26 批次 3：扩展系统工具（天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 表情包 / 图片·视频理解 / 解压 / 读 Word / 邮件 / PC 桌面工具）
+
+- 新增 `weather.mjs`（Open-Meteo，中英文地名，实时 + 1~7 天预报）、`calendar.mjs`（cn_calendar 多镜像容错 + 离线降级；festival_query 20 国公共假日 + 国际纪念日）
+- 新增 `notes.mjs`：`data/users/<uid>/notes/`（tasks.md / schedule.md / <tag>.md）；工具 `notes.add / notes.read / notes.task_done`
+- 新增 `file-writers/`（txt/md/docx/xlsx/pdf；docx→docx、xlsx→xlsx、pdf→pdfkit；PDF 字体按 POLARIS_PDF_FONT → Linux Noto CJK/文泉驿 → Windows 黑体/雅黑 查找）；工具 `file_builder` 生成后作为文件附件消息发给用户
+- 新增 `word-reader.mjs`（mammoth；工具 `read_word`）、`unzip.mjs`（7zip-min；工具 `unzip_file`，仅限用户目录）
+- 新增 `sticker-library.mjs` + `abstract-image.mjs`：个人表情库 + 家庭共享库（疑似个人信息强制私有）；工具 `abstract_image`（generate/list/send/unshare，generate 仅主人）
+- 新增 `amap.mjs`（regeo/poi/route/traffic/weather/setup，支持数字签名；每用户工具配置或 env）、`email.mjs`（imapflow + mailparser：list/search/read/setup）
+- 多模态：`multimodal.understandImages`（多图请求）；新增 `video-understanding.mjs`（ffprobe 元数据 + ffmpeg 抽帧 + 视频理解模型；对话入站视频附件自动理解）；工具 `image_understand` / `video_understand`
+- 工具注册：`_resolveUserFile`（fileId / 用户目录 path，越界拒绝）；`_postProcessDeviceMedia`（设备截图 `imageBase64` → 用户文件 + 图片消息，返回 fileId 给 image_understand）；`BUILTIN_TOOL_META` 支持内置工具 `configFields`（amap / email 可在设置页配置）
+- 天玑 PC 执行器新增桌面工具（仅 owner）：`screenshot`（PowerShell 截屏）、`mouse_control` / `keyboard_control` / `input_session`（迁移 Jarvis win32-input：SendInput + Esc 中止 + 浮标 + 控制会话守护进程）、`browser_control`（playwright-core 持久化 profile，Windows 优先系统 Edge）
+- 依赖：新增 docx、xlsx、pdfkit、mammoth、7zip-min、imapflow、mailparser、playwright-core；新增 `smoke:extended-tools`
+- 云端：安装 Noto Sans CJK 字体（PDF 中文）与 ffmpeg/ffprobe（rpmfusion 阿里云镜像）；owner 的 amap / email 配置写入 `app/tools.json`（0600）
+- 冒烟：新增 `scripts/smoke-extended-tools.mjs`（49 项：天气 / 日历节日 / 高德 / 笔记 / 五种文件生成 / read_word / unzip / 表情库 / 图片·视频理解 / email 配置 / 目录元数据 / 桌面设备工具权限与媒体回传）；`smoke-multimodal` 视频附件说明断言随新行为更新；全量 24 套冒烟通过
 
 ### 2026-12-26 批次 2：工具管理（用户工具 / 外接工具 / 设置页工具管理）
 

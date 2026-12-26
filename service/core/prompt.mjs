@@ -83,9 +83,9 @@ export function buildSystemPrompt({
     : ''
   const mediaTools = toolHints
     .map((t) => t.name)
-    .filter((name) => ['image.generate', 'speech.generate', 'video.generate'].includes(name))
+    .filter((name) => ['image.generate', 'speech.generate', 'video.generate', 'abstract_image', 'file_builder'].includes(name))
   const mediaLine = mediaTools.length
-    ? `\n\n## 多模态\n- 用户消息里的图片 / 语音会自动理解并附在消息里。\n- 要给用户发图片、语音或视频时，直接调用 ${mediaTools.join(' / ')}；生成结果会作为消息附件自动发给用户，不需要再写文件。`
+    ? `\n\n## 多模态与文件\n- 用户消息里的图片 / 语音 / 视频会自动理解并附在消息里。\n- 要给用户发图片、表情、语音、视频或文件时，直接调用 ${mediaTools.join(' / ')}；生成结果会作为消息附件自动发给用户，不需要再写文件。\n- 读 Word（read_word）、解压（unzip_file）、图片理解（image_understand）、视频理解（video_understand）用用户发来文件说明里的「文件ID」即可。`
     : ''
 
   return `# Polaris

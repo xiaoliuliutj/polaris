@@ -46,6 +46,45 @@ export const BUILTIN_TOOL_META = Object.freeze({
   'fs.write': { summary: '写入工作区文本文件', icon: '📁', category: '文件', risk: 'medium' },
   'exec.run': { summary: '在工作区执行命令', icon: '🖥️', category: '设备', risk: 'high' },
   'android.app.update': { summary: '让已配对手机下载并安装天权 App 新版本', icon: '📱', category: '手机', risk: 'medium' },
+  weather_query: { summary: '查询指定地点的实时天气和未来几天预报', icon: '🌤️', category: '信息', risk: 'low' },
+  amap: {
+    summary: '高德地图：附近搜索、路线规划、实时路况、天气',
+    icon: '🗺️',
+    category: '出行',
+    risk: 'low',
+    configFields: [
+      { key: 'key', label: '高德 Web 服务 Key', secret: true, placeholder: 'lbs.amap.com 申请（服务平台选 Web服务）' },
+      { key: 'privateKey', label: '数字签名私钥（可选）', secret: true, placeholder: '开启了数字签名时填写' },
+    ],
+  },
+  cn_calendar: { summary: '查中国法定节假日和调休', icon: '📅', category: '信息', risk: 'low' },
+  festival_query: { summary: '查询节日和纪念日（各国公共假日 + 国际节日）', icon: '🎉', category: '信息', risk: 'low' },
+  'notes.add': { summary: '记待办 / 笔记 / 日程文本', icon: '📝', category: '效率', risk: 'low' },
+  'notes.read': { summary: '查看待办 / 笔记 / 日程文本', icon: '📝', category: '效率', risk: 'low' },
+  'notes.task_done': { summary: '把待办标记为已完成', icon: '📝', category: '效率', risk: 'low' },
+  file_builder: { summary: '生成文件（txt/md/docx/xlsx/pdf）并发给用户', icon: '📄', category: '文件', risk: 'low' },
+  read_word: { summary: '读取 Word (.docx) 文档内容', icon: '📖', category: '文件', risk: 'low' },
+  unzip_file: { summary: '解压 zip/rar/7z 等压缩文件', icon: '🗜️', category: '文件', risk: 'medium' },
+  abstract_image: { summary: '抽象沙雕表情包 + 表情库', icon: '🖼️', category: '创作', risk: 'low' },
+  image_understand: { summary: '用视觉模型理解图片内容', icon: '👁️', category: '创作', risk: 'low' },
+  video_understand: { summary: '抽帧 + 视觉模型理解视频', icon: '🎞️', category: '创作', risk: 'low' },
+  email: {
+    summary: '读取邮箱：列表、搜索、看正文',
+    icon: '📧',
+    category: '信息',
+    risk: 'medium',
+    configFields: [
+      { key: 'email', label: '邮箱地址', placeholder: 'name@163.com' },
+      { key: 'password', label: 'IMAP 授权码', secret: true, placeholder: '163 邮箱生成授权码' },
+      { key: 'imapHost', label: 'IMAP 服务器（可选，默认 imap.163.com）' },
+      { key: 'smtpHost', label: 'SMTP 服务器（可选，默认 smtp.163.com）' },
+    ],
+  },
+  screenshot: { summary: '截取屏幕并发给用户（需 PC 执行器在线）', icon: '📸', category: '系统', risk: 'medium' },
+  mouse_control: { summary: '模拟鼠标操作（仅主人，需 PC 执行器在线）', icon: '🖱️', category: '系统', risk: 'high' },
+  keyboard_control: { summary: '模拟键盘操作（仅主人，需 PC 执行器在线）', icon: '⌨️', category: '系统', risk: 'high' },
+  input_session: { summary: '键鼠快速控制会话（仅主人，需 PC 执行器在线）', icon: '🕹️', category: '系统', risk: 'high' },
+  browser_control: { summary: '无感浏览器控制：打开网页/点击/填表/读内容/截图（不弹窗口）', icon: '🌐', category: '系统', risk: 'medium' },
 })
 
 function matchesQuery(tool, query) {
@@ -74,6 +113,8 @@ function secretKeys(configFields) {
 function builtinView(entry, dataDir, userId, role) {
   const meta = BUILTIN_TOOL_META[entry.id] || {}
   const external = entry.provider === 'device'
+  const configFields = Array.isArray(meta.configFields) ? meta.configFields : []
+  const editable = configFields.length > 0
   return {
     id: entry.id,
     name: entry.id,
@@ -90,13 +131,13 @@ function builtinView(entry, dataDir, userId, role) {
     accessible: canAccessTool({ access: entry.access }, role),
     enabled: isToolEnabled(dataDir, userId, entry.id, true),
     available: true,
-    configurable: false,
-    configEditable: false,
+    configurable: editable,
+    configEditable: editable,
     configScope: 'user',
     manageable: false,
     ownerId: null,
     tags: [],
-    configFields: [],
+    configFields,
   }
 }
 

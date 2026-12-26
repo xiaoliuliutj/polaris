@@ -133,6 +133,34 @@ export function usageDir(dataDir, userId) {
   return path.join(appDir(dataDir, userId), 'usage')
 }
 
+/** 每用户笔记（tasks.md / schedule.md / <tag>.md） */
+export function notesDir(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'notes')
+}
+
+/** 个人表情库（永久保留） */
+export function stickerDir(dataDir, userId) {
+  return path.join(userDir(dataDir, userId), 'stickers')
+}
+
+export function stickerIndexFile(dataDir, userId) {
+  return path.join(stickerDir(dataDir, userId), 'index.json')
+}
+
+/** 家庭共享表情库（所有用户可读） */
+export function sharedStickerDir(dataDir) {
+  return path.join(dataDir, 'shared-stickers')
+}
+
+export function sharedStickerIndexFile(dataDir) {
+  return path.join(sharedStickerDir(dataDir), 'index.json')
+}
+
+/** 视频理解抽帧目录（7 天 / 最近 30 批自动清理） */
+export function videoFramesRoot(dataDir, userId) {
+  return path.join(filesRoot(dataDir, userId), 'video-frames')
+}
+
 export function ensureUserDirs(dataDir, userId) {
   for (const dir of [
     userDir(dataDir, userId),
