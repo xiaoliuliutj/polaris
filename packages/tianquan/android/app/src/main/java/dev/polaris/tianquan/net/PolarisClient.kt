@@ -85,6 +85,35 @@ class PolarisClient(private val prefs: AppPrefs) {
             }
         }
 
+    suspend fun register(baseUrl: String, account: String, password: String, invite: String): Result<LoginResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("account", account)
+                    .put("password", password)
+                    .put("invite", invite)
+                    .toString()
+                val request = Request.Builder()
+                    .url(baseUrl.trimEnd('/') + "/api/v1/auth/register")
+                    .post(body.toRequestBody(jsonType))
+                    .build()
+                http.newCall(request).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+                    val tokenId = json.optString("tokenId")
+                    if (!res.isSuccessful || tokenId.isBlank()) {
+                        error(errorMessage(json, res.code).ifBlank { "注册失败（HTTP ${res.code}）" })
+                    }
+                    val user = json.optJSONObject("user") ?: JSONObject()
+                    LoginResult(
+                        token = tokenId,
+                        username = user.optString("username", account),
+                        role = user.optString("role", "user"),
+                    )
+                }
+            }
+        }
+
     /**
      * 带 Bearer 令牌的 JSON 请求，返回完整响应。
      * v1 接口字段铺在顶层；北极星原生 /api/ 接口的载荷在 data 里（调用方自己取）。
