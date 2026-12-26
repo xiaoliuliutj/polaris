@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.polaris.tianquan.PolarisApplication
@@ -81,7 +83,7 @@ fun MainScreen(
                 "settings" -> SettingsScreen(client, prefs, onLogout)
             }
         }
-        NavigationBar {
+        NavigationBar(containerColor = Color.White) {
             NavItem("会话", Icons.Default.Chat, tab == "chat") { tab = "chat" }
             NavItem("任务", Icons.Default.TaskAlt, tab == "tasks") { tab = "tasks" }
             NavItem("日程", Icons.Default.CalendarMonth, tab == "schedules") { tab = "schedules" }
@@ -98,6 +100,13 @@ private fun RowScope.NavItem(label: String, icon: androidx.compose.ui.graphics.v
         onClick = onClick,
         icon = { Icon(icon, contentDescription = label) },
         label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = JarvisGreen,
+            selectedTextColor = JarvisGreen,
+            indicatorColor = Color(0xFFDDEDE6),
+            unselectedIconColor = JarvisMuted,
+            unselectedTextColor = JarvisMuted,
+        ),
     )
 }
 
