@@ -112,6 +112,7 @@ fun MainScreen(
                     "schedule" -> ScheduleScreen(client) { appsSub = null }
                     "cron" -> CronScreen(client) { appsSub = null }
                     "ledger" -> LedgerScreen(client) { appsSub = null }
+                    "tasks" -> TasksScreen(client) { appsSub = null }
                     else -> AppsScreen { appsSub = it }
                 }
                 "usage" -> UsageScreen(client)

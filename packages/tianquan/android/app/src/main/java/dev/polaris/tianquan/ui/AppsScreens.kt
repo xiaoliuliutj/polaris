@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -71,6 +72,12 @@ fun AppsScreen(onOpen: (String) -> Unit) {
             AppTile("日程", "安排 · 提醒", Icons.Outlined.CalendarMonth, Modifier.weight(1f)) { onOpen("schedule") }
             AppTile("定时任务", "自动执行", Icons.Outlined.Schedule, Modifier.weight(1f)) { onOpen("cron") }
             AppTile("账本", "自动记账 · 预算", Icons.Outlined.AccountBalanceWallet, Modifier.weight(1f)) { onOpen("ledger") }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AppTile("任务", "后台执行 · 状态", Icons.Outlined.Assignment, Modifier.weight(1f)) { onOpen("tasks") }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -1300,5 +1307,117 @@ fun LedgerScreen(client: PolarisClient, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(18.dp))
+    }
+}
+
+/* ---------------- 后台任务 ---------------- */
+
+@Composable
+fun TasksScreen(client: PolarisClient, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tasks by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var error by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+
+    fun load() {
+        scope.launch {
+            client.getJson("/api/tasks?limit=50")
+                .onSuccess {
+                    tasks = it.optJSONObject("data")?.optJSONArray("tasks")?.objects() ?: emptyList()
+                    error = ""
+                    loaded = true
+                }
+                .onFailure {
+                    error = it.message ?: "加载失败"
+                    loaded = true
+                }
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(JarvisCanvas)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        PageHead(
+            title = "任务",
+            subtitle = if (tasks.isNotEmpty()) "${tasks.size} 条后台任务" else "暂无后台任务",
+            onBack = onBack,
+            actions = { IconSquareButton(Icons.Outlined.Refresh, "刷新") { load() } },
+        )
+        Spacer(Modifier.height(14.dp))
+        if (error.isNotBlank()) HintText("加载失败：$error", error = true)
+        if (loaded && tasks.isEmpty() && error.isBlank()) TaskEmpty("还没有后台任务")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tasks.sortedByDescending { it.str("createdAt") }.forEach { t ->
+                TaskCard(t) {
+                    scope.launch {
+                        val id = URLEncoder.encode(t.str("taskId"), "UTF-8")
+                        client.postJson("/api/tasks/$id/cancel")
+                            .onSuccess { showToast(context, "已取消"); load() }
+                            .onFailure { showToast(context, "取消失败：${it.message}") }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun TaskCard(task: JSONObject, onCancel: () -> Unit) {
+    val status = task.str("status")
+    val bg: Color
+    val fg: Color
+    val label: String
+    when (status) {
+        "queued" -> { bg = Color(0xFFE9EEF5); fg = Color(0xFF45617F); label = "排队中" }
+        "running" -> { bg = Color(0xFFE6F1EA); fg = JarvisGreen; label = "执行中" }
+        "finished" -> { bg = Color(0xFFE6F1EA); fg = JarvisGreen; label = "已完成" }
+        "failed" -> { bg = Color(0xFFFBE9E7); fg = JarvisDanger; label = "失败" }
+        "cancelled" -> { bg = Color(0xFFEFEDE5); fg = Color(0xFF858B85); label = "已取消" }
+        "interrupted" -> { bg = Color(0xFFF7EDDA); fg = Color(0xFF94651E); label = "已中断" }
+        else -> { bg = Color(0xFFEFEDE5); fg = Color(0xFF7C837D); label = status.ifBlank { "未知" } }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(JarvisCard)
+            .border(1.dp, JarvisLine, shape)
+            .padding(11.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StatusPill(label, bg, fg)
+            Spacer(Modifier.weight(1f))
+            val created = formatTaskTime(task.str("createdAt"))
+            if (created.isNotBlank()) Text(created, fontSize = 10.5.sp, color = JarvisMuted)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            task.str("prompt").ifBlank { "（无内容）" },
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = JarvisText,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val err = task.str("error")
+        if (err.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(err, fontSize = 11.5.sp, color = JarvisDanger, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (status == "queued" || status == "running") {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", onClick = onCancel)
+            }
+        }
     }
 }
