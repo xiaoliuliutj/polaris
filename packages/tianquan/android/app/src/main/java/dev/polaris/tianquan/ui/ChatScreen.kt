@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -97,6 +96,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -173,6 +173,7 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var voiceMode by remember { mutableStateOf(false) }
@@ -486,7 +487,10 @@ fun ChatScreen(
             onPick = { label ->
                 showAttachSheet = false
                 when (label) {
-                    "图片" -> showImagePicker = true
+                    "图片" -> {
+                        focusManager.clearFocus() // 收起键盘，选图页占满可用区域
+                        showImagePicker = true
+                    }
                     "文件" -> filePicker.launch(arrayOf("*/*"))
                     else -> showToast(context, "$label 暂未接入")
                 }
@@ -497,7 +501,7 @@ fun ChatScreen(
     if (showImagePicker) {
         // 单条消息最多 3 个附件，选择器里按剩余名额勾选
         val remain = (3 - pendingAttachments.size).coerceAtLeast(1)
-        ImagePickerDialog(
+        ImagePickerScreen(
             maxCount = remain,
             onDismiss = { showImagePicker = false },
             onPicked = { uris ->
@@ -1308,36 +1312,30 @@ private fun ComposerBar(
 
 @Composable
 private fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color(0x59123B2F))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .background(JarvisCanvas)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { }
-                    // 面板背景延伸到屏幕底，内容避让导航栏和输入法
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 16.dp),
-            ) {
+    // 页内浮层（不用 Dialog 窗口）：全屏 Dialog 窗口会被系统下移一个状态栏高度，底部按钮会掉出屏幕
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x59123B2F))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(JarvisCanvas)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { }
+                .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 16.dp),
+        ) {
                 val items = listOf(
                     "🖼️" to "图片",
                     "📷" to "拍照",
@@ -1390,7 +1388,6 @@ private fun AttachSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
                 }
             }
         }
-    }
 }
 
 /* ---------------- 管理员授权弹窗 ---------------- */
