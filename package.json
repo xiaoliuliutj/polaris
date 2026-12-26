@@ -44,11 +44,13 @@
     "smoke:multimodal": "node scripts/smoke-multimodal.mjs",
     "smoke:state-context": "node scripts/smoke-state-context.mjs",
     "smoke:tools-manage": "node scripts/smoke-tools-manage.mjs",
-    "smoke:extended-tools": "node scripts/smoke-extended-tools.mjs"
+    "smoke:extended-tools": "node scripts/smoke-extended-tools.mjs",
+    "smoke:notify-ledger": "node scripts/smoke-notify-ledger.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.335",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.2.1",
     "7zip-min": "^3.0.3",
     "docx": "^9.21.0",
     "imapflow": "^2.15.2",

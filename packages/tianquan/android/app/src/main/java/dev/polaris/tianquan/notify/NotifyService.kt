@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.polaris.tianquan.MainActivity
+import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.R
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.net.DeviceClient
@@ -38,10 +39,12 @@ class NotifyService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceRunning = true
         createChannels()
         prefs = AppPrefs(this)
         client = PolarisClient(prefs)
-        deviceClient = DeviceClient(this, prefs)
+        // 设备通道共用应用级 DeviceClient（避免同一 deviceId 重复连接互相顶掉）
+        deviceClient = (application as PolarisApplication).deviceClient
 
         if (prefs.deviceToken.isNotBlank()) deviceClient.start()
         scheduleWatchdog()
@@ -81,6 +84,10 @@ class NotifyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildForegroundNotification())
+        try {
+            DeviceEvents.flush(this)
+        } catch (_: Exception) {
+        }
         return START_STICKY
     }
 
@@ -99,8 +106,8 @@ class NotifyService : Service() {
     }
 
     override fun onDestroy() {
+        serviceRunning = false
         client.disconnect()
-        deviceClient.stop()
         scope.cancel()
         super.onDestroy()
     }
@@ -162,6 +169,10 @@ class NotifyService : Service() {
         private const val CHANNEL_MESSAGES = "polaris_messages"
         private const val NOTIFICATION_ID = 41001
         private const val WATCHDOG_REQUEST_CODE = 41002
+
+        @Volatile private var serviceRunning = false
+
+        fun isRunning(): Boolean = serviceRunning
 
         fun start(context: Context) {
             val intent = Intent(context, NotifyService::class.java)

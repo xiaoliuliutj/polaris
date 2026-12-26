@@ -8,6 +8,8 @@ import { ERROR_CODES, toAppError } from '../../packages/shared/errors.mjs'
 import { formatUserContextLine } from './user-context.mjs'
 import { appendCronRun } from './cron-history.mjs'
 import { syncScheduleArchive } from './schedule-archive.mjs'
+import { zonedParts } from './tz.mjs'
+import { buildMonthlyBrief, previousMonthKey } from './notify-ledger.mjs'
 import {
   MAX_CONFIRM_ASKS,
   formatDateTime,
@@ -28,7 +30,7 @@ export function isSilentOutput(text) {
 }
 
 export class Scheduler {
-  constructor({ config, auth, scheduleStore, cronStore, deliveryStore, sessionStore = null, conversation, events, memory = null, logger = console }) {
+  constructor({ config, auth, scheduleStore, cronStore, deliveryStore, sessionStore = null, conversation, events, memory = null, ledgerStore = null, logger = console }) {
     this.config = config
     this.auth = auth
     this.scheduleStore = scheduleStore
@@ -38,6 +40,7 @@ export class Scheduler {
     this.conversation = conversation
     this.events = events
     this.memory = memory
+    this.ledgerStore = ledgerStore
     this.logger = logger
     this.timer = null
     this.ticking = false
@@ -195,6 +198,38 @@ export class Scheduler {
     } catch (err) {
       this.logger.error?.('[scheduler] 日程归档失败', err?.message || err)
     }
+
+    // ---- 5. 账本月报：每月 1 号 10:00 之后发上个月账单简报（每月一次；上月没账目就跳过） ----
+    try {
+      this.checkLedgerMonthlyBrief(userId, now)
+    } catch (err) {
+      this.logger.error?.('[scheduler] 账本月报失败', err?.message || err)
+    }
+  }
+
+  /**
+   * 每月 1 号 10:00 之后发上月账单简报（每月一次；上月没账目就跳过）。
+   * 状态存在账本 lastBriefMonth 字段里，重启/多 tick 不会重复发。
+   */
+  checkLedgerMonthlyBrief(userId, now = new Date()) {
+    if (!this.ledgerStore) return false
+    const tz = this.config?.scheduler?.timezone || 'Asia/Shanghai'
+    const p = zonedParts(now, tz)
+    if (p.day !== 1 || p.hour < 10) return false
+    const prevMonth = previousMonthKey(this.ledgerStore, now)
+    const ledger = this.ledgerStore.read(userId)
+    if (ledger.lastBriefMonth === prevMonth) return false
+    const brief = buildMonthlyBrief(this.ledgerStore, userId, prevMonth)
+    ledger.lastBriefMonth = prevMonth
+    this.ledgerStore.write(userId, ledger)
+    if (!brief) return false
+    this.deliveryStore.enqueue(userId, {
+      kind: 'ledger-monthly',
+      content: brief.text,
+      meta: { month: prevMonth },
+    })
+    this.flush(userId)
+    return true
   }
 
   /** 最近一次用户消息时间（毫秒）：空闲触发据此判断「多久没互动」；只看用户消息，不算定时任务自己发的 */

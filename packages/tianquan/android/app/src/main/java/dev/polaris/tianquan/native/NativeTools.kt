@@ -14,6 +14,9 @@ import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.polaris.tianquan.MainActivity
+import dev.polaris.tianquan.notify.DeviceEventNotificationListener
+import dev.polaris.tianquan.notify.DeviceEvents
+import dev.polaris.tianquan.notify.NotifyService
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +32,9 @@ class NativeTools(private val context: Context) {
 
     fun hasSmsPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+
+    fun hasReceiveSmsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
 
     fun location(fresh: Boolean): JSONObject {
         if (!hasLocationPermission()) error("LOCATION_PERMISSION_DENIED")
@@ -154,5 +160,39 @@ class NativeTools(private val context: Context) {
             .build()
         manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
         return JSONObject().put("ok", true)
+    }
+
+    /** App 版本 + 权限 + 通知监听/后台服务状态（android_app_status / android.app.status） */
+    fun appStatus(): JSONObject {
+        val pkgInfo = try {
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        } catch (_: Exception) {
+            null
+        }
+        val versionName = pkgInfo?.versionName ?: ""
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo?.longVersionCode ?: 0L
+        } else {
+            @Suppress("DEPRECATION")
+            (pkgInfo?.versionCode?.toLong() ?: 0L)
+        }
+        val postNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return JSONObject()
+            .put("versionName", versionName)
+            .put("versionCode", versionCode)
+            .put("sdkInt", Build.VERSION.SDK_INT)
+            .put("notificationListenerAccess", DeviceEventNotificationListener.isEnabled(context))
+            .put("notificationListenerConnected", DeviceEventNotificationListener.isConnected())
+            .put("readSmsPermission", hasSmsPermission())
+            .put("receiveSmsPermission", hasReceiveSmsPermission())
+            .put("locationPermission", hasLocationPermission())
+            .put("postNotificationPermission", postNotifications)
+            .put("serviceRunning", NotifyService.isRunning())
+            .put("pendingDeviceEvents", DeviceEvents.pendingCount(context))
+            .put("notificationListener", DeviceEventNotificationListener.getDebugSummary(context))
     }
 }

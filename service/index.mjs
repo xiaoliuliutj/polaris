@@ -43,6 +43,7 @@ import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
 import { refreshUserToolSchemas } from './core/user-tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
+import { createDeviceEventHandler } from './core/device-events.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
 
@@ -167,6 +168,14 @@ const scheduler = new Scheduler({
   conversation,
   events,
   memory,
+  ledgerStore,
+})
+const handleDeviceEvent = createDeviceEventHandler({
+  ledgerStore,
+  deliveryStore,
+  scheduler,
+  conversation,
+  events,
 })
 const taskService = new TaskService({
   taskStore,
@@ -255,7 +264,7 @@ attachWebSocket(server, { path: '/ws' }, (conn, req) => {
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
-  attachDeviceChannel({ conn, auth, devices, events, config })
+  attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent: handleDeviceEvent })
 })
 
 server.listen(config.server.port, config.server.host, () => {

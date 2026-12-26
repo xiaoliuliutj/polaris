@@ -184,7 +184,8 @@ try {
   check('停用只影响当前用户', schemaNames(owner2Ctx).includes('memory.add'))
   updateCatalogTool({ dataDir, tools: registry, ...ownerCtx, id: 'memory.add', body: { enabled: true } })
   check('重新启用恢复', schemaNames(ownerCtx).includes('memory.add'))
-  check('待接入工具不可启用', await rejects(() => updateCatalogTool({ dataDir, tools: registry, ...ownerCtx, id: 'android_app_status', body: { enabled: true } }), /待接入/))
+  check('android_app_status 已接入（可用、默认启用）', catalog(ownerCtx).find((t) => t.id === 'android_app_status')?.available === true
+    && catalog(ownerCtx).find((t) => t.id === 'android_app_status')?.enabled === true)
 
   // ---- _meta 模板 / 列表 ----
   const tpl = await registry.execute('_meta', { action: 'get_tool_template', name: 'smoke_echo', description: '冒烟回声' }, userCtx)
@@ -270,8 +271,9 @@ try {
   updateCatalogTool({ dataDir, tools: registry, ...ownerCtx, id: 'android_notification', body: { enabled: true } })
   await registry.execute('android_notification', { title: 'hi', body: 'there' }, ownerCtx)
   check('启用后 android_notification 可执行并进入 schemas', deviceCalls.some((c) => c.tool === 'android.notify' && c.args.title === 'hi') && schemaNames(ownerCtx).includes('android_notification'))
-  check('外接工具待接入（android_app_status）不进 schemas / 不可执行', !schemaNames(ownerCtx).includes('android_app_status')
-    && await rejects(() => registry.execute('android_app_status', {}, ownerCtx), /待接入/))
+  await registry.execute('android_app_status', {}, ownerCtx)
+  check('外接工具 android_app_status 已接入并路由到 android.app.status', schemaNames(ownerCtx).includes('android_app_status')
+    && deviceCalls.some((c) => c.tool === 'android.app.status'))
   updateCatalogTool({ dataDir, tools: registry, ...ownerCtx, id: 'android_location', body: { enabled: false } })
   check('外接工具启停按用户隔离', !schemaNames(ownerCtx).includes('android_location') && schemaNames(otherCtx).includes('android_location')
     && await rejects(() => registry.execute('android_location', {}, ownerCtx), /已停用/))

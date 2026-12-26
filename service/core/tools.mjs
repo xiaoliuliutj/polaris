@@ -1275,6 +1275,105 @@ export class ToolRegistry {
         return await handleEmail({ dataDir: this.dataDir, userId: ctx.userId, args })
       } catch (err) { throw fail(err) }
     })
+
+    add('ledger', '记账本工具（手机支付通知 / 银行短信自动记账的配套）。action=summary 按月份统计（支出/收入/分类排行/预算进度，month 默认本月，传 "all" 看全部）；action=list 查明细（可按 month/category/keyword/direction 筛选，返回带 id 的账目行）；action=add 手动补录一笔（现金消费、漏记的，amount 必填；不填 category 会按商户/备注自动分类）；action=update 修改一笔（id + 要改的字段：amount/direction/merchant/category/detail/time/note）；action=delete 删除一笔（id）；action=budget 查看预算，传 monthly 设置月预算（超过时自动提醒一次，0=取消）；action=chart 生成当月账单图表（分类环形图+近6月趋势）并直接发回给用户。用法示例：主人问「这个月花了多少/餐饮花了多少」→ summary；「昨天那笔记错了」→ list 找 id → update；「现金买菜 20」→ add。', {
+      action: { type: 'string', enum: ['summary', 'list', 'add', 'update', 'delete', 'budget', 'chart'], description: '操作类型' },
+      month: { type: 'string', description: '月份 YYYY-MM；summary/chart 默认当前月，summary 可用 "all" 统计全部' },
+      category: { type: 'string', description: 'list 筛选：分类（餐饮/交通出行/购物/娱乐/医疗/学习/人情/其他）' },
+      keyword: { type: 'string', description: 'list 筛选：关键词（商户/备注/分类/渠道）' },
+      direction: { type: 'string', enum: ['expense', 'income'], description: 'list 筛选：expense 支出 / income 收入' },
+      limit: { type: 'integer', description: 'list 返回条数，默认 20' },
+      id: { type: 'string', description: 'update / delete 必填：账目 id（形如 led_xxxxxxxx）' },
+      amount: { type: 'number', description: 'add 必填 / update 可选：金额（元）' },
+      merchant: { type: 'string', description: '商户/对象，如「美团」「北京地铁」' },
+      detail: { type: 'string', description: '子类，如「外卖/餐饮」「打车」' },
+      time: { type: 'string', description: '时间（本地 "YYYY-MM-DD HH:mm" 或 ISO 8601），不传=现在' },
+      note: { type: 'string', description: '备注' },
+      monthly: { type: 'number', description: 'budget 专用：月预算金额（元），0=取消；不传=查看' },
+    }, ['action'], async (args, ctx) => {
+      if (!this.dataDir) throw fail(new Error('账本未启用'))
+      try {
+        const { LedgerStore } = await import('./ledger-store.mjs')
+        const nl = await import('./notify-ledger.mjs')
+        const store = this._ledgerStore || (this._ledgerStore = new LedgerStore(this.dataDir, {
+          timezone: this.config?.scheduler?.timezone || 'Asia/Shanghai',
+        }))
+        const userId = ctx.userId
+        if (!userId) throw new Error('缺少用户上下文')
+        const tz = store.timezone
+        switch (args.action) {
+          case 'summary': {
+            const month = args.month === 'all' ? 'all' : (args.month || store.monthKey(new Date()))
+            const ledger = store.read(userId)
+            const summary = store.summarize(ledger.entries, { month: month === 'all' ? '' : month })
+            const budget = month === 'all' ? null : store.budgetStatus(ledger, month)
+            return nl.formatSummaryText(summary, { month, budget })
+          }
+          case 'list': {
+            const list = nl.listLedgerEntries(store, userId, {
+              month: args.month || '',
+              category: args.category || '',
+              keyword: args.keyword || '',
+              direction: args.direction || '',
+              limit: args.limit || 20,
+            })
+            if (!list.length) return '没有符合条件的账目。'
+            return `共 ${list.length} 条（最新在前）：\n${list.map((e) => nl.formatEntryLine(e, tz)).join('\n')}`
+          }
+          case 'add': {
+            if (args.amount === undefined) throw new Error('add 需要 amount（金额，元）')
+            const { entry, budgetText } = nl.addManualEntry(store, userId, {
+              amount: args.amount,
+              direction: args.direction,
+              merchant: args.merchant,
+              category: args.category,
+              detail: args.detail,
+              time: args.time,
+              note: args.note,
+            })
+            return `✅ 已补录：${nl.formatEntryLine(entry, tz)}${budgetText ? `\n${budgetText}` : ''}`
+          }
+          case 'update': {
+            if (!args.id) throw new Error('update 需要 id')
+            const patch = {}
+            for (const k of ['amount', 'direction', 'merchant', 'category', 'detail', 'time', 'note']) {
+              if (args[k] !== undefined) patch[k] = args[k]
+            }
+            const { entry, budgetText } = nl.updateLedgerEntry(store, userId, args.id, patch)
+            return `✅ 已修改：${nl.formatEntryLine(entry, tz)}${budgetText ? `\n${budgetText}` : ''}`
+          }
+          case 'delete': {
+            if (!args.id) throw new Error('delete 需要 id')
+            const entry = nl.deleteLedgerEntry(store, userId, args.id)
+            return `🗑️ 已删除：${nl.formatEntryLine(entry, tz)}`
+          }
+          case 'budget': {
+            if (args.monthly === undefined) {
+              const st = nl.getBudgetStatus(store, userId, store.monthKey(new Date()))
+              if (!st.monthly) return '还没设置月预算。用 action=budget, monthly=<金额> 设置（0 取消）。'
+              const state = st.exceeded ? `⚠️ 已超支 ¥${(st.spent - st.monthly).toFixed(2)}` : `剩余 ¥${st.remaining.toFixed(2)}`
+              return `本月预算 ¥${st.monthly.toFixed(2)}｜已花 ¥${st.spent.toFixed(2)}（已用 ${st.percent}%）｜${state}`
+            }
+            nl.setMonthlyBudget(store, userId, args.monthly)
+            const st = nl.getBudgetStatus(store, userId, store.monthKey(new Date()))
+            if (!st.monthly) return '✅ 已取消月度预算。'
+            const tail = st.exceeded
+              ? `⚠️ 按当前支出已经超支 ¥${(st.spent - st.monthly).toFixed(2)}`
+              : `本月已花 ¥${st.spent.toFixed(2)}，还剩 ¥${st.remaining.toFixed(2)}`
+            return `✅ 已设月预算 ¥${st.monthly.toFixed(2)}，超过时会自动提醒一次（每月最多一次）。${tail}`
+          }
+          case 'chart': {
+            const month = /^\d{4}-\d{2}$/.test(String(args.month || '')) ? args.month : store.monthKey(new Date())
+            const { renderLedgerChart } = await import('./ledger-chart.mjs')
+            const res = await renderLedgerChart(store, userId, { month })
+            this._saveGeneratedMedia(ctx, { kind: 'image', fileName: `账单-${res.month}.png`, buffer: res.buffer, mime: 'image/png' })
+            return `✅ 已生成 ${res.month} 账单图表并直接发回给用户；当月支出 ¥${res.summary.expense.toFixed(2)}，共 ${res.summary.count} 笔。`
+          }
+          default:
+            throw new Error('未知 action')
+        }
+      } catch (err) { throw fail(err) }
+    })
   }
 
   /** 工具管理器（_meta）：用户工具 CRUD + 外接工具管理 */

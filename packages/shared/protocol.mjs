@@ -30,6 +30,7 @@ export const MSG = Object.freeze({
   CALL: 'call',
   RESULT: 'result',
   DEVICE_LIST: 'device_list',
+  DEVICE_EVENT: 'device_event',
 
   // 执行通道
   EXEC_START: 'exec.start',

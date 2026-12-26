@@ -37,6 +37,7 @@ const IMPLEMENTED_ANDROID_TOOLS = new Set([
   'android_alarm',
   'android_sms',
   'android_notification',
+  'android_app_status',
 ])
 
 export const BUILTIN_EXTERNAL_TOOLS = Object.freeze([
@@ -149,13 +150,13 @@ export const BUILTIN_EXTERNAL_TOOLS = Object.freeze([
     id: 'android_app_status',
     name: '手机 App 状态',
     summary: '查看天权 App 版本与权限状态',
-    description: '读取 Android 手机上 Polaris 天权 App 的版本号、通知使用权、短信/定位权限和后台服务状态，用于排查权限与版本问题（安卓端 app_status 能力待接入）。',
+    description: '读取 Android 手机上 Polaris 天权 App 的版本号、通知使用权（通知监听是否已授权/已连接）、短信（读取/接收）与定位权限、后台服务状态，用于排查权限与版本问题。',
     provider: TOOL_PROVIDER.ANDROID_NATIVE,
     icon: '📱',
     category: '手机',
     risk: 'low',
     tags: ['android', 'status', 'app', '权限'],
-    available: false,
+    available: true,
     enabledByDefault: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: true },
     impl: { type: TOOL_PROVIDER.ANDROID_NATIVE, deviceTool: 'android.app.status' },

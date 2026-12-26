@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.polaris.tianquan.notify.DeviceEvents
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -21,7 +22,8 @@ import java.util.concurrent.TimeUnit
 /**
  * 天权作为执行设备连接 /ws/device。
  *
- * 当前能力：定位 / 短信 / 闹钟 / 通知 / App 自更新（下载校验后发通知拉起安装器）。
+ * 当前能力：定位 / 短信 / 闹钟 / 通知 / App 自更新（下载校验后发通知拉起安装器） / App 状态；
+ * 反方向上报告警事件 device_event（通知监听 / 短信到达）。
  */
 class DeviceClient(
     private val context: Context,
@@ -33,7 +35,8 @@ class DeviceClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val native = NativeTools(context)
 
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var ready = false
     private var enabled = false
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
@@ -46,6 +49,7 @@ class DeviceClient(
         "android.alarm.set",
         "android.notify",
         "android.app.update",
+        "android.app.status",
     )
 
     fun start() {
@@ -56,6 +60,7 @@ class DeviceClient(
 
     fun stop() {
         enabled = false
+        ready = false
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
         ws?.close(1000, "bye")
@@ -88,22 +93,39 @@ class DeviceClient(
                         .put("protocol", 1)
                     webSocket.send(hello.toString())
                 }
-                "hello_ack" -> startHeartbeat(webSocket)
+                "hello_ack" -> {
+                    ready = true
+                    startHeartbeat(webSocket)
+                    // 通道就绪：把通知监听 / 短信到达攒下的 device_event 按序补发
+                    runCatching { DeviceEvents.flush(context) }
+                }
                 "heartbeat_ack" -> Unit
                 "call" -> handleCall(webSocket, msg)
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            ws = null
+            if (ws === webSocket) { ws = null; ready = false }
             heartbeatJob?.cancel()
             scheduleReconnect()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            ws = null
+            if (ws === webSocket) { ws = null; ready = false }
             heartbeatJob?.cancel()
             scheduleReconnect()
+        }
+    }
+
+    /** 把手机端事件（通知监听 / 短信到达）经设备通道发给天枢；通道没就绪返回 false（由调用方留队列） */
+    fun sendDeviceEvent(event: JSONObject): Boolean {
+        if (!ready) return false
+        val webSocket = ws ?: return false
+        return try {
+            val msg = JSONObject(event.toString()).put("type", "device_event")
+            webSocket.send(msg.toString())
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -144,6 +166,7 @@ class DeviceClient(
                         args.optBoolean("vibrate", true),
                     )
                     "android.notify" -> native.notify(args.optString("title"), args.optString("body"))
+                    "android.app.status" -> native.appStatus()
                     "android.app.update" -> {
                         val rawUrl = args.optString("url")
                         if (rawUrl.isBlank()) error("缺少安装包地址")

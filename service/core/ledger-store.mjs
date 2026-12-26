@@ -21,7 +21,7 @@ function normalizeBudget(raw) {
 }
 
 export function emptyLedger() {
-  return { version: 1, updatedAt: '', entries: [], recentEvents: [], budget: { monthly: 0, alertedMonth: '' } }
+  return { version: 1, updatedAt: '', entries: [], recentEvents: [], budget: { monthly: 0, alertedMonth: '' }, lastBriefMonth: '' }
 }
 
 export class LedgerStore {
@@ -51,6 +51,7 @@ export class LedgerStore {
       entries: raw.entries,
       recentEvents: Array.isArray(raw.recentEvents) ? raw.recentEvents : [],
       budget: normalizeBudget(raw.budget),
+      lastBriefMonth: String(raw.lastBriefMonth || ''),
     }
   }
 
