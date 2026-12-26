@@ -3,6 +3,7 @@
 云端常驻的个人 AI 核心。当前进度：**功能框架已全量落地**——会话/记忆/模型/工具/设备/执行/调度/任务/审批/文件/用量，PC Web 控制台 + Android 原生 App 骨架。
 
 > 实现细节、模块接口、扩展指南、变更记录见 [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md)。
+> Jarvis 功能基线（北极星 v1.0 对齐基准）见 [`docs/JARVIS-BASELINE-v1.0.md`](docs/JARVIS-BASELINE-v1.0.md)。
 > 设计文档见 `E:/Jarvis/userdata/user_1efb13a1ec/workspace/Polaris-*.md`。
 
 ## 组件
