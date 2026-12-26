@@ -255,16 +255,30 @@ fun PolarisApp() {
                 }
 
                 "file" -> {
-                    // 语音回复等文件消息（WS file 事件）：音频作为助手消息附件展示，可点按播放
+                    // 服务端发来的媒体消息（语音回复 / 工具生成的图片·语音·视频）：作为助手消息附件展示
                     val fileId = event.json.optString("id")
                     if (fileId.isNotBlank()) {
                         val already = messages.any { m -> m.attachments.any { it.mediaId == fileId } }
                         if (!already) {
-                            val kind = event.json.optString("kind").ifBlank { "file" }
                             val fileName = event.json.optString("fileName").ifBlank { "文件" }
-                            val mime = if (kind == "audio") {
-                                if (fileName.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "audio/wav"
-                            } else ""
+                            val mime = event.json.optString("mime").ifBlank {
+                                when {
+                                    fileName.endsWith(".mp3", ignoreCase = true) -> "audio/mpeg"
+                                    fileName.endsWith(".wav", ignoreCase = true) -> "audio/wav"
+                                    fileName.endsWith(".png", ignoreCase = true) -> "image/png"
+                                    fileName.endsWith(".jpg", ignoreCase = true) || fileName.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+                                    fileName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+                                    else -> ""
+                                }
+                            }
+                            val kind = event.json.optString("kind").ifBlank {
+                                when {
+                                    mime.startsWith("image/") -> "image"
+                                    mime.startsWith("video/") -> "video"
+                                    mime.startsWith("audio/") -> "audio"
+                                    else -> "file"
+                                }
+                            }
                             messages.add(
                                 ChatMessage(
                                     id = "file-$fileId",

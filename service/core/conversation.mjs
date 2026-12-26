@@ -19,6 +19,8 @@ import { createModelClient } from './model.mjs'
 import { estimateContextUsage, configuredContextWindow, resolveContextWindow, DEFAULT_CONTEXT_WINDOW } from './context-store.mjs'
 import { appDir } from './paths.mjs'
 import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
+import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
+import { kindOfFile } from './media-type.mjs'
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
@@ -371,6 +373,81 @@ export class ConversationService {
   }
 
   /**
+   * 入站附件多模态预处理：图片 → 图片理解，语音 → 转写，拼成给模型看的文字说明。
+   * 附件 kind 以 MIME 为准、文件名兜底（旧上传记录 kind 可能是 file）。
+   * 未配置对应能力或调用失败时不抛错，返回一句说明，由模型如实告知主人。
+   */
+  async _describeAttachments(userId, attachments, text = '') {
+    const list = Array.isArray(attachments) ? attachments : []
+    if (!list.length || !this.files) return ''
+    const notes = []
+    for (const att of list) {
+      const entry = this.files.get(userId, att.id || att.mediaId)
+      if (!entry) continue
+      const name = att.fileName || entry.name || '附件'
+      const mime = att.mime || entry.mime || ''
+      const declared = String(att.kind || '')
+      let kind = kindOfFile(mime, name)
+      if (kind === 'file' && ['image', 'audio', 'video'].includes(declared)) kind = declared
+      if (kind !== 'image' && kind !== 'audio' && kind !== 'video') continue
+      let buffer
+      try { buffer = fs.readFileSync(entry.path) } catch { continue }
+      const fileId = entry.id || att.id || att.mediaId || ''
+      if (kind === 'image') {
+        if (!isCapabilityConfigured(this.config, 'imageUnderstanding')) {
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}）：服务端未配置图片理解能力，无法看到图片内容]`)
+          continue
+        }
+        try {
+          const prompt = String(text || '').trim() || '请描述这张图片的内容。'
+          const res = await understandImage(this.config, { buffer, mime, prompt })
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}），图片理解结果]\n${res.text}`)
+        } catch (err) {
+          notes.push(`[用户发来图片「${name}」（文件ID：${fileId}），图片理解失败：${err.message || err}]`)
+        }
+      } else if (kind === 'audio') {
+        if (!isCapabilityConfigured(this.config, 'speechUnderstanding')) {
+          notes.push(`[用户发来语音「${name}」：服务端未配置语音理解能力，无法转写语音内容]`)
+          continue
+        }
+        try {
+          const res = await transcribeAudio(this.config, { buffer, fileName: name, mime })
+          notes.push(`[用户发来语音「${name}」，转写结果]\n${res.text || '（没有听出内容）'}`)
+        } catch (err) {
+          notes.push(`[用户发来语音「${name}」，语音转写失败：${err.message || err}]`)
+        }
+      } else if (kind === 'video') {
+        notes.push(`[用户发来视频「${name}」（文件ID：${fileId}）：服务端暂未接入视频理解，无法看到视频画面]`)
+      }
+    }
+    return notes.join('\n\n')
+  }
+
+  /**
+   * 工具生成的媒体（图片 / 语音 / 视频）发给用户：每条媒体单独落一条带附件的助手消息，并推 media.delivered。
+   * 与语音回复同构：历史里是附件消息，在线时 v1-ws 转成 file 事件让 App 直接展示。
+   */
+  async _deliverGeneratedMedia(userId, sessionId, mediaList, { runId = null } = {}) {
+    const items = Array.isArray(mediaList) ? mediaList : []
+    for (const att of items) {
+      if (!att || !att.id) continue
+      const message = this.sessions.append(userId, sessionId, {
+        type: 'assistant',
+        role: 'assistant',
+        text: '',
+        attachments: [att],
+        meta: { generatedMedia: true, runId },
+      })
+      this.emit(userId, 'media.delivered', {
+        sessionId,
+        messageId: message.id,
+        attachment: att,
+        timestamp: message.timestamp,
+      })
+    }
+  }
+
+  /**
    * 语音回复：把 <voice> 口语段合成为音频 → 存文件库 → 作为一条带音频附件的助手消息落盘 → 推送 voice.reply。
    * 合成失败或未配置语音合成时静默降级（只发文字）。
    */
@@ -418,6 +495,7 @@ export class ConversationService {
     const voiceReplyOn = this._voiceReplyEnabled(userId)
     const interactiveChannel = channel === 'app' || channel === 'client'
     let voiceText = ''
+    const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
 
     const userMessage = this.sessions.append(userId, sessionId, {
       type: 'user',
@@ -460,6 +538,16 @@ export class ConversationService {
         limit: this.config.agent.maxHistoryMessages,
       }).filter((m) => m.seq > compactedSeq)
       const modelMessages = toModelMessages(history)
+      const attachmentNotes = await this._describeAttachments(userId, attachments, text)
+      if (attachmentNotes) {
+        for (let i = modelMessages.length - 1; i >= 0; i -= 1) {
+          if (modelMessages[i].role === 'user') {
+            const prev = modelMessages[i].content ? `${modelMessages[i].content}\n\n` : ''
+            modelMessages[i] = { ...modelMessages[i], content: `${prev}${attachmentNotes}` }
+            break
+          }
+        }
+      }
       const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
       const toolHints = this.tools.hints(userId)
       const devicesSnap = this.devices.snapshot(userId)
@@ -629,6 +717,7 @@ export class ConversationService {
                 defaultDeviceId: meta.defaultDeviceId || null,
                 messageId,
                 runId,
+                media: mediaOut,
               })
               this.runStore?.finishStep(userId, runId, toolStep?.stepId, {
                 status: 'ok',
@@ -733,6 +822,7 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      await this._deliverGeneratedMedia(userId, sessionId, mediaOut, { runId })
       if (interactiveChannel && voiceText) {
         await this._deliverVoiceReply(userId, sessionId, voiceText)
       }
@@ -820,6 +910,7 @@ export class ConversationService {
       const handoff = String(meta.handoff || '')
       const voiceReplyOn = this._voiceReplyEnabled(userId)
       const interactiveChannel = channel === 'app' || channel === 'client'
+      const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
       const system = buildSystemPrompt({
         root: this.root,
         dataDir: this.dataDir,
@@ -831,6 +922,8 @@ export class ConversationService {
         voiceReply: voiceReplyOn,
       }) + (handoff ? `\n\n## 之前对话的压缩摘要\n${handoff}` : '')
 
+      const attachmentNotes = await this._describeAttachments(userId, attachments, text)
+      const sdkText = attachmentNotes ? `${text ? `${text}\n\n` : ''}${attachmentNotes}` : text
       const result = await runSdkAgent({
         config: runtime.config,
         dataDir: this.dataDir,
@@ -841,7 +934,7 @@ export class ConversationService {
         sourceDevice,
         defaultDeviceId: meta.defaultDeviceId || null,
         meta,
-        text,
+        text: sdkText,
         systemPrompt: system,
         contextHints: { memoryChars: memoryText.length },
         tools: this.tools,
@@ -849,6 +942,7 @@ export class ConversationService {
         runStore: this.runStore,
         sessions: this.sessions,
         emit: this.emit,
+        mediaOut,
         abortController: controller,
         drainInstructions: () => {
           const active = this.activeRuns.get(runId)
@@ -906,6 +1000,7 @@ export class ConversationService {
       })
       this._notifyRunFinished(runId, { ok: true, ...finished })
       this.emit(userId, 'turn.finished', finished)
+      await this._deliverGeneratedMedia(userId, sessionId, mediaOut, { runId })
       if (interactiveChannel && voiceText) {
         await this._deliverVoiceReply(userId, sessionId, voiceText)
       }

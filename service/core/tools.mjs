@@ -7,9 +7,25 @@
  *
  * 新增工具只在这里登记 schema + handler，不改 Agent 循环。
  */
+import fs from 'node:fs'
 import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
 import { LOCAL_TOOL_NAMES } from './local-exec.mjs'
 import { readAppRelease } from './app-release.mjs'
+import { generateImage, generateVideo, isCapabilityConfigured } from './multimodal.mjs'
+import { synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
+import { kindOfFile } from './media-type.mjs'
+
+function fileStamp() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+function withExtension(name, ext) {
+  const s = String(name || '').trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+  if (!s) return ''
+  return s.toLowerCase().endsWith(ext.toLowerCase()) ? s : `${s}${ext}`
+}
 
 const DEVICE_PARAM = {
   device: { type: 'string', description: '可选：指定设备 ID；不填则自动路由' },
@@ -64,6 +80,7 @@ export class ToolRegistry {
     this.local = new Map()
     this._registerLocalTools()
     this._registerSelfTools()
+    this._registerMultimodalTools()
   }
 
   /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
@@ -151,6 +168,203 @@ export class ToolRegistry {
         by: ctx.userId || null,
       }),
       { approval: true, ownerOnly: true },
+    )
+  }
+
+  /** 把工具生成的媒体存入文件库，并登记到本回合的媒体发送队列（ctx.media） */
+  _saveGeneratedMedia(ctx, { kind, fileName, buffer, mime }) {
+    if (!this.files) throw makeError(ERROR_CODES.TOOL_NOT_FOUND, '文件通道未启用')
+    const userId = ctx?.userId
+    if (!userId) throw makeError(ERROR_CODES.AUTH_UNAUTHENTICATED, '缺少用户上下文')
+    const entry = typeof this.files.saveGenerated === 'function'
+      ? this.files.saveGenerated(userId, { name: fileName, buffer, kind: `generated_${kind}`, mime })
+      : this.files.saveInbound(userId, { name: fileName, buffer, kind: `generated_${kind}`, mime })
+    const attachment = {
+      id: entry.id,
+      mediaId: entry.id,
+      fileName: entry.name,
+      mime: entry.mime || mime || '',
+      size: entry.size,
+      kind,
+    }
+    if (Array.isArray(ctx.media)) ctx.media.push(attachment)
+    return attachment
+  }
+
+  /** 多模态生成工具：AI 给用户发图片 / 语音 / 视频（配置见 config.multimodal 与 config.speech） */
+  _registerMultimodalTools() {
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+
+    add(
+      'image.generate',
+      'AI 图像生成 / 图生图：按文字描述生成图片（默认阿里云百炼 qwen-image-3.0）；可选传 imageId 引用用户发来的图片做参考图编辑。生成成功后图片会直接作为图片消息发给用户，不需要再调用 file.write。',
+      {
+        prompt: { type: 'string', description: '画面描述：主体、动作、场景、风格、配色、构图；图里要出现的文字直接写出来（最长 1000 字）' },
+        size: { type: 'string', description: '可选：尺寸 宽x高，如 1024x1024、1280x720、1024x1536；默认 1024x1024' },
+        imageId: { type: 'string', description: '可选：参考图文件 ID（用户发来图片时说明里的「文件ID」），用于图生图 / 按图编辑' },
+        model: { type: 'string', description: '可选：模型名，默认按配置（qwen-image-3.0）' },
+        fileName: { type: 'string', description: '可选：发送给用户的文件名' },
+      },
+      ['prompt'],
+      async (args, ctx) => {
+        if (!isCapabilityConfigured(this.config, 'imageGeneration')) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '服务端未配置图片生成能力，无法生成图片')
+        }
+        const prompt = String(args.prompt ?? '').trim()
+        if (!prompt) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'prompt 不能为空')
+        if ([...prompt].length > 1000) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'prompt 最长 1000 字')
+        let imageBuffer = null
+        let imageMime = 'image/png'
+        if (args.imageId) {
+          const ref = this.files?.get(ctx.userId, String(args.imageId))
+          if (!ref) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `找不到参考图文件：${args.imageId}`)
+          if (kindOfFile(ref.mime, ref.name) !== 'image') {
+            throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, 'imageId 对应的文件不是图片')
+          }
+          try {
+            imageBuffer = fs.readFileSync(ref.path)
+            imageMime = ref.mime || 'image/png'
+          } catch {
+            throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '参考图读取失败')
+          }
+        }
+        let result
+        try {
+          result = await generateImage(this.config, { prompt, size: args.size, model: args.model, imageBuffer, imageMime })
+        } catch (err) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `图片生成失败：${err.message || err}`)
+        }
+        const fileName = withExtension(args.fileName, '.png') || `图片_${fileStamp()}.png`
+        const att = this._saveGeneratedMedia(ctx, { kind: 'image', fileName, buffer: result.buffer, mime: result.mimeType || 'image/png' })
+        return {
+          fileId: att.id,
+          mediaId: att.mediaId,
+          fileName: att.fileName,
+          mime: att.mime,
+          size: att.size,
+          kind: 'image',
+          mode: imageBuffer ? 'edit' : 'generate',
+          model: result.model,
+          note: '图片已生成并直接发给用户（会话里会出现图片消息），不需要再调用 file.write。',
+        }
+      },
+      { ownerOnly: true },
+    )
+
+    add(
+      'video.generate',
+      'AI 视频生成：调用阿里云百炼 Wan 3.0（wan3.0-video）按文字描述生成短视频（最长 30 秒，可带 AI 音轨，默认 720P / 5 秒 / 自适应比例）。异步生成通常要 30 秒到几分钟，完成后 MP4 会直接作为视频消息发给用户，不需要再调用 file.write。',
+      {
+        prompt: { type: 'string', description: '视频描述：主体、动作、场景、镜头运动、风格（最长 5000 字）' },
+        duration: { type: 'integer', description: '可选：时长（秒），2-30，默认 5' },
+        resolution: { type: 'string', enum: ['480P', '720P', '1080P'], description: '可选：分辨率，默认 720P' },
+        ratio: { type: 'string', enum: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], description: '可选：画面比例，默认 adaptive' },
+        audio: { type: 'boolean', description: '可选：是否生成 AI 音轨，默认 true' },
+        seed: { type: 'integer', description: '可选：随机种子' },
+        model: { type: 'string', description: '可选：模型名，默认按配置（wan3.0-video）' },
+        waitSeconds: { type: 'integer', description: '可选：最长等待秒数，默认 420' },
+        fileName: { type: 'string', description: '可选：发送给用户的文件名' },
+      },
+      ['prompt'],
+      async (args, ctx) => {
+        if (!isCapabilityConfigured(this.config, 'videoGeneration')) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '服务端未配置视频生成能力，无法生成视频')
+        }
+        const prompt = String(args.prompt ?? '').trim()
+        if (!prompt) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'prompt 不能为空')
+        if ([...prompt].length > 5000) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'prompt 最长 5000 字')
+        let duration
+        if (args.duration !== undefined && args.duration !== null && args.duration !== '') {
+          duration = Number(args.duration)
+          if (!Number.isInteger(duration) || duration < 2 || duration > 30) {
+            throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'duration 需为 2-30 的整数秒')
+          }
+        }
+        const waitSeconds = Math.max(10, Math.min(1800, Number(args.waitSeconds) || 420))
+        const pollIntervalMs = Number(this.config?.multimodal?.videoGeneration?.pollIntervalMs) || 5000
+        let result
+        try {
+          result = await generateVideo(this.config, {
+            prompt,
+            model: args.model,
+            duration,
+            resolution: args.resolution,
+            ratio: args.ratio,
+            audio: args.audio,
+            seed: args.seed,
+            pollIntervalMs,
+            timeoutMs: waitSeconds * 1000,
+          })
+        } catch (err) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `视频生成失败：${err.message || err}`)
+        }
+        const fileName = withExtension(args.fileName, '.mp4') || `视频_${fileStamp()}.mp4`
+        const att = this._saveGeneratedMedia(ctx, { kind: 'video', fileName, buffer: result.buffer, mime: result.mimeType || 'video/mp4' })
+        return {
+          fileId: att.id,
+          mediaId: att.mediaId,
+          fileName: att.fileName,
+          mime: att.mime,
+          size: att.size,
+          kind: 'video',
+          model: result.model,
+          taskId: result.taskId,
+          duration: result.duration,
+          note: '视频已生成并直接发给用户（会话里会出现视频消息），不需要再调用 file.write。',
+        }
+      },
+    )
+
+    add(
+      'speech.generate',
+      '语音生成（文字转语音）：把文字合成为语音（主人复刻音色，阿里云百炼 qwen-audio-3.1-tts-plus），生成成功后作为可播放的语音消息直接发给用户，不需要再调用 file.write。',
+      {
+        text: { type: 'string', description: '要朗读的文字（最多约 1024 字，超长会截断）' },
+        voice: { type: 'string', description: '可选：音色名，默认按配置' },
+        model: { type: 'string', description: '可选：模型名，默认按配置' },
+        fileName: { type: 'string', description: '可选：发送给用户的文件名' },
+      },
+      ['text'],
+      async (args, ctx) => {
+        if (!isSpeechConfigured(this.config)) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, '服务端未配置语音生成能力，无法生成语音')
+        }
+        const text = String(args.text ?? '').trim()
+        if (!text) throw makeError(ERROR_CODES.PROTOCOL_BAD_REQUEST, 'text 不能为空')
+        let result
+        try {
+          result = await synthesizeSpeech(this.config, text, { voice: args.voice, model: args.model })
+        } catch (err) {
+          throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `语音生成失败：${err.message || err}`)
+        }
+        const ext = result.format === 'mp3' ? '.mp3' : '.wav'
+        const fileName = withExtension(args.fileName, ext) || `语音_${fileStamp()}${ext}`
+        const att = this._saveGeneratedMedia(ctx, { kind: 'audio', fileName, buffer: result.buffer, mime: result.mimeType || 'audio/wav' })
+        return {
+          fileId: att.id,
+          mediaId: att.mediaId,
+          fileName: att.fileName,
+          mime: att.mime,
+          size: att.size,
+          kind: 'audio',
+          model: result.model,
+          note: '语音已生成并直接发给用户（会话里会出现可播放的语音条），不需要再调用 file.write。',
+        }
+      },
     )
   }
 

@@ -5,6 +5,9 @@
  * 这里把 Polaris 内部数据结构转成 v1 前端读取的形状。
  */
 import { parseLocalDateTime, zonedParts } from '../core/tz.mjs'
+import { kindOfFile } from '../core/media-type.mjs'
+
+export { kindOfMime } from '../core/media-type.mjs'
 
 const DEFAULT_TZ = 'Asia/Shanghai'
 
@@ -15,14 +18,6 @@ export function isoNow() {
 export function shortText(value, max = 40) {
   const text = String(value || '').replace(/\s+/g, ' ').trim()
   return text.length > max ? `${text.slice(0, max)}…` : text
-}
-
-export function kindOfMime(mime) {
-  const m = String(mime || '').toLowerCase()
-  if (m.startsWith('image/')) return 'image'
-  if (m.startsWith('video/')) return 'video'
-  if (m.startsWith('audio/')) return 'audio'
-  return 'file'
 }
 
 /**
@@ -48,7 +43,7 @@ export function mapSessionMessage(msg, { runSource = null } = {}) {
       fileName: item.fileName || item.name || '附件',
       mime: item.mime || '',
       size: Number(item.size) || 0,
-      kind: item.kind || kindOfMime(item.mime),
+      kind: (item.kind && item.kind !== 'file' ? item.kind : kindOfFile(item.mime, item.fileName || item.name)),
     }
   })
   if (msg.type === 'user') {

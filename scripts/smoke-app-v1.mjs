@@ -22,37 +22,102 @@ config.paths.dataDir = path.join(tmp, 'data')
 config.paths.logsDir = path.join(tmp, 'logs')
 config.paths.releasesDir = path.join(tmp, 'releases')
 
-// 本地假 TTS 服务（语音回复冒烟用）：按 DashScope SpeechSynthesizer 协议返回一段假 wav
+// 本地假多模态服务（语音回复 / 入站图片理解 / 语音转写 / 出站图片·语音·视频生成冒烟用）
 const ttsRequests = []
+const mmRequests = []
 const fakeWav = Buffer.from('RIFF-fake-wav-voice-reply')
+const fakeGenImage = Buffer.from('fake-generated-image-png')
+const fakeGenVideo = Buffer.from('fake-generated-video-mp4')
+let mmBase = ''
 const ttsServer = http.createServer((req, res) => {
-  if (req.method === 'POST' && req.url === '/api/v1/services/audio/tts/SpeechSynthesizer') {
+  const url = req.url || ''
+  if (req.method === 'GET' && url === '/gen.png') {
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(fakeGenImage)
+    return
+  }
+  if (req.method === 'GET' && url === '/gen.mp4') {
+    res.writeHead(200, { 'content-type': 'video/mp4' })
+    res.end(fakeGenVideo)
+    return
+  }
+  if (req.method === 'POST' && url === '/api/v1/services/aigc/video-generation/video-synthesis') {
     let body = ''
     req.on('data', (c) => { body += c })
     req.on('end', () => {
-      try { ttsRequests.push({ auth: req.headers.authorization || '', body: JSON.parse(body || '{}') }) } catch {}
+      try { mmRequests.push({ url, body: JSON.parse(body || '{}') }) } catch {}
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ output: { audio: { data: `data:audio/wav;base64,${fakeWav.toString('base64')}` } } }))
+      res.end(JSON.stringify({ output: { task_id: 'task-app-v1' } }))
+    })
+    return
+  }
+  if (req.method === 'GET' && url === '/api/v1/tasks/task-app-v1') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ output: { task_status: 'SUCCEEDED', video_url: `${mmBase}/gen.mp4`, duration: 5 } }))
+    return
+  }
+  if (req.method === 'POST' && (url === '/compatible-mode/v1/chat/completions'
+    || url === '/api/v1/services/aigc/multimodal-generation/generation'
+    || url === '/api/v1/services/audio/tts/SpeechSynthesizer')) {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      let json = {}
+      try { json = JSON.parse(body || '{}') } catch {}
+      if (url === '/api/v1/services/audio/tts/SpeechSynthesizer') {
+        ttsRequests.push({ auth: req.headers.authorization || '', body: json })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ output: { audio: { data: `data:audio/wav;base64,${fakeWav.toString('base64')}` } } }))
+        return
+      }
+      mmRequests.push({ url, body: json })
+      if (url === '/compatible-mode/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ model: json.model, choices: [{ message: { content: '这是一只柴犬，戴着红围巾' } }] }))
+        return
+      }
+      if (json.input?.messages?.[0]?.content?.[0]?.type === 'input_audio') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ output: { text: '今天天气不错' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ output: { choices: [{ message: { content: [{ image: `${mmBase}/gen.png` }] } }] } }))
     })
     return
   }
   res.writeHead(404).end()
 })
 await new Promise((resolve) => ttsServer.listen(0, '127.0.0.1', resolve))
+mmBase = `http://127.0.0.1:${ttsServer.address().port}`
 config.speech = {
   provider: 'aliyun',
-  baseUrl: `http://127.0.0.1:${ttsServer.address().port}`,
+  baseUrl: mmBase,
   model: 'qwen-tts-smoke',
   voice: 'smoke-voice',
   format: 'wav',
   sampleRate: 16000,
   apiKeyEnv: 'POLARIS_SPEECH_KEY',
 }
+config.multimodal = {
+  imageUnderstanding: { provider: 'aliyun', baseUrl: mmBase, model: 'qwen-vl-smoke', apiKeyEnv: 'POLARIS_IMAGE_UNDERSTAND_KEY' },
+  speechUnderstanding: { provider: 'aliyun', baseUrl: mmBase, model: 'qwen-asr-smoke', apiKeyEnv: 'POLARIS_SPEECH_UNDERSTAND_KEY' },
+  imageGeneration: { provider: 'aliyun', baseUrl: mmBase, model: 'qwen-image-smoke', apiKeyEnv: 'POLARIS_IMAGE_GEN_KEY' },
+  videoGeneration: { provider: 'aliyun', baseUrl: mmBase, model: 'wan-smoke', apiKeyEnv: 'POLARIS_VIDEO_GEN_KEY', pollIntervalMs: 10 },
+}
 fs.writeFileSync(configFile, JSON.stringify(config, null, 2))
 
 const child = spawn(process.execPath, [path.join(ROOT, 'service', 'index.mjs')], {
   cwd: ROOT,
-  env: { ...process.env, POLARIS_CONFIG: configFile, POLARIS_SPEECH_KEY: 'smoke-speech-key' },
+  env: {
+    ...process.env,
+    POLARIS_CONFIG: configFile,
+    POLARIS_SPEECH_KEY: 'smoke-speech-key',
+    POLARIS_IMAGE_UNDERSTAND_KEY: 'smoke-mm-key',
+    POLARIS_SPEECH_UNDERSTAND_KEY: 'smoke-mm-key',
+    POLARIS_IMAGE_GEN_KEY: 'smoke-mm-key',
+    POLARIS_VIDEO_GEN_KEY: 'smoke-mm-key',
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 })
@@ -256,6 +321,79 @@ try {
   const voiceMsg = (curVoice.json.messages || []).find((m) => m.role === 'bot' && Array.isArray(m.attachments) && m.attachments.some((a) => a.kind === 'audio'))
   check('语音回复：会话历史含音频附件消息', !!voiceMsg && voiceMsg.attachments[0].fileName.startsWith('语音回复_') && voiceMsg.attachments[0].mediaId, JSON.stringify(voiceMsg))
   await api('/api/v1/settings', { method: 'PUT', token, body: { voiceReply: false } })
+
+  // ---- 多模态：入站图片理解 / 语音转写；出站图片·语音·视频生成 ----
+  // 1) 用户发图片 → 自动图片理解 → 模型上下文里能读到图片理解结果
+  const upImage = await api('/api/v1/upload', {
+    method: 'POST',
+    token,
+    headers: { 'x-file-name': encodeURIComponent('小狗.png'), 'content-type': 'image/png' },
+    rawBody: Buffer.from('fake-user-png'),
+  })
+  check('多模态：图片上传保留 image/png', upImage.status === 200 && upImage.json.mime === 'image/png', JSON.stringify(upImage.json))
+  const sinceImgMsg = conn.events.length
+  await api('/api/v1/session/message', { method: 'POST', token, body: { text: '这是什么狗', attachmentIds: [upImage.json.id], clientMessageId: 'cm-v1-img' } })
+  const gotImgReply = await waitFor(() => conn.events.slice(sinceImgMsg).some((e) => e.type === 'assistant' && String(e.text || '').includes('这是一只柴犬')), 15000)
+  check('多模态：发图片 → 图片理解结果进模型上下文', gotImgReply, JSON.stringify(conn.events.slice(sinceImgMsg).filter((e) => e.type === 'assistant')))
+  const curImg = await api('/api/v1/session/current', { token })
+  const userImgMsg = (curImg.json.messages || []).find((m) => m.role === 'user' && Array.isArray(m.attachments) && m.attachments.some((a) => a.mediaId === upImage.json.id))
+  check('多模态：用户图片消息附件 kind=image', userImgMsg?.attachments?.[0]?.kind === 'image' && userImgMsg?.attachments?.[0]?.mime === 'image/png', JSON.stringify(userImgMsg?.attachments))
+
+  // 2) 用户发语音（m4a）→ 自动转写 → 模型上下文里能读到转写结果
+  const upVoice = await api('/api/v1/upload', {
+    method: 'POST',
+    token,
+    headers: { 'x-file-name': encodeURIComponent(`语音_${Date.now()}.m4a`), 'content-type': 'audio/mp4' },
+    rawBody: Buffer.from('fake-user-m4a'),
+  })
+  check('多模态：语音上传保留 audio/mp4', upVoice.status === 200 && upVoice.json.mime === 'audio/mp4', JSON.stringify(upVoice.json))
+  const sinceVoiceIn = conn.events.length
+  await api('/api/v1/session/message', { method: 'POST', token, body: { text: '', attachmentIds: [upVoice.json.id], clientMessageId: 'cm-v1-voice-in' } })
+  const gotVoiceInput = await waitFor(() => conn.events.slice(sinceVoiceIn).some((e) => e.type === 'assistant' && String(e.text || '').includes('今天天气不错')), 15000)
+  check('多模态：发语音 → 转写结果进模型上下文', gotVoiceInput, JSON.stringify(conn.events.slice(sinceVoiceIn).filter((e) => e.type === 'assistant')))
+  const curVoiceIn = await api('/api/v1/session/current', { token })
+  const userVoiceMsg = (curVoiceIn.json.messages || []).find((m) => m.role === 'user' && Array.isArray(m.attachments) && m.attachments.some((a) => a.mediaId === upVoice.json.id))
+  check('多模态：用户语音消息附件 kind=audio', userVoiceMsg?.attachments?.[0]?.kind === 'audio' && userVoiceMsg?.attachments?.[0]?.mime === 'audio/mp4', JSON.stringify(userVoiceMsg?.attachments))
+
+  // 3) AI 发图片（image.generate 工具）
+  const sinceImgTool = conn.events.length
+  await api('/api/v1/session/message', { method: 'POST', token, body: { text: '[tool:image.generate]画一只猫', clientMessageId: 'cm-v1-gen-img' } })
+  const gotImgFile = await waitFor(() => conn.events.slice(sinceImgTool).some((e) => e.type === 'file' && e.kind === 'image'), 15000)
+  const imgEv = conn.events.slice(sinceImgTool).find((e) => e.type === 'file' && e.kind === 'image') || {}
+  check('多模态：image.generate → WS file 事件（图片）', gotImgFile && imgEv.isImage === true && String(imgEv.fileName).startsWith('图片_') && imgEv.mime === 'image/png' && String(imgEv.url).includes('/api/v1/media/'), JSON.stringify(imgEv))
+  const imgDl = await fetch(base + imgEv.url)
+  const imgDlBytes = Buffer.from(await imgDl.arrayBuffer())
+  check('多模态：生成的图片可下载且内容一致', imgDl.status === 200 && imgDlBytes.equals(fakeGenImage), `${imgDl.status} ${imgDlBytes.length}`)
+  const imgRange = await fetch(base + imgEv.url, { headers: { range: 'bytes=0-3' } })
+  const imgRangeBytes = Buffer.from(await imgRange.arrayBuffer())
+  check('多模态：媒体接口支持 Range（206）', imgRange.status === 206 && imgRange.headers.get('content-range') === `bytes 0-3/${fakeGenImage.length}` && imgRangeBytes.equals(fakeGenImage.subarray(0, 4)), `${imgRange.status} ${imgRange.headers.get('content-range')}`)
+  const curGenImg = await api('/api/v1/session/current', { token })
+  const genImgMsg = (curGenImg.json.messages || []).find((m) => m.role === 'bot' && Array.isArray(m.attachments) && m.attachments.some((a) => a.kind === 'image' && a.fileName === imgEv.fileName))
+  check('多模态：生成图片落入会话助手附件消息', !!genImgMsg && genImgMsg.attachments[0].mediaId === imgEv.id, JSON.stringify(genImgMsg))
+
+  // 4) AI 发语音（speech.generate 工具）
+  const sinceSpeechTool = conn.events.length
+  await api('/api/v1/session/message', { method: 'POST', token, body: { text: '[tool:speech.generate]喵～听得到吗', clientMessageId: 'cm-v1-gen-speech' } })
+  const gotSpeechFile = await waitFor(() => conn.events.slice(sinceSpeechTool).some((e) => e.type === 'file' && e.kind === 'audio'), 15000)
+  const speechEv = conn.events.slice(sinceSpeechTool).find((e) => e.type === 'file' && e.kind === 'audio') || {}
+  check('多模态：speech.generate → WS file 事件（音频）', gotSpeechFile && speechEv.isImage === false && String(speechEv.fileName).startsWith('语音_') && speechEv.mime === 'audio/wav', JSON.stringify(speechEv))
+  const speechDl = await fetch(base + speechEv.url)
+  const speechDlBytes = Buffer.from(await speechDl.arrayBuffer())
+  check('多模态：生成的语音可下载且内容一致', speechDl.status === 200 && speechDlBytes.equals(fakeWav), `${speechDl.status} ${speechDlBytes.length}`)
+  check('多模态：speech.generate TTS 请求带朗读文本', ttsRequests.some((r) => r.body.input?.text === '喵～听得到吗'), JSON.stringify(ttsRequests.at(-1)?.body))
+
+  // 5) AI 发视频（video.generate 工具）
+  const sinceVideoTool = conn.events.length
+  await api('/api/v1/session/message', { method: 'POST', token, body: { text: '[tool:video.generate]一只猫在草地上散步', clientMessageId: 'cm-v1-gen-video' } })
+  const gotVideoFile = await waitFor(() => conn.events.slice(sinceVideoTool).some((e) => e.type === 'file' && e.kind === 'video'), 15000)
+  const videoEv = conn.events.slice(sinceVideoTool).find((e) => e.type === 'file' && e.kind === 'video') || {}
+  check('多模态：video.generate → WS file 事件（视频）', gotVideoFile && videoEv.isImage === false && String(videoEv.fileName).startsWith('视频_') && videoEv.mime === 'video/mp4', JSON.stringify(videoEv))
+  const videoDl = await fetch(base + videoEv.url)
+  const videoDlBytes = Buffer.from(await videoDl.arrayBuffer())
+  check('多模态：生成的视频可下载且内容一致', videoDl.status === 200 && videoDlBytes.equals(fakeGenVideo), `${videoDl.status} ${videoDlBytes.length}`)
+  const curGenVideo = await api('/api/v1/session/current', { token })
+  const genVideoMsg = (curGenVideo.json.messages || []).find((m) => m.role === 'bot' && Array.isArray(m.attachments) && m.attachments.some((a) => a.kind === 'video'))
+  check('多模态：生成视频落入会话助手附件消息', !!genVideoMsg && genVideoMsg.attachments[0].mediaId === videoEv.id, JSON.stringify(genVideoMsg))
 
   // ---- 模型与能力（设置） ----
   const modelCreate = await api('/api/v1/settings/models', { method: 'POST', token, body: { capability: 'chat', rawConfig: { env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'sk-smoke-secret' }, model: 'smoke-llm' }, contextWindow: 200000 } })

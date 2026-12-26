@@ -84,6 +84,7 @@ export async function runSdkAgent({
   runStore,
   sessions,
   emit,
+  mediaOut = null,
   abortController,
   drainInstructions,
   contextHints = {},
@@ -95,7 +96,7 @@ export async function runSdkAgent({
     )
   }
 
-  const ctx = { userId, role, sessionId, runId, sourceDevice, defaultDeviceId, messageId: null }
+  const ctx = { userId, role, sessionId, runId, sourceDevice, defaultDeviceId, messageId: null, media: mediaOut }
   let toolCalls = 0
   let usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let activeSessionId = meta?.agentSessionId || null
