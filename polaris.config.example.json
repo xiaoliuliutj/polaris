@@ -71,6 +71,10 @@
   "selfUpdate": {
     "workspace": ""
   },
+  "localExec": {
+    "enabled": true,
+    "workspace": ""
+  },
   "limits": {
     "maxActiveRuns": 3,
     "maxActiveTasksPerDevice": 2,

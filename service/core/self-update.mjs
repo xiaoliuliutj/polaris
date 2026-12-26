@@ -156,6 +156,15 @@ export class SelfUpdateManager {
     return SECURITY_READONLY.has(norm)
   }
 
+  /** 受限路径判断（供天枢本地执行器复用同一套保护规则） */
+  isProtectedPath(rel) {
+    try {
+      return this._isProtected(this._normalizeRel(rel))
+    } catch {
+      return true
+    }
+  }
+
   _assertReadable(norm) {
     if (this._isProtected(norm)) throw new Error(`受限路径不可读取：${norm}`)
   }

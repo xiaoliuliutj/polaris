@@ -16,12 +16,13 @@ const DEFAULT_CALL_TIMEOUT_MS = 15000
 const WRITE_TOOLS = new Set(['fs.write', 'exec.run'])
 
 export class DeviceManager {
-  constructor({ onDevicesChanged = null, locks = null } = {}) {
+  constructor({ onDevicesChanged = null, locks = null, localExec = null } = {}) {
     this.devices = new Map() // deviceId -> device
     this.pending = new Map() // callId -> { resolve, reject, timer, deviceId, userId, workspaceId, lockRunId }
     this.execs = new Map() // execId -> { userId, deviceId, ws, client, workspaceId, lockRunId }
     this.onDevicesChanged = onDevicesChanged
     this.locks = locks
+    this.localExec = localExec
   }
 
   register(conn, { userId, deviceId, name, caps = [], platform = '', workspaceId = null, workspaceName = '' }) {
@@ -182,6 +183,10 @@ export class DeviceManager {
   }
 
   execStart(userId, msg, client = null) {
+    // local-first：天枢本地执行器可用且未指定目标设备时，在服务端本地执行
+    if (this.localExec && !msg.target && this.localExec.available()) {
+      return this.localExec.startSession({ userId, msg, client })
+    }
     const candidates = [...this.devices.values()].filter(
       (d) => d.userId === userId && d.online && d.caps.includes('exec')
     )
@@ -220,6 +225,9 @@ export class DeviceManager {
   }
 
   execControl(userId, msg) {
+    if (this.localExec && this.localExec.isLocalExec(msg.execId)) {
+      return this.localExec.controlSession(userId, msg)
+    }
     const exec = this.execs.get(msg.execId)
     if (!exec || exec.userId !== userId) return false
     try { exec.ws.send(JSON.stringify(msg)) } catch {}
@@ -261,6 +269,7 @@ export class DeviceManager {
       this.execs.delete(execId)
       this._releaseLock(exec.userId, exec.workspaceId, exec.lockRunId)
     }
+    this.localExec?.cancelForClient?.(client)
   }
 
   stats() {

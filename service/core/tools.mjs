@@ -2,12 +2,13 @@
  * 工具注册表
  *
  * 工具分两类：
- *   - local：服务端直接执行（记忆等）
- *   - device：路由到 Tianji/Tianquan 执行
+ *   - local：服务端直接执行（记忆/文件通道/self.*）
+ *   - device：路由到 Tianji/Tianquan 执行；天枢本地执行器支持的同名能力本地优先，显式 device 参数才上设备
  *
  * 新增工具只在这里登记 schema + handler，不改 Agent 循环。
  */
 import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
+import { LOCAL_TOOL_NAMES } from './local-exec.mjs'
 
 const DEVICE_PARAM = {
   device: { type: 'string', description: '可选：指定设备 ID；不填则自动路由' },
@@ -51,12 +52,13 @@ export const DEVICE_TOOLS = Object.freeze([
 ])
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
     this.config = config
     this.selfUpdate = selfUpdate
+    this.localExec = localExec
     this.local = new Map()
     this._registerLocalTools()
     this._registerSelfTools()
@@ -218,10 +220,16 @@ export class ToolRegistry {
   hints(userId) {
     const online = this.devices.list(userId)
     const deviceNames = new Set(DEVICE_TOOLS.map((t) => t.name))
-    return this.schemas().map((t) => ({
-      name: t.name,
-      description: `${t.description}${deviceNames.has(t.name) ? `（需设备在线，当前 ${online.length} 台）` : ''}`,
-    }))
+    const localNames = new Set(this.localExec ? LOCAL_TOOL_NAMES : [])
+    return this.schemas().map((t) => {
+      let suffix = ''
+      if (deviceNames.has(t.name)) {
+        suffix = localNames.has(t.name)
+          ? `（默认天枢本地执行；需在设备上执行时传 device 参数，当前 ${online.length} 台在线）`
+          : `（需设备在线，当前 ${online.length} 台）`
+      }
+      return { name: t.name, description: `${t.description}${suffix}` }
+    })
   }
 
   async execute(name, args = {}, ctx = {}) {
@@ -241,6 +249,10 @@ export class ToolRegistry {
       throw makeError(ERROR_CODES.TOOL_NOT_FOUND, `未知工具：${name}`, { details: { tool: name } })
     }
     const { device, ...rest } = args || {}
+    // local-first：天枢本地能执行就在本机执行；显式传 device 才上设备，本地工作区不可用时回退设备
+    if (this.localExec && !device && this.localExec.has(name) && this.localExec.available()) {
+      return { ok: true, data: await this.localExec.call(name, rest, ctx) }
+    }
     const timeoutMs = name === 'exec.run'
       ? Math.min(Number(rest.timeoutMs) || 120000, this.config.limits.execTimeoutMs)
       : 15000
