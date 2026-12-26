@@ -41,6 +41,7 @@ import { DeviceManager } from './core/devices.mjs'
 import { LocalExecutor } from './core/local-exec.mjs'
 import { EventHub } from './core/events.mjs'
 import { ToolRegistry } from './core/tools.mjs'
+import { refreshUserToolSchemas } from './core/user-tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
@@ -133,6 +134,9 @@ const devices = new DeviceManager({
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
 const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate, localExec, dataDir: DATA, scheduleStore })
+refreshUserToolSchemas(DATA)
+  .then((names) => { if (names.length) console.log(`[tianshu] refreshed user tool schemas: ${names.join(', ')}`) })
+  .catch(() => {})
 const conversation = new ConversationService({
   config,
   root: config._root,

@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -622,6 +624,12 @@ fun ToolsScreen(client: PolarisClient, onBack: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var scopeIdx by remember { mutableStateOf(1) } // 0 我的 1 全部
+    var busyId by remember { mutableStateOf("") }
+    var expandedId by remember { mutableStateOf("") }
+    var detail by remember { mutableStateOf<JSONObject?>(null) }
+    var detailLoading by remember { mutableStateOf(false) }
+    var cfgValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var saving by remember { mutableStateOf(false) }
 
     fun load() {
         scope.launch {
@@ -638,6 +646,102 @@ fun ToolsScreen(client: PolarisClient, onBack: () -> Unit) {
         }
     }
     LaunchedEffect(Unit) { load() }
+
+    fun replaceTool(updated: JSONObject?) {
+        if (updated == null) return
+        val id = updated.str("id")
+        tools = tools.map { item -> if (item.str("id") == id) updated else item }
+        if (detail?.str("id") == id) detail = updated
+    }
+
+    fun toggleTool(t: JSONObject) {
+        val id = t.str("id")
+        if (!t.optBoolean("available", true)) {
+            showToast(context, "该工具待接入，暂不可启用")
+            return
+        }
+        if (busyId.isNotBlank()) return
+        val next = !t.optBoolean("enabled", true)
+        busyId = id
+        scope.launch {
+            client.putJson("/api/v1/tools/${Uri.encode(id)}", JSONObject().put("enabled", next))
+                .onSuccess { res -> replaceTool(res.optJSONObject("tool")) }
+                .onFailure { showToast(context, "操作失败：${it.message ?: "请稍后再试"}") }
+            busyId = ""
+        }
+    }
+
+    fun toggleExpand(id: String) {
+        if (expandedId == id) {
+            expandedId = ""
+            detail = null
+            cfgValues = emptyMap()
+            return
+        }
+        expandedId = id
+        detail = null
+        detailLoading = true
+        cfgValues = emptyMap()
+        scope.launch {
+            client.getJson("/api/v1/tools/${Uri.encode(id)}")
+                .onSuccess { res ->
+                    if (expandedId != id) return@onSuccess
+                    val tool = res.optJSONObject("tool")
+                    detail = tool
+                    val map = mutableMapOf<String, String>()
+                    val cfg = tool?.optJSONObject("config")
+                    if (cfg != null) {
+                        val keys = cfg.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            map[key] = cfg.optString(key, "")
+                        }
+                    }
+                    cfgValues = map
+                    detailLoading = false
+                }
+                .onFailure {
+                    if (expandedId == id) {
+                        showToast(context, "加载详情失败：${it.message ?: "请稍后再试"}")
+                        expandedId = ""
+                        detail = null
+                        detailLoading = false
+                    }
+                }
+        }
+    }
+
+    fun saveTool(d: JSONObject) {
+        if (saving) return
+        val id = d.str("id")
+        val fields = d.optJSONArray("configFields")?.objects() ?: emptyList()
+        val config = JSONObject()
+        val secrets = JSONObject()
+        fields.forEach { field ->
+            val key = field.str("key")
+            val value = cfgValues[key] ?: ""
+            if (field.optBoolean("secret", false)) {
+                if (value.isNotBlank()) secrets.put(key, value)
+            } else {
+                config.put(key, value)
+            }
+        }
+        val body = JSONObject()
+            .put("enabled", d.optBoolean("enabled", true))
+            .put("config", config)
+            .put("secrets", secrets)
+        saving = true
+        scope.launch {
+            client.putJson("/api/v1/tools/${Uri.encode(id)}", body)
+                .onSuccess { res ->
+                    replaceTool(res.optJSONObject("tool"))
+                    cfgValues = emptyMap()
+                    showToast(context, "「${d.str("name").ifBlank { id }}」已保存")
+                }
+                .onFailure { showToast(context, "保存失败：${it.message ?: "请稍后再试"}") }
+            saving = false
+        }
+    }
 
     val q = query.trim().lowercase()
     val visible = tools.filter { t ->
@@ -699,61 +803,144 @@ fun ToolsScreen(client: PolarisClient, onBack: () -> Unit) {
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 visible.forEach { t ->
+                    val id = t.str("id")
                     val shape = RoundedCornerShape(12.dp)
-                    Row(
+                    Column(
                         Modifier
                             .fillMaxWidth()
                             .clip(shape)
                             .background(JarvisCard)
-                            .border(1.dp, JarvisLine, shape)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.Top,
+                            .border(1.dp, JarvisLine, shape),
                     ) {
-                        Box(
+                        Row(
                             Modifier
-                                .width(34.dp)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color(0xFFF1EEE4)),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clickable { toggleExpand(id) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Text(t.str("icon").ifBlank { "🧰" }, fontSize = 18.sp)
-                        }
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .width(34.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0xFFF1EEE4)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(t.str("icon").ifBlank { "🧰" }, fontSize = 18.sp)
+                            }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        t.str("name"),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = JarvisText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    when {
+                                        t.str("class") == "external" || t.str("source") == "external" || t.str("source") == "native" ->
+                                            SmallBadge("外接", Color(0xFFEFEDE5), Color(0xFF6F7A73))
+                                        t.str("source") == "user" -> SmallBadge("用户", Color(0xFFE8EEF6), Color(0xFF365B86))
+                                        else -> SmallBadge("系统", Color(0xFFE6EFE9), Color(0xFF2C6B50))
+                                    }
+                                    if (t.str("access") == "owner") {
+                                        Spacer(Modifier.width(4.dp))
+                                        SmallBadge("仅主人", Color(0xFFF4E9E1), Color(0xFF9A5A2E))
+                                    }
+                                    if (!t.optBoolean("available", true)) {
+                                        Spacer(Modifier.width(4.dp))
+                                        SmallBadge("待接入", Color(0xFFEFEDE5), Color(0xFF8A8F89))
+                                    } else if (!t.optBoolean("enabled", true)) {
+                                        Spacer(Modifier.width(4.dp))
+                                        SmallBadge("已停用", Color(0xFFEFEDE5), Color(0xFF8A8F89))
+                                    }
+                                }
+                                Spacer(Modifier.height(3.dp))
                                 Text(
-                                    t.str("name"),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = JarvisText,
-                                    maxLines = 1,
+                                    t.str("summary").ifBlank { t.str("description").ifBlank { "（无说明）" } },
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = JarvisMuted,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                when (t.str("source")) {
-                                    "system" -> SmallBadge("系统", Color(0xFFE6EFE9), Color(0xFF2C6B50))
-                                    "user" -> SmallBadge("用户", Color(0xFFE8EEF6), Color(0xFF365B86))
-                                    else -> SmallBadge(t.str("source"), Color(0xFFEFEDE5), Color(0xFF6F7A73))
-                                }
-                                if (!t.optBoolean("available", true)) {
-                                    Spacer(Modifier.width(4.dp))
-                                    SmallBadge("不可用", Color(0xFFEFEDE5), Color(0xFF8A8F89))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            JarvisToggle(t.optBoolean("enabled", true)) { toggleTool(t) }
+                        }
+                        if (expandedId == id) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                val d = detail
+                                if (detailLoading || d == null) {
+                                    HintText("正在加载详情…")
+                                } else {
+                                    Text(
+                                        d.str("description").ifBlank { d.str("summary").ifBlank { "（无说明）" } },
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        color = JarvisMuted,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    val external = d.str("class") == "external" || d.str("source") == "external" || d.str("source") == "native"
+                                    val editable = !external && d.optBoolean("configEditable", false)
+                                    val fields = d.optJSONArray("configFields")?.objects() ?: emptyList()
+                                    if (external) {
+                                        HintText("外接工具由主人统一配置；你只能启用或停用。")
+                                    } else if (editable && fields.isNotEmpty()) {
+                                        val hasSecrets = d.optJSONObject("hasSecrets") ?: JSONObject()
+                                        fields.forEach { field ->
+                                            val key = field.str("key")
+                                            val secret = field.optBoolean("secret", false)
+                                            val label = field.str("label").ifBlank { key }
+                                            Text(label, fontSize = 12.sp, color = JarvisMuted)
+                                            Spacer(Modifier.height(3.dp))
+                                            val inputShape = RoundedCornerShape(9.dp)
+                                            BasicTextField(
+                                                value = cfgValues[key] ?: "",
+                                                onValueChange = { cfgValues = cfgValues + (key to it) },
+                                                singleLine = true,
+                                                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                                                textStyle = TextStyle(fontSize = 13.sp, color = JarvisText),
+                                                cursorBrush = SolidColor(JarvisGreenSoft),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(inputShape)
+                                                    .background(Color(0xFFF7F5EF))
+                                                    .border(1.dp, JarvisLine, inputShape)
+                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                decorationBox = { inner ->
+                                                    Box {
+                                                        if ((cfgValues[key] ?: "").isEmpty()) {
+                                                            val placeholder = if (secret) {
+                                                                if (hasSecrets.optBoolean(key, false)) "已配置，留空保持不变"
+                                                                else field.str("placeholder").ifBlank { "填写密钥" }
+                                                            } else {
+                                                                field.str("placeholder").ifBlank { "未设置" }
+                                                            }
+                                                            Text(placeholder, fontSize = 13.sp, color = Color(0xFF8A938D))
+                                                        }
+                                                        inner()
+                                                    }
+                                                },
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                        }
+                                        GhostButton("保存配置", compact = true, onClick = { saveTool(d) })
+                                    } else {
+                                        HintText("这个工具没有需要配置的字段。")
+                                    }
                                 }
                             }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                t.str("summary").ifBlank { t.str("description").ifBlank { "（无说明）" } },
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = JarvisMuted,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        JarvisToggle(t.optBoolean("enabled", true)) {
-                            showToast(context, "北极星暂不支持在网页启停内置工具")
                         }
                     }
                 }

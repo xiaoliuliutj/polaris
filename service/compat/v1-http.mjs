@@ -23,6 +23,7 @@ import {
 import { kindOfFile, mimeOfName } from '../core/media-type.mjs'
 import { readState, evaluateState } from '../core/state.mjs'
 import { readCronArchive } from '../core/cron-history.mjs'
+import { listCatalog, getCatalogTool, updateCatalogTool } from '../core/tool-catalog.mjs'
 
 const SESSION_PAGE = 80
 const MILLION = 1_000_000
@@ -296,19 +297,7 @@ export function createV1Handler(deps) {
     return mapSessionMessage(msg, { runSource })
   }
 
-  const toolList = () => (typeof tools?.schemas === 'function' ? tools.schemas() : []).map((t) => ({
-    id: t.name,
-    name: t.name,
-    summary: t.description,
-    description: t.description,
-    icon: '🧰',
-    source: 'system',
-    class: 'local',
-    enabled: true,
-    available: true,
-    risk: 'low',
-    configEditable: false,
-  }))
+  const catalogFor = (user) => ({ dataDir, tools, userId: user.id, role: user.role || 'user' })
 
   const personaView = (user) => {
     const file = personaFile(dataDir, user.id)
@@ -992,28 +981,29 @@ export function createV1Handler(deps) {
         return reply(200, { records: [record] })
       }
 
-      // ---------- 工具（只读展示 Polaris 内置工具） ----------
+      // ---------- 工具（内置 + 用户工具 + 外接工具；设置页启停/配置） ----------
       if (req.method === 'GET' && p === '/api/v1/tools') {
-        requireUser(req)
-        const q = String(url.searchParams.get('q') || '').trim().toLowerCase()
-        const list = toolList().filter((t) => !q
-          || t.name.toLowerCase().includes(q)
-          || String(t.description || '').toLowerCase().includes(q))
+        const user = requireUser(req)
+        const q = String(url.searchParams.get('q') || '').trim()
+        const list = listCatalog({ ...catalogFor(user), query: q })
         return reply(200, { tools: list })
       }
 
       const toolMatch = p.match(/^\/api\/v1\/tools\/([^/]+)$/)
       if (toolMatch && req.method === 'GET') {
-        requireUser(req)
+        const user = requireUser(req)
         const id = decodeURIComponent(toolMatch[1])
-        const tool = toolList().find((t) => t.id === id)
+        const tool = getCatalogTool({ ...catalogFor(user), id })
         if (!tool) return reply(404, { ok: false, error: '工具不存在' })
         return reply(200, { tool })
       }
 
       if (toolMatch && req.method === 'PUT') {
-        requireUser(req)
-        return reply(400, { ok: false, error: '北极星暂不支持在网页启停内置工具' })
+        const user = requireUser(req)
+        const id = decodeURIComponent(toolMatch[1])
+        const body = await readJsonBody(req)
+        const tool = updateCatalogTool({ ...catalogFor(user), id, body })
+        return reply(200, { ok: true, tool })
       }
 
       if (req.method === 'POST' && p === '/api/v1/image-feedback') {

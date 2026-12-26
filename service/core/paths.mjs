@@ -110,6 +110,25 @@ export function appDir(dataDir, userId) {
   return path.join(userDir(dataDir, userId), 'app')
 }
 
+/** 用户创建的全局工具（所有用户共享使用；按创建者分目录） */
+export function userToolsDir(dataDir) {
+  return path.join(dataDir, 'tools')
+}
+
+export function userToolDir(dataDir, ownerId, name) {
+  return path.join(userToolsDir(dataDir), ownerId, name)
+}
+
+/** 外接工具全局定义（内置定义在代码里，文件只存覆盖/新增；可能含密钥，0600） */
+export function externalToolsFile(dataDir) {
+  return path.join(dataDir, 'external-tools.json')
+}
+
+/** 每用户工具启用状态 + 用户工具配置/密钥（0600） */
+export function toolSettingsFile(dataDir, userId) {
+  return path.join(appDir(dataDir, userId), 'tools.json')
+}
+
 export function usageDir(dataDir, userId) {
   return path.join(appDir(dataDir, userId), 'usage')
 }
