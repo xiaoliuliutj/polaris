@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -33,12 +34,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +67,19 @@ fun showToast(context: Context, text: String) {
 }
 
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+
+/** 状态栏图标颜色：聊天页深绿顶栏用白图标，其他页面浅画布用深图标 */
+@Composable
+fun SystemStatusBarStyle(darkIcons: Boolean) {
+    val view = LocalView.current
+    val context = LocalContext.current
+    SideEffect {
+        val activity = (context as? android.app.Activity) ?: (view.context as? android.app.Activity) ?: return@SideEffect
+        val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, view)
+        controller.isAppearanceLightStatusBars = darkIcons
+        controller.isAppearanceLightNavigationBars = true
+    }
+}
 
 /** org.json 的 JSONObject.NULL 经 optString 会变成 "null"，这里统一当空串处理 */
 fun JSONObject.str(key: String): String {

@@ -71,6 +71,8 @@ fun MainScreen(
     var settingsSub by remember { mutableStateOf<String?>(null) }
     var showPersona by remember { mutableStateOf(false) }
 
+    SystemStatusBarStyle(darkIcons = tab != "chat")
+
     Column(Modifier.fillMaxSize().background(JarvisCanvas)) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
