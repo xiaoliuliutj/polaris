@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -313,7 +314,6 @@ fun ChatScreen(
             mood = mood,
             moodSpecial = moodSpecial,
             contextInfo = contextInfo,
-            onRefresh = onRefresh,
             onRefreshContext = onRefreshContext,
             onSessionSwitched = onSessionSwitched,
             onOpenPersona = onOpenPersona,
@@ -377,21 +377,37 @@ fun ChatScreen(
                     onRemove = { att -> pendingAttachments = pendingAttachments.filter { it.id != att.id } },
                 )
             }
-            ComposerBar(
-                input = input,
-                onInputChange = { input = it },
-                focused = inputFocused,
-                onFocusChange = { inputFocused = it },
-                voiceMode = voiceMode,
-                onToggleVoice = { voiceMode = !voiceMode },
-                hasAttachments = pendingAttachments.isNotEmpty() || uploading,
-                onSend = { submit() },
-                onOpenAttach = { showAttachSheet = true },
-                recording = recording,
-                onVoiceStart = { startVoice() },
-                onVoiceEnd = { released -> finishVoice(released) },
-                assistantName = assistantName,
-            )
+            Box(Modifier.fillMaxWidth()) {
+                ComposerBar(
+                    input = input,
+                    onInputChange = { input = it },
+                    focused = inputFocused,
+                    onFocusChange = { inputFocused = it },
+                    voiceMode = voiceMode,
+                    onToggleVoice = { voiceMode = !voiceMode },
+                    hasAttachments = pendingAttachments.isNotEmpty() || uploading,
+                    onSend = { submit() },
+                    onOpenAttach = { showAttachSheet = true },
+                    recording = recording,
+                    onVoiceStart = { startVoice() },
+                    onVoiceEnd = { released -> finishVoice(released) },
+                    assistantName = assistantName,
+                )
+                // 刷新按钮：浮在输入栏右侧上方一点点
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-8).dp, y = (-14).dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(JarvisCard)
+                        .border(1.dp, JarvisLine, CircleShape)
+                        .clickable { onRefresh() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("⟳", color = JarvisMuted, fontSize = 13.sp, lineHeight = 13.sp)
+                }
+            }
         }
     }
 
@@ -420,6 +436,7 @@ fun ChatScreen(
 
 /* ---------------- 顶栏 ---------------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatTopBar(
     client: PolarisClient,
@@ -429,7 +446,6 @@ private fun ChatTopBar(
     mood: Double,
     moodSpecial: String,
     contextInfo: JSONObject?,
-    onRefresh: () -> Unit,
     onRefreshContext: () -> Unit,
     onSessionSwitched: () -> Unit,
     onOpenPersona: () -> Unit,
@@ -445,7 +461,12 @@ private fun ChatTopBar(
             .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .combinedClickable(onClick = {}, onLongClick = { showSessionsDialog = true }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val dotColor = when {
                     connected -> Color(0xFF5FBF8F)
                     else -> Color(0xFFD9A441)
@@ -471,27 +492,6 @@ private fun ChatTopBar(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val pillShape = RoundedCornerShape(999.dp)
-                Box(
-                    Modifier
-                        .clip(pillShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .border(1.dp, Color(0x57F2EFE4), pillShape)
-                        .clickable { showSessionsDialog = true }
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text("会话", color = JarvisCream, fontSize = 9.sp)
-                }
-                Box(
-                    Modifier
-                        .size(24.dp)
-                        .clip(pillShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .border(1.dp, Color(0x57F2EFE4), pillShape)
-                        .clickable(onClick = onRefresh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("⟳", color = JarvisCream, fontSize = 12.sp)
-                }
                 Box(
                     Modifier
                         .clip(pillShape)
