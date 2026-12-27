@@ -81,6 +81,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   // baseUrl / model 写这里，API Key 只从 apiKeyEnv 指向的环境变量读（/opt/polaris/.env）
   subagent: {
     enabled: true,
+    // 执行体：codex = 按任务拉起 Codex CLI（默认）；api = 自研 OpenAI 兼容工具循环
+    executor: 'codex',
+    codexBin: 'codex',
     baseUrl: '',
     model: '',
     apiKeyEnv: 'SUBAGENT_API_KEY',

@@ -96,6 +96,8 @@
   },
   "subagent": {
     "enabled": true,
+    "executor": "codex",
+    "codexBin": "codex",
     "baseUrl": "",
     "model": "",
     "apiKeyEnv": "SUBAGENT_API_KEY",

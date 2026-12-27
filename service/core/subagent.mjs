@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { userDir, ensureUserDirs } from './paths.mjs'
 import { readJson, writeJson, ensureDir } from './json-store.mjs'
@@ -164,6 +164,8 @@ export class SubagentService {
       maxConcurrent: Math.max(1, Number(sc.maxConcurrent) || 2),
       timeoutMs: Math.max(5000, Number(sc.timeoutMs) || 1800000),
       maxToolCalls: Math.max(1, Math.min(Number(sc.maxToolCalls) || MAX_TOOL_CALLS_DEFAULT, 200)),
+      executor: String(sc.executor || 'codex').toLowerCase() === 'api' ? 'api' : 'codex',
+      codexBin: String(sc.codexBin || env.SUBAGENT_CODEX_BIN || 'codex'),
     }
   }
 
@@ -311,6 +313,7 @@ export class SubagentService {
     if (handle) {
       handle.cancelled = true
       try { handle.controller.abort() } catch {}
+      try { if (handle.child?.pid) process.kill(-handle.child.pid, 'SIGKILL') } catch {}
       try { handle.child?.kill('SIGKILL') } catch {}
     }
     const next = this._save(userId, {
@@ -365,6 +368,7 @@ export class SubagentService {
     for (const handle of this.running.values()) {
       handle.cancelled = true
       try { handle.controller.abort() } catch {}
+      try { if (handle.child?.pid) process.kill(-handle.child.pid, 'SIGKILL') } catch {}
       try { handle.child?.kill('SIGKILL') } catch {}
     }
   }
@@ -376,7 +380,7 @@ export class SubagentService {
       const item = this.queue.shift()
       const task = this._read(item.userId, item.taskId)
       if (!task || task.status !== 'queued') continue
-      const handle = { controller: new AbortController(), child: null, cancelled: false }
+      const handle = { controller: new AbortController(), child: null, cancelled: false, timedOut: false }
       this.running.set(item.taskId, handle)
       this._runTask(item.userId, item.taskId, handle)
         .catch((err) => { try { this.logger?.error?.('[subagent] run failed', err) } catch {} })
@@ -403,14 +407,18 @@ export class SubagentService {
     try {
       const cfg = this.resolveConfig()
       if (!cfg.enabled) throw subagentErr('SUBAGENT_DISABLED', '子代理未启用')
-      if (!cfg.baseUrl || !cfg.model || !cfg.apiKey) {
-        throw subagentErr('SUBAGENT_NOT_CONFIGURED', `子代理未配置（需要 subagent.baseUrl / subagent.model 和环境变量 ${cfg.apiKeyEnv}）`)
+      if (cfg.executor === 'api') {
+        if (!cfg.baseUrl || !cfg.model || !cfg.apiKey) {
+          throw subagentErr('SUBAGENT_NOT_CONFIGURED', `子代理未配置（需要 subagent.baseUrl / subagent.model 和环境变量 ${cfg.apiKeyEnv}）`)
+        }
+        if (!this.fetchImpl) throw subagentErr('SUBAGENT_NOT_CONFIGURED', '当前运行环境没有 fetch')
       }
-      if (!this.fetchImpl) throw subagentErr('SUBAGENT_NOT_CONFIGURED', '当前运行环境没有 fetch')
       if (!task.workspace) {
         task = this._save(userId, { ...task, workspace: await this._prepareWorkspace(userId, task) })
       }
-      const loop = await this._agentLoop(task, cfg, handle)
+      const loop = cfg.executor === 'codex'
+        ? await this._codexLoop(task, cfg, handle)
+        : await this._agentLoop(task, cfg, handle)
       const gitInfo = await this._finalizeWorkspace(userId, task)
       task = this._save(userId, {
         ...task,
@@ -459,21 +467,21 @@ export class SubagentService {
       const detail = String(err?.stderr || err?.message || err).slice(0, 400)
       throw subagentErr('SUBAGENT_WORKTREE_FAILED', `创建工作区失败：${detail}`)
     }
-    this._log(userId, task.taskId, { type: 'worktree', repo: top, branch, worktree })
-    return { repo: top, branch, worktree }
+    let baseCommit = ''
+    try {
+      baseCommit = String((await execFileAsync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+    } catch {}
+    this._log(userId, task.taskId, { type: 'worktree', repo: top, branch, worktree, baseCommit })
+    return { repo: top, branch, worktree, baseCommit }
   }
 
   async _finalizeWorkspace(userId, task) {
     const wt = task.workspace.worktree
+    const base = task.workspace.baseCommit || ''
     let statusOut = ''
     try {
       statusOut = String((await execFileAsync('git', ['-C', wt, 'status', '--porcelain'], { timeout: 15000 })).stdout || '').trim()
     } catch {}
-    let commit = null
-    let diffStat = ''
-    const changedFiles = statusOut
-      ? statusOut.split('\n').map((l) => l.slice(3).trim()).filter(Boolean).slice(0, 100)
-      : []
     if (statusOut) {
       try {
         await execFileAsync('git', ['-C', wt, 'add', '-A'], { timeout: 30000 })
@@ -481,11 +489,25 @@ export class SubagentService {
           '-c', 'user.name=Polaris Subagent', '-c', 'user.email=subagent@local',
           '-C', wt, 'commit', '-m', `subagent: ${task.brief.goal.slice(0, 60).replace(/\s+/g, ' ')}`,
         ], { timeout: 30000 })
-        commit = String((await execFileAsync('git', ['-C', wt, 'rev-parse', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
-        diffStat = String((await execFileAsync('git', ['-C', wt, 'show', '--stat', '--format=', 'HEAD'], { timeout: 15000 })).stdout || '').trim().slice(0, 2000)
       } catch (err) {
         this._log(userId, task.taskId, { type: 'commit_failed', error: String(err?.message || err).slice(0, 300) })
       }
+    }
+    let commit = null
+    let diffStat = ''
+    let changedFiles = []
+    try {
+      const headFull = String((await execFileAsync('git', ['-C', wt, 'rev-parse', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+      if (base && headFull && base !== headFull) {
+        commit = headFull.slice(0, 7)
+        diffStat = String((await execFileAsync('git', ['-C', wt, 'diff', '--stat', `${base}..${headFull}`], { timeout: 15000 })).stdout || '').trim().slice(0, 2000)
+        changedFiles = String((await execFileAsync('git', ['-C', wt, 'diff', '--name-only', `${base}..${headFull}`], { timeout: 15000 })).stdout || '')
+          .split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 100)
+      } else if (statusOut) {
+        changedFiles = statusOut.split('\n').map((l) => l.slice(3).trim()).filter(Boolean).slice(0, 100)
+      }
+    } catch (err) {
+      this._log(userId, task.taskId, { type: 'diff_failed', error: String(err?.message || err).slice(0, 300) })
     }
     return { branch: task.workspace.branch, worktree: wt, commit, diffStat, changedFiles }
   }
@@ -498,6 +520,119 @@ export class SubagentService {
     if (b.reviewNotes?.length) lines.push('上次验收未通过，反馈：', ...b.reviewNotes.map((n) => `- ${n}`))
     lines.push(`工作区：当前目录（独立 git worktree，分支 ${task.workspace?.branch || ''}）`)
     return lines.join('\n')
+  }
+
+  _buildCodexPrompt(task) {
+    return [
+      '你是 Polaris 的代码子代理，请按下面的任务书在当前工作区完成代码修改。',
+      '要求：只改任务范围内需要的文件；不要改动 .env、凭证、密钥；完成后给出简短总结（改了什么、涉及哪些文件、有没有未完成项）。',
+      '',
+      this._buildBriefText(task),
+    ].join('\n')
+  }
+
+  /** Codex CLI 执行体：按任务在 worktree 里拉起 `codex exec`，任务书走 stdin，结果从 -o 文件读 */
+  _codexLoop(task, cfg, handle) {
+    return new Promise((resolve, reject) => {
+      const wt = task.workspace.worktree
+      const outFile = path.join(this._dir(task.userId), `${task.taskId}.codex.out`)
+      try { fs.rmSync(outFile, { force: true }) } catch {}
+      const args = ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'workspace-write', '--json', '-o', outFile, '-']
+      let child
+      try {
+        child = spawn(cfg.codexBin, args, {
+          cwd: wt,
+          env: { ...process.env, ...(this.env || {}) },
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: true,
+        })
+      } catch (err) {
+        reject(subagentErr('SUBAGENT_CODEX_FAILED', `启动 Codex CLI 失败：${String(err?.message || err)}`))
+        return
+      }
+      handle.child = child
+      let stdoutBuf = ''
+      let stderrBuf = ''
+      let settled = false
+      let timer = null
+      const finish = (err, value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        try { if (handle.child === child) handle.child = null } catch {}
+        if (err) reject(err)
+        else resolve(value)
+      }
+      const killChild = () => {
+        try { if (child.pid) process.kill(-child.pid, 'SIGKILL') } catch {}
+        try { child.kill('SIGKILL') } catch {}
+      }
+      timer = setTimeout(() => {
+        handle.timedOut = true
+        killChild()
+      }, Math.max(5000, Number(cfg.timeoutMs) || 1800000))
+      timer.unref?.()
+
+      const onLine = (line) => {
+        const text = line.trim()
+        if (!text) return
+        try {
+          const ev = JSON.parse(text)
+          const t = String(ev?.type || ev?.msg?.type || '')
+          if (/command_execution|tool_call|function_call|mcp_tool_call/i.test(t)) handle.toolCalls = (handle.toolCalls || 0) + 1
+          const usage = ev?.usage || ev?.turn?.usage
+          if (usage) handle.codexUsage = usage
+        } catch {}
+      }
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk.toString('utf8')
+        let idx
+        while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
+          onLine(stdoutBuf.slice(0, idx))
+          stdoutBuf = stdoutBuf.slice(idx + 1)
+        }
+      })
+      child.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString('utf8')
+        if (stderrBuf.length > 20000) stderrBuf = stderrBuf.slice(-20000)
+      })
+      child.on('error', (err) => {
+        finish(subagentErr('SUBAGENT_CODEX_FAILED', `Codex CLI 启动失败：${String(err?.message || err)}`))
+      })
+      child.on('close', (code, signal) => {
+        if (stdoutBuf.trim()) onLine(stdoutBuf)
+        const combined = `${stderrBuf}\n${stdoutBuf}`.slice(-8000)
+        this._log(task.userId, task.taskId, { type: 'codex_exit', code, signal, tail: combined.slice(0, 800) })
+        if (handle.cancelled) { finish(subagentErr('CANCELLED', '任务已取消')); return }
+        if (handle.timedOut) { finish(subagentErr('SUBAGENT_TIMEOUT', `子代理超时（${Math.round(cfg.timeoutMs / 60000)} 分钟）`)); return }
+        if (code !== 0) {
+          if (isQuotaResponse(code, combined)) {
+            finish(subagentErr('SUBAGENT_QUOTA', `子代理额度/鉴权不可用（codex exit ${code}）：${combined.slice(0, 200)}`))
+            return
+          }
+          finish(subagentErr('SUBAGENT_CODEX_FAILED', `Codex CLI 退出码 ${code}${signal ? ` (${signal})` : ''}：${combined.slice(0, 300)}`))
+          return
+        }
+        let summary = ''
+        try { summary = fs.readFileSync(outFile, 'utf8').trim() } catch {}
+        if (!summary) summary = 'Codex CLI 完成（exit 0）'
+        const u = handle.codexUsage || {}
+        finish(null, {
+          summary: summary.slice(0, 4000),
+          toolCalls: handle.toolCalls || 0,
+          usage: {
+            promptTokens: Number(u.input_tokens || u.prompt_tokens || 0),
+            completionTokens: Number(u.output_tokens || u.completion_tokens || 0),
+            totalTokens: Number(u.total_tokens || 0),
+          },
+        })
+      })
+
+      try {
+        child.stdin.write(this._buildCodexPrompt(task))
+        child.stdin.end()
+      } catch {}
+    })
   }
 
   async _agentLoop(task, cfg, handle) {
