@@ -153,7 +153,7 @@ class NotifyService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setContentTitle("Polaris")
             .setContentText("天权后台服务运行中")
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_notify)
             .setContentIntent(pending)
             .setOngoing(true)
             .build()

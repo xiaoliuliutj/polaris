@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import dev.polaris.tianquan.MainActivity
+import dev.polaris.tianquan.R
 
 /**
  * 系统通知统一出口（消息回复 / 日程提醒 / 定时任务结果 / 设备事件）：
@@ -53,7 +54,7 @@ object AppNotify {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title.ifBlank { "Polaris" })
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
