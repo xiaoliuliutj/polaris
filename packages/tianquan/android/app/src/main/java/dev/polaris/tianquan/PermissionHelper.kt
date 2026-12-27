@@ -61,7 +61,7 @@ object PermissionHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle("Polaris 想使用$label")
             .setContentText("点这里给天权 App 授予${label}权限")
             .setAutoCancel(true)
