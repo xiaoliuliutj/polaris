@@ -53,16 +53,30 @@ function capabilitySettings(config, capability) {
   }
 }
 
-/** 该能力是否已配置（provider=aliyun、有 baseUrl 且 apiKeyEnv 环境变量有值）。 */
+/** 各能力支持的 provider（新增 provider 时在这里登记并在对应能力里实现适配）。 */
+const CAPABILITY_PROVIDERS = {
+  imageUnderstanding: ['aliyun'],
+  videoUnderstanding: ['aliyun'],
+  speechUnderstanding: ['aliyun'],
+  imageGeneration: ['aliyun', 'openai'],
+  videoGeneration: ['aliyun'],
+  speechGeneration: ['aliyun'],
+}
+
+function providersFor(capability) {
+  return CAPABILITY_PROVIDERS[capability] || ['aliyun']
+}
+
+/** 该能力是否已配置（provider 受支持、有 baseUrl 且 apiKeyEnv 环境变量有值）。 */
 export function isCapabilityConfigured(config, capability) {
   const s = capabilitySettings(config, capability)
-  return s.provider === 'aliyun' && !!s.apiKey && !!s.baseUrl
+  return providersFor(capability).includes(s.provider) && !!s.apiKey && !!s.baseUrl
 }
 
 function requireSettings(config, capability) {
   const s = capabilitySettings(config, capability)
   const label = CAPABILITY_LABELS[capability] || capability
-  if (s.provider !== 'aliyun') throw new Error(`不支持的${label} provider：${s.provider}`)
+  if (!providersFor(capability).includes(s.provider)) throw new Error(`不支持的${label} provider：${s.provider}`)
   if (!s.baseUrl) throw new Error(`未配置「${label}」baseUrl（config.multimodal.${capability}）`)
   if (!s.apiKey) throw new Error(`未配置「${label}」API Key（config.multimodal.${capability}.apiKeyEnv 指向的环境变量为空）`)
   return s
@@ -226,8 +240,16 @@ function normalizeSize(size) {
   return s
 }
 
-/** 图片生成 / 编辑：文生图或带参考图编辑，返回 { buffer, mimeType, model }。 */
-export async function generateImage(config, {
+/** 图片生成 / 编辑：按配置 provider 路由，返回 { buffer, mimeType, model, usage }。 */
+export async function generateImage(config, opts = {}) {
+  const s = requireSettings(config, 'imageGeneration')
+  if (!opts.prompt) throw new Error('prompt 不能为空')
+  if (s.provider === 'openai') return generateOpenAiImage(s, opts)
+  return generateDashScopeImage(s, opts)
+}
+
+/** DashScope 协议图片生成 / 编辑（文生图或带参考图编辑）。 */
+async function generateDashScopeImage(s, {
   prompt,
   size,
   model,
@@ -235,8 +257,6 @@ export async function generateImage(config, {
   imageMime = 'image/png',
   timeoutMs,
 } = {}) {
-  const s = requireSettings(config, 'imageGeneration')
-  if (!prompt) throw new Error('prompt 不能为空')
   const content = []
   if (imageBuffer && imageBuffer.length) {
     content.push({ image: `data:${imageMime};base64,${imageBuffer.toString('base64')}` })
@@ -261,6 +281,58 @@ export async function generateImage(config, {
   if (!url) throw new Error('图片生成未返回图片地址')
   const buffer = await downloadBuffer(url)
   return { buffer, mimeType: 'image/png', model: finalModel, usage: data?.usage || null }
+}
+
+/**
+ * OpenAI 兼容 Images API 图片生成 / 编辑（如 gpt-image 系列中转站）：
+ *   - 文生图：POST {baseUrl}/images/generations（JSON: model / prompt / size）
+ *   - 图生图：POST {baseUrl}/images/edits（multipart: model / prompt / size / image）
+ * 响应兼容 data[0].b64_json 与 data[0].url 两种返回。
+ */
+async function generateOpenAiImage(s, {
+  prompt,
+  size,
+  model,
+  imageBuffer,
+  imageMime = 'image/png',
+  timeoutMs,
+} = {}) {
+  const finalModel = model || s.model || 'gpt-image-1'
+  const normSize = normalizeSize(size)
+  const sizeParam = normSize ? normSize.replace('*', 'x') : ''
+  const timeout = timeoutMs || s.timeoutMs || 300000
+  let data = null
+  if (imageBuffer && imageBuffer.length) {
+    const form = new FormData()
+    form.append('model', finalModel)
+    form.append('prompt', String(prompt))
+    if (sizeParam) form.append('size', sizeParam)
+    const ext = /jpe?g/i.test(imageMime) ? 'jpg' : /webp/i.test(imageMime) ? 'webp' : 'png'
+    form.append('image', new Blob([imageBuffer], { type: imageMime || 'image/png' }), `image.${ext}`)
+    const res = await fetch(`${s.baseUrl}/images/edits`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s.apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(timeout),
+    })
+    const raw = await res.text()
+    try { data = JSON.parse(raw) } catch {}
+    if (!res.ok || data?.error) {
+      const msg = data?.error?.message || data?.message || raw.slice(0, 200)
+      throw new Error(`HTTP ${res.status}：${msg}`)
+    }
+  } else {
+    const body = { model: finalModel, prompt: String(prompt) }
+    if (sizeParam) body.size = sizeParam
+    data = await fetchJson(`${s.baseUrl}/images/generations`, { apiKey: s.apiKey, body, timeoutMs: timeout })
+  }
+  const item = Array.isArray(data?.data) ? data.data[0] : null
+  if (!item) throw new Error('图片生成未返回图片数据')
+  let buffer
+  if (item.b64_json) buffer = Buffer.from(item.b64_json, 'base64')
+  else if (item.url) buffer = await downloadBuffer(item.url)
+  else throw new Error('图片生成未返回图片地址')
+  return { buffer, mimeType: item.mime_type || 'image/png', model: data?.model || finalModel, usage: data?.usage || null }
 }
 
 // ── 视频生成（异步任务 + 轮询） ────────────────────────────────────────────────
