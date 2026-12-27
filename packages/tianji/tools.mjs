@@ -36,7 +36,7 @@ function killTree(child) {
 
 export function createTools({ workspace, limits }) {
   const maxReadBytes = limits.maxReadBytes
-  const maxOutputBytes = limits.maxOutputBytes
+  const maxOutputBytes = limits.outputMaxBytes
   const maxListEntries = limits.maxListEntries
 
   /** 默认工作区是相对路径的基准；绝对路径原样使用（可访问任意目录，不再限制在工作区内） */

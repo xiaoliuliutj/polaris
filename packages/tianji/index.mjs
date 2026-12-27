@@ -98,21 +98,28 @@ async function pair() {
 function connect() {
   if (connecting) return
   connecting = true
-  ws = new WebSocket(URL)
+  const socket = new WebSocket(URL)
+  ws = socket
   let authed = false
+  let closed = false
+  // 所有发送/关闭都绑定本次连接：重连后旧连接的迟到回调不能作用到新连接上
+  const sendOn = (obj) => {
+    if (socket.readyState !== 1) return
+    try { socket.send(JSON.stringify(obj)) } catch {}
+  }
 
-  ws.addEventListener('open', () => {
+  socket.addEventListener('open', () => {
     console.log('[tianji] connected to', URL)
-    send({ type: 'auth', token: device.token })
+    sendOn({ type: 'auth', token: device.token })
     setTimeout(() => {
-      if (!authed) {
+      if (!authed && !closed) {
         console.log('[tianji] 认证超时')
-        try { ws.close() } catch {}
+        try { socket.close() } catch {}
       }
     }, 10000)
   })
 
-  ws.addEventListener('message', async (ev) => {
+  socket.addEventListener('message', async (ev) => {
     let msg
     try { msg = JSON.parse(ev.data) } catch { return }
 
@@ -120,14 +127,14 @@ function connect() {
       console.log('[tianji] 认证失败：', msg.error, '—— 需要重新配对')
       clearDevice()
       connecting = false
-      try { ws.close() } catch {}
+      try { socket.close() } catch {}
       start()
       return
     }
 
     if (msg.type === 'auth_ok') {
       authed = true
-      send({
+      sendOn({
         type: 'hello',
         deviceId: device.deviceId,
         name: DEVICE_NAME,
@@ -151,24 +158,27 @@ function connect() {
       const { callId, tool } = msg
       try {
         const data = await tools.handleTool(msg)
-        send({ type: 'result', callId, ok: true, data })
+        sendOn({ type: 'result', callId, ok: true, data })
       } catch (err) {
-        send({ type: 'result', callId, ok: false, error: err.message })
+        sendOn({ type: 'result', callId, ok: false, error: err.message })
       }
       return
     }
 
     if (msg.type === 'exec.start') {
-      execs.start(msg, send)
+      execs.start(msg, sendOn)
       return
     }
 
     if (msg.type === 'exec.write' || msg.type === 'exec.cancel' || msg.type === 'exec.status') {
-      execs.control(msg, send)
+      execs.control(msg, sendOn)
     }
   })
 
-  ws.addEventListener('close', () => {
+  socket.addEventListener('close', () => {
+    closed = true
+    if (ws !== socket) return
+    ws = null
     connecting = false
     authed = false
     execs.killAll()
@@ -177,7 +187,7 @@ function connect() {
     setTimeout(start, 2000)
   })
 
-  ws.addEventListener('error', () => {})
+  socket.addEventListener('error', () => {})
 }
 
 const heartbeat = setInterval(() => {
