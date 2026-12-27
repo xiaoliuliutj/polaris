@@ -94,20 +94,20 @@ export const DEVICE_TOOLS = Object.freeze([
     text: { type: 'string', description: '要回显的文本' },
   }),
   deviceTool('sys.info', '读取设备系统信息（平台/架构/主机名/工作区）'),
-  deviceTool('fs.list', '列出工作区目录', {
-    path: { type: 'string', description: '相对工作区路径，默认 .' },
+  deviceTool('fs.list', '列出目录（默认在工作区；相对路径相对默认工作区，也可传绝对路径访问其他目录）', {
+    path: { type: 'string', description: '路径：相对默认工作区，或绝对路径；默认 .' },
   }),
-  deviceTool('fs.read', '读取工作区文本文件', {
-    path: { type: 'string', description: '相对工作区路径' },
+  deviceTool('fs.read', '读取文本文件（相对默认工作区，也可传绝对路径）', {
+    path: { type: 'string', description: '路径：相对默认工作区，或绝对路径' },
   }, ['path']),
-  deviceTool('fs.write', '写入工作区文本文件', {
-    path: { type: 'string', description: '相对工作区路径' },
+  deviceTool('fs.write', '写入文本文件（相对默认工作区，也可传绝对路径）', {
+    path: { type: 'string', description: '路径：相对默认工作区，或绝对路径' },
     content: { type: 'string', description: '文件内容' },
     expectedHash: { type: 'string', description: '可选：乐观锁哈希' },
   }, ['path', 'content']),
-  deviceTool('exec.run', '在工作区执行命令并等待结果（有超时与输出上限）', {
+  deviceTool('exec.run', '执行命令并等待结果（默认在默认工作区运行；cwd 可传绝对路径；有超时与输出上限）', {
     cmd: { type: 'string', description: '命令' },
-    cwd: { type: 'string', description: '相对工作区目录' },
+    cwd: { type: 'string', description: '工作目录：相对默认工作区，或绝对路径' },
     timeoutMs: { type: 'number', description: '超时毫秒，默认 120000' },
   }, ['cmd']),
   deviceTool('android.app.update', '让已配对的 Android 手机下载并安装天权 App 新版本：手机先校验 sha256，再拉起系统安装界面确认；服务端需先发布新版本 APK'),

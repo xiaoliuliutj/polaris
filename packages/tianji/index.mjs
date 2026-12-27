@@ -8,7 +8,7 @@
  *   POLARIS_URL           ws://127.0.0.1:17780/ws/device
  *   POLARIS_HTTP          http://127.0.0.1:17780（默认由 URL 推导）
  *   POLARIS_DEVICE_FILE   ~/.polaris/device.json
- *   TIANJI_WORKSPACE      工作区根目录（默认 cwd）
+ *   TIANJI_WORKSPACE      默认工作区（相对路径与 exec 默认 cwd 的基准；绝对路径可访问任意目录）
  */
 import fs from 'node:fs'
 import path from 'node:path'

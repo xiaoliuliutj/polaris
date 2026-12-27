@@ -4,6 +4,8 @@
  * 短时原子工具：echo / sys.info / fs.list / fs.read / fs.write / exec.run
  * 桌面工具：screenshot / mouse_control / keyboard_control / input_session / browser_control（见 desktop.mjs）
  * 长时执行会话在 exec.mjs。
+ *
+ * 默认工作区（workspace）：相对路径与 exec 默认 cwd 的基准目录；绝对路径可访问任意目录（不设边界）。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -37,19 +39,26 @@ export function createTools({ workspace, limits }) {
   const maxOutputBytes = limits.maxOutputBytes
   const maxListEntries = limits.maxListEntries
 
+  /** 默认工作区是相对路径的基准；绝对路径原样使用（可访问任意目录，不再限制在工作区内） */
   function safePath(p) {
-    const abs = path.resolve(workspace, p || '.')
+    const raw = String(p ?? '').trim()
+    if (!raw) return workspace
+    return path.resolve(workspace, raw)
+  }
+
+  /** 展示用路径：工作区内给相对路径，工作区外给绝对路径 */
+  function displayPath(abs) {
     const rel = path.relative(workspace, abs)
-    if (rel === '') return abs
-    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('PATH_OUTSIDE_WORKSPACE')
-    return abs
+    if (rel === '') return '.'
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return abs
+    return rel
   }
 
   function listDir(args) {
     const abs = safePath(args.path || '.')
     const entries = fs.readdirSync(abs, { withFileTypes: true }).slice(0, maxListEntries)
     return {
-      path: path.relative(workspace, abs) || '.',
+      path: displayPath(abs),
       entries: entries.map((e) => {
         const full = path.join(abs, e.name)
         let size = null
@@ -65,7 +74,7 @@ export function createTools({ workspace, limits }) {
     if (buf.length > maxReadBytes) {
       throw new Error(`FILE_TOO_LARGE（${buf.length} bytes > ${maxReadBytes}）`)
     }
-    return { path: path.relative(workspace, abs), size: buf.length, hash: hashOf(buf), content: buf.toString('utf8') }
+    return { path: displayPath(abs), size: buf.length, hash: hashOf(buf), content: buf.toString('utf8') }
   }
 
   function writeFile(args) {
@@ -81,7 +90,7 @@ export function createTools({ workspace, limits }) {
     }
     fs.mkdirSync(path.dirname(abs), { recursive: true })
     fs.writeFileSync(abs, buf)
-    return { path: path.relative(workspace, abs), bytes: buf.length, hash: hashOf(buf) }
+    return { path: displayPath(abs), bytes: buf.length, hash: hashOf(buf) }
   }
 
   function execRun(args) {
