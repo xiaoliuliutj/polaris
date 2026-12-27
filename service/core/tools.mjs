@@ -8,6 +8,7 @@
  * 新增工具只在这里登记 schema + handler，不改 Agent 循环。
  */
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { ERROR_CODES, makeError } from '../../packages/shared/errors.mjs'
 import { LOCAL_TOOL_NAMES } from './local-exec.mjs'
@@ -15,15 +16,17 @@ import { readAppRelease } from './app-release.mjs'
 import { generateImage, generateVideo, isCapabilityConfigured, understandImage } from './multimodal.mjs'
 import { synthesizeSpeech, isSpeechConfigured } from './speech.mjs'
 import { kindOfFile, mimeOfName } from './media-type.mjs'
-import { userDir } from './paths.mjs'
+import { userDir, personaFile } from './paths.mjs'
 import { queryWeather } from './weather.mjs'
 import { queryCnCalendar, queryFestival } from './calendar.mjs'
 import { notesAdd, notesRead, notesTaskDone } from './notes.mjs'
 import { handleAmap } from './amap.mjs'
 import { handleAbstractImage } from './abstract-image.mjs'
 import { stateEvent, stateSet, stateStatus, reloadStateDefinition } from './state.mjs'
-import { ACTIVITY_KEYS, ACTIVITY_TEXT, formatUserContextLine, updateUserContext } from './user-context.mjs'
+import { ACTIVITY_KEYS, ACTIVITY_TEXT, formatUserContextLine, readUserContext, updateUserContext } from './user-context.mjs'
 import { formatScheduleLine, formatDateTime, formatAdvance } from './schedule-store.mjs'
+import { normalizeSchedule } from './cron-store.mjs'
+import { parseLocalDateTime } from './tz.mjs'
 import { isOwnerOrMaintainer } from './tool-definition.mjs'
 import {
   listUserToolManifests,
@@ -170,7 +173,7 @@ const DEVICE_TOOL_TIMEOUTS = {
 }
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
@@ -179,13 +182,25 @@ export class ToolRegistry {
     this.localExec = localExec
     this.dataDir = dataDir || config?._dataDir || ''
     this.scheduleStore = scheduleStore
+    this.cronStore = cronStore
+    this.activeRunsFn = null
+    this.restartPending = false
     this.local = new Map()
     this._registerLocalTools()
     this._registerSelfTools()
     this._registerMultimodalTools()
     this._registerStateTools()
+    this._registerCronTools()
+    this._registerPersonaTools()
+    this._registerLocationTools()
+    this._registerRestartTools()
     this._registerMetaTools()
     this._registerExtendedTools()
+  }
+
+  /** 由 service/index.mjs 注入：当前活跃回合数（restart 工具等回合结束再真正重启） */
+  setActiveRuns(fn) {
+    this.activeRunsFn = typeof fn === 'function' ? fn : null
   }
 
   /** 带内置审批标记的本地工具（未配置 requireApprovalTools 也强制走审批） */
@@ -1000,6 +1015,260 @@ export class ToolRegistry {
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new Error(`文件不存在：${raw}`)
     const name = path.basename(abs)
     return { id: null, path: abs, name, mime: mimeOfName(name), size: fs.statSync(abs).size }
+  }
+
+  /** 定时任务管理（对齐 Jarvis 的 cron__*：cron.add / cron.list / cron.update / cron.delete） */
+  _registerCronTools() {
+    const store = this.cronStore
+    if (!store) return
+    const tz = this.config?.scheduler?.timezone || 'Asia/Shanghai'
+    const add = (name, description, properties, required, handler) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+      })
+    }
+    const fail = (err) => {
+      if (err && err.code) return err
+      return makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+    }
+    const parseScheduleArg = (input) => {
+      let s = input
+      if (typeof s === 'string') {
+        try { s = JSON.parse(s) } catch { throw new Error('schedule 需要是对象，例如 {"type":"daily","hour":9,"minute":0}') }
+      }
+      if (!s || typeof s !== 'object' || Array.isArray(s)) {
+        throw new Error('schedule 需要是对象，例如 {"type":"daily","hour":9,"minute":0}')
+      }
+      const copy = { ...s }
+      if (copy.type === 'at' && typeof copy.at === 'string') {
+        const d = parseLocalDateTime(copy.at, tz)
+        if (Number.isNaN(d.getTime())) throw new Error('一次性时间 at 格式不对（用 "YYYY-MM-DD HH:mm" 或毫秒时间戳）')
+        copy.at = d.getTime()
+      }
+      return normalizeSchedule(copy)
+    }
+    const scheduleDesc = 'schedule 对象（8 类规则）：{type:"daily",hour,minute}｜{type:"weekly",dayOfWeek(0-6),hour,minute}｜'
+      + '{type:"monthly",dayOfMonth(1-31),hour,minute}｜{type:"hourly",minute}｜{type:"every",minutes}｜'
+      + '{type:"at",at:"YYYY-MM-DD HH:mm"}（一次性，执行后删除）｜{type:"dailyRandom",kind:"wake"|"sleep-start"}（每日随机时刻）｜'
+      + `{type:"idle",idleHours,refireHours?,quietHours?:{start,end}}（空闲触发）。时间按 ${tz} 解释。`
+    const scheduleProp = { type: 'object', description: scheduleDesc }
+    const line = (c) => `- id: ${c.id} | ${c.enabled ? '启用' : '禁用'} | ${JSON.stringify(c.schedule)} | 下次：${c.nextRunAt || '空闲触发'} | 简介：${c.summary || '—'} | prompt：${c.prompt}`
+
+    add('cron.add', `为当前用户创建定时任务（到点用该用户的人设和记忆执行 prompt，结果发回该用户）。${scheduleDesc}`, {
+      id: { type: 'string', description: '可选：任务 id（不传自动生成）' },
+      prompt: { type: 'string', description: '触发时执行的 prompt' },
+      summary: { type: 'string', description: '给用户看的一句话简介（App 任务列表里展示）' },
+      enabled: { type: 'boolean', description: '是否启用，默认 true' },
+      schedule: scheduleProp,
+    }, ['prompt', 'schedule'], async (args, ctx) => {
+      try {
+        const item = store.create(ctx.userId, {
+          id: args.id ? String(args.id) : null,
+          prompt: args.prompt,
+          summary: args.summary,
+          enabled: args.enabled !== false,
+          schedule: parseScheduleArg(args.schedule),
+        })
+        return `✅ 已创建定时任务「${item.id}」（${item.enabled ? '启用' : '禁用'}）\n${line(item)}`
+      } catch (err) {
+        throw fail(err)
+      }
+    })
+
+    add('cron.list', '列出当前用户自己的定时任务（全部，含禁用）。', {}, [], async (args, ctx) => {
+      const items = store.list(ctx.userId)
+      if (!items.length) return '⏰ 暂无定时任务'
+      return `⏰ 你的定时任务（${items.length}）\n${items.map(line).join('\n')}`
+    })
+
+    add('cron.update', '修改当前用户已有的定时任务（只改传了的字段）。改 schedule 会按新规则重算下次触发。', {
+      id: { type: 'string', description: '任务 id（先用 cron.list 查看）' },
+      prompt: { type: 'string' },
+      summary: { type: 'string' },
+      enabled: { type: 'boolean' },
+      schedule: scheduleProp,
+    }, ['id'], async (args, ctx) => {
+      try {
+        const patch = {}
+        if (args.prompt !== undefined) patch.prompt = args.prompt
+        if (args.summary !== undefined) patch.summary = args.summary
+        if (args.enabled !== undefined) patch.enabled = !!args.enabled
+        if (args.schedule !== undefined) patch.schedule = parseScheduleArg(args.schedule)
+        if (!Object.keys(patch).length) throw new Error('没有可修改的字段')
+        const item = store.update(ctx.userId, String(args.id), patch)
+        if (!item) throw new Error(`找不到定时任务：${args.id}`)
+        return `✅ 已更新定时任务「${item.id}」\n${line(item)}`
+      } catch (err) {
+        throw fail(err)
+      }
+    })
+
+    add('cron.delete', '删除当前用户自己的定时任务。', {
+      id: { type: 'string', description: '任务 id' },
+    }, ['id'], async (args, ctx) => {
+      if (!store.remove(ctx.userId, String(args.id))) {
+        throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `找不到定时任务：${args.id}`)
+      }
+      return `✅ 已删除定时任务「${args.id}」`
+    })
+  }
+
+  /** 人设工具（对齐 Jarvis 的 persona） */
+  _registerPersonaTools() {
+    if (!this.dataDir) return
+    const add = (name, description, properties, required, handler) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+      })
+    }
+    add('persona.get', '读取当前用户自己的 AI 人设（persona.md）。', {}, [], async (args, ctx) => {
+      try {
+        const text = fs.readFileSync(personaFile(this.dataDir, ctx.userId), 'utf8')
+        return text.trim() ? text : '（还没有设置人设）'
+      } catch {
+        return '（还没有设置人设）'
+      }
+    })
+    add('persona.update', '更新当前用户自己的 AI 人设。只在用户明确要求修改人设时调用。内容会完整替换 persona.md，并在下一轮对话生效。全局规则不能被修改。', {
+      content: { type: 'string', description: '完整的新人设 Markdown 内容' },
+    }, ['content'], async (args, ctx) => {
+      const content = typeof args.content === 'string' ? args.content : ''
+      if (!content.trim()) throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, 'content 不能为空')
+      const file = personaFile(this.dataDir, ctx.userId)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, content, 'utf8')
+      return '✅ 人设已更新，下一轮对话生效。'
+    })
+  }
+
+  /** 位置工具（对齐 Jarvis 的 my_location：优先手机定位，拿不到退回最近一次记录） */
+  _registerLocationTools() {
+    if (!this.dataDir) return
+    const add = (name, description, properties, required, handler) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+      })
+    }
+    add('my_location', '自动检测主人当前位置：优先用手机定位（android.location，需要 Android 手机在线且已授权定位）；拿不到就退回主人状态里最近一次记录的位置。成功会顺手写进主人状态的位置。', {
+      forceRefresh: { type: 'boolean', description: '是否强制刷新手机定位（实时刷新，最多约 8 秒），默认 false' },
+    }, [], async (args = {}, ctx) => {
+      let phoneErr = ''
+      try {
+        const loc = await this.devices.call(ctx.userId, 'android.location', { fresh: !!args.forceRefresh }, { timeoutMs: 15000 })
+        const lat = Number(loc?.lat)
+        const lon = Number(loc?.lon)
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+          const acc = Number(loc?.accuracy)
+          try {
+            updateUserContext(this.dataDir, ctx.userId, {
+              location: { lat, lon, source: 'android', ...(Number.isFinite(acc) ? { accuracyM: Math.round(acc) } : {}) },
+            })
+          } catch {}
+          return JSON.stringify({
+            source: 'phone',
+            precision: '手机定位',
+            lat,
+            lon,
+            accuracy: Number.isFinite(acc) ? `${Math.round(acc)} 米` : null,
+            provider: loc?.provider || '',
+            ageSec: loc?.ageSec ?? null,
+          }, null, 2)
+        }
+      } catch (err) {
+        phoneErr = err?.message || String(err)
+      }
+      try {
+        const last = readUserContext(this.dataDir, ctx.userId)?.location
+        if (last && Number.isFinite(Number(last.lat)) && Number.isFinite(Number(last.lon))) {
+          return JSON.stringify({
+            source: 'user-context',
+            precision: '最近一次记录（手机定位不可用）',
+            lat: Number(last.lat),
+            lon: Number(last.lon),
+            city: last.city || undefined,
+            district: last.district || undefined,
+            address: last.address || undefined,
+            at: last.at || undefined,
+            note: phoneErr || undefined,
+          }, null, 2)
+        }
+      } catch {}
+      throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `无法检测位置：手机定位不可用${phoneErr ? `（${phoneErr}）` : ''}，主人状态里也没有位置记录`)
+    })
+  }
+
+  /** 重启天枢服务（supervisor 控制口；等回合结束后执行，不打断当前回复） */
+  _registerRestartTools() {
+    const add = (name, description, properties, required, handler) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+      })
+    }
+    add('restart', '重启北极星天枢服务（supervisor 会拉起新进程并做健康检查）。本回合会正常收尾，等当前所有活跃回合结束后才真正重启，不打断回复。', {}, [], async () => {
+      if (this.restartPending) return '⏳ 已经有一次重启在排队了。'
+      const host = this.config?.server?.controlHost || '127.0.0.1'
+      const port = Number(this.config?.server?.controlPort) || 17781
+      const trigger = () => {
+        try {
+          const req = http.request({ host, port, path: '/restart', method: 'POST', timeout: 5000 }, (res) => res.resume())
+          req.on('error', () => {})
+          req.on('timeout', () => req.destroy())
+          req.end()
+        } catch {}
+      }
+      const active = () => {
+        try { return Number(this.activeRunsFn?.() ?? 0) } catch { return 0 }
+      }
+      if (active() <= 0) {
+        trigger()
+        return '🔄 已请求重启北极星天枢服务（supervisor 会拉起新进程并做健康检查）。'
+      }
+      this.restartPending = true
+      const timer = setInterval(() => {
+        if (active() > 0) return
+        clearInterval(timer)
+        this.restartPending = false
+        trigger()
+      }, 500)
+      timer.unref?.()
+      return '🔄 已安排重启：等当前回合结束后，supervisor 会重启天枢服务并做健康检查。'
+    })
   }
 
   /** 扩展系统工具：天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 读 Word / 解压 / 表情包 / 图片·视频理解 / 邮件 */
