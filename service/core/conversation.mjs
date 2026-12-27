@@ -764,7 +764,8 @@ export class ConversationService {
           + (Number(result.usage?.output) || 0)
 
         const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
-        const textOut = channel === 'scheduler' && isSilentText(cleaned.text) ? '' : cleaned.text
+        // 内部回合（定时任务 / 任务系统 / 设备事件）输出只有 [SILENT] 时不写进消息流、也不流式推送
+        const textOut = INTERNAL_TURN_CHANNELS.has(channel) && isSilentText(cleaned.text) ? '' : cleaned.text
         if (textOut) {
           finalText = textOut
           if (!streamedDelta) {
@@ -1112,12 +1113,13 @@ export class ConversationService {
       })
 
       const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
-      const silentSchedulerTurn = channel === 'scheduler' && isSilentText(cleaned.text)
-      const cleanedText = silentSchedulerTurn ? '' : cleaned.text
+      // 内部回合（定时任务 / 任务系统 / 设备事件）输出只有 [SILENT] 时视为静默：不写空回复、不推通知
+      const silentInternalTurn = INTERNAL_TURN_CHANNELS.has(channel) && isSilentText(cleaned.text)
+      const cleanedText = silentInternalTurn ? '' : cleaned.text
       const split = splitVoiceText(cleanedText, { hideVoice: voiceReplyOn })
       const voiceText = split.voiceText
-      // 静默的定时任务回合（[SILENT]）不写空回复：空内容不进消息流（与 Jarvis 一致）
-      const lastAssistant = silentSchedulerTurn ? null : this.sessions.append(userId, sessionId, {
+      // 静默的内部回合（[SILENT]）不写空回复：空内容不进消息流（与 Jarvis 一致）
+      const lastAssistant = silentInternalTurn ? null : this.sessions.append(userId, sessionId, {
         type: 'assistant',
         role: 'assistant',
         text: split.text,

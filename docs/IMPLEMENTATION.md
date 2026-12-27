@@ -804,6 +804,11 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-27 修复：内部回合 [SILENT] 漏进消息流导致 App 弹空通知
+
+- `conversation.mjs`：静默判断从只对 `channel=scheduler` 扩大到全部内部回合（`INTERNAL_TURN_CHANNELS`：scheduler / task / device-event），输出只有 `[SILENT]` 时不写消息、不返回 message（App 不再收到 `assistant` 事件弹 `[SILENT]` 通知）
+- 冒烟 `scripts/smoke-context.mjs` 增加 device-event 静默回合断言（24 项）
+
 ### 2026-12-26 批次 4：账本工具 + 自动记账 / 月报 + 安卓被动事件（通知监听 / 短信 device_event）
 
 - 新增 `service/core/notify-ledger.mjs`：解析支付通知/银行短信（金额/方向/商户/渠道/用途分类）、同来源 2 分钟去重、跨来源 5 分钟合并、预算超支每月只提醒一次；手动补录/修改/删除/筛选/预算/月报文本
