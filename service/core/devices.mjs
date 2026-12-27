@@ -119,7 +119,7 @@ export class DeviceManager {
       if (!anyOnline) {
         return Promise.reject(makeError(ERROR_CODES.DEVICE_OFFLINE, '没有在线设备', { retryable: true, retryAfterMs: 3000 }))
       }
-      return Promise.reject(makeError(ERROR_CODES.DEVICE_CAPABILITY_MISSING, `没有设备具备能力：${tool}`, { details: { tool } }))
+      return Promise.reject(makeError(ERROR_CODES.DEVICE_CAPABILITY_MISSING, `没有在线设备具备能力：${tool}（需要该能力的设备可能不在线）`, { details: { tool } }))
     }
 
     const callId = newId('call')
