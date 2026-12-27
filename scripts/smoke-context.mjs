@@ -45,11 +45,13 @@ try {
   const memory = new MemoryStore(tmp)
   const contextStore = new ContextStore(tmp)
   const calls = []
+  let forceSilent = false
   const stubModel = {
     id: 'stub',
     async complete({ system, messages }) {
       calls.push({ system, messages })
       if (String(system).includes('对话压缩助手')) return { text: '交接摘要：用户喜欢猫，明天要买猫粮', toolCalls: [], usage: { input: 120, output: 20 } }
+      if (forceSilent) return { text: '[SILENT]', toolCalls: [], usage: { input: 50, output: 5 } }
       return { text: '好的', toolCalls: [], usage: { input: 300, output: 25 } }
     },
   }
@@ -105,6 +107,14 @@ try {
   const t4 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '压缩后再问' })
   const sys4 = String((calls[calls.length - 1] || {}).system || '')
   check('压缩换挡后记忆快照刷新（新记忆进入 system prompt）', comp2.ok === true && t4.ok === true && sys4.includes('MEM_SNAP_TEST'))
+
+  // ---- 内部回合（device-event）静默：不写消息流、不返回 message（App 不会弹 [SILENT] 通知）----
+  forceSilent = true
+  const histBefore = sessions.history('u1', 'default', { limit: 1000 }).length
+  const silentRes = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '【短信监控】测试静默', channel: 'device-event' })
+  forceSilent = false
+  const histAfter = sessions.history('u1', 'default', { limit: 1000 }).length
+  check('device-event 静默回合不写消息、不返回 message', silentRes.ok === true && !silentRes.message && histAfter === histBefore, JSON.stringify({ ok: silentRes.ok, message: silentRes.message, histBefore, histAfter }))
 
   // ---- 记忆渲染：重要类型在前；项目文件去重（留最新）+ 按最近倒序 ----
   const mf = path.join(tmp, 'memtest', 'users', 'u9', 'memory', 'long-term.jsonl')
