@@ -67,6 +67,16 @@ const server = http.createServer((req, res) => {
       return
     }
     const msgs = Array.isArray(json.messages) ? json.messages : []
+    // 自动验收请求（同款 /chat/completions）：根据任务内容返回 pass / reject
+    if (msgs.some((m) => m.role === 'system' && String(m.content || '').includes('代码验收助手'))) {
+      const userText = msgs.filter((m) => m.role === 'user').map((m) => String(m.content || '')).join('\n')
+      const reject = userText.includes('自动验收不通过')
+      const verdictObj = reject
+        ? { verdict: 'reject', feedback: 'README 里没看到要求的那行' }
+        : { verdict: 'pass', feedback: '改动符合验收标准' }
+      send(200, { choices: [{ message: { role: 'assistant', content: JSON.stringify(verdictObj) } }], usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 } })
+      return
+    }
     const toolMsgs = msgs.filter((m) => m.role === 'tool')
     let message
     if (toolMsgs.length === 0) {
@@ -96,7 +106,7 @@ const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
 
 const env = { SUBAGENT_TEST_KEY: 'sk-subagent-test' }
 const mkService = (model, extra = {}) => new SubagentService({
-  config: { subagent: { executor: 'api', baseUrl, model, apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000 } },
+  config: { subagent: { executor: 'api', baseUrl, model, apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false } },
   dataDir,
   env,
   logger: { error() {} },
@@ -107,7 +117,7 @@ async function waitTerminal(service, userId, taskId, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const t = service.status(userId, taskId)
-    if (!['queued', 'running'].includes(t.status)) return t.status
+    if (!['queued', 'running'].includes(t.status) && !t.postProcessing) return t.status
     await new Promise((r) => setTimeout(r, 100))
   }
   return service.status(userId, taskId).status
@@ -135,18 +145,18 @@ try {
   check('status 返回任务书与日志尾部', st.brief.goal === '改 README 加一行说明' && Array.isArray(st.log) && st.log.length > 0)
 
   // 2. review pass
-  const rv = service.review('u1', d1.taskId, { verdict: 'pass', feedback: 'OK' })
+  const rv = await service.review('u1', d1.taskId, { verdict: 'pass', feedback: 'OK' })
   check('review pass 记录', rv.review?.verdict === 'pass' && rv.status === 'completed')
 
   // 3. review reject → 返工 → 再次 reject → 上限失败
   const d2 = await service.dispatch('u1', { goal: '第二个任务', workdir: repo, waitSeconds: 10 })
   check('第二个任务完成', d2.status === 'completed')
-  const rj1 = service.review('u1', d2.taskId, { verdict: 'reject', feedback: '还差一点' })
+  const rj1 = await service.review('u1', d2.taskId, { verdict: 'reject', feedback: '还差一点' })
   check('reject 触发返工重新入队', ['queued', 'running', 'completed'].includes(rj1.status), JSON.stringify(rj1))
   const st2 = await waitTerminal(service, 'u1', d2.taskId, 10000)
   const t2 = service.status('u1', d2.taskId)
   check('返工后第二次完成（attempts=2）', st2 === 'completed' && t2.attempts === 2, JSON.stringify({ st2, attempts: t2.attempts }))
-  const rj2 = service.review('u1', d2.taskId, { verdict: 'reject', feedback: '还是不行' })
+  const rj2 = await service.review('u1', d2.taskId, { verdict: 'reject', feedback: '还是不行' })
   check('返工上限 2 次后失败', rj2.status === 'failed' && rj2.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify(rj2))
 
   // 4. 没额度 → quota_exhausted（退化信号）
@@ -173,6 +183,7 @@ try {
 const fs = require('node:fs')
 const path = require('node:path')
 const args = process.argv.slice(2)
+if (process.env.FAKE_CODEX_ARGS_LOG) { try { require('node:fs').appendFileSync(process.env.FAKE_CODEX_ARGS_LOG, JSON.stringify(args) + '\\n') } catch {} }
 const ci = args.indexOf('-C')
 const cd = ci >= 0 ? args[ci + 1] : process.cwd()
 const oi = args.indexOf('-o')
@@ -186,25 +197,49 @@ process.stdin.on('end', () => {
   fs.writeFileSync(path.join(cd, '.codex-prompt.txt'), prompt)
   fs.writeFileSync(path.join(cd, 'README.md'), '# Demo\\n\\nupdated by codex\\n')
   if (outFile) fs.writeFileSync(outFile, '已修改 README.md（codex 子代理）')
-  process.stdout.write(JSON.stringify({ type: 'command_execution' }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'fake-thread-1' }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution' } }) + '\\n')
   process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } }) + '\\n')
   process.exit(0)
 })
 `)
   fs.chmodSync(fakeCodex, 0o755)
   const mkCodex = (extraEnv = {}) => new SubagentService({
-    config: { subagent: { executor: 'codex', codexBin: fakeCodex, timeoutMs: 30000 } },
+    config: { subagent: { executor: 'codex', codexBin: fakeCodex, timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false } },
     dataDir,
     env: { ...env, ...extraEnv },
     logger: { error() {} },
   })
 
-  const xService = mkCodex()
+  const codexArgsLog = path.join(tmp, 'codex-args.jsonl')
+  const xService = mkCodex({ FAKE_CODEX_ARGS_LOG: codexArgsLog })
   const xd = await xService.dispatch('u1', { goal: '用 codex 改 README', workdir: repo, acceptance: ['README 含 codex'], waitSeconds: 10 })
   check('codex 执行体完成并带摘要', xd.status === 'completed' && /codex/i.test(xd.result?.summary || ''), JSON.stringify(xd))
   check('codex 在 worktree 改 README 并 commit', fs.readFileSync(path.join(xd.worktree, 'README.md'), 'utf8').includes('updated by codex') && !!xd.result?.commit && /README\.md/.test(xd.result?.diffStat || ''), JSON.stringify(xd.result))
   check('codex 从 stdin 收到任务书', fs.readFileSync(path.join(xd.worktree, '.codex-prompt.txt'), 'utf8').includes('用 codex 改 README'))
   check('codex 任务后主仓库仍未受影响', fs.readFileSync(path.join(repo, 'README.md'), 'utf8') === '# Demo\n')
+
+  // 常驻待命：同一个 profile 保留 codex 线程，后续任务走 resume 复用
+  const profileFile = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
+  let threadSaved = ''
+  try { threadSaved = JSON.parse(fs.readFileSync(profileFile, 'utf8')).threadId || '' } catch {}
+  check('codex 常驻线程已记录', threadSaved === 'fake-thread-1', threadSaved)
+  const xd2 = await xService.dispatch('u1', { goal: '第二个 codex 任务', workdir: repo, waitSeconds: 10 })
+  const codexArgLines = fs.readFileSync(codexArgsLog, 'utf8').trim().split('\n').map((l) => { try { return JSON.parse(l) } catch { return [] } })
+  check('第二个任务走 codex resume（--all 复用线程）', xd2.status === 'completed' && codexArgLines.some((a) => a.includes('resume') && a.includes('fake-thread-1') && a.includes('--all')), JSON.stringify(codexArgLines))
+
+  // 多子代理扩展接口：profiles 档位 + 未知档位报错
+  let unknownProfileErr = ''
+  try { await xService.dispatch('u1', { goal: 'x', workdir: repo, profile: 'nope', waitSeconds: 0 }) } catch (err) { unknownProfileErr = String(err?.message || err) }
+  check('未知子代理档位报错', /未知子代理档位/.test(unknownProfileErr), unknownProfileErr)
+  const pService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false, profiles: { alt: { executor: 'codex', codexBin: fakeCodex } } } },
+    dataDir,
+    env,
+    logger: { error() {} },
+  })
+  const pd = await pService.dispatch('u2', { goal: '档位测试', workdir: repo, profile: 'alt', waitSeconds: 10 })
+  check('profiles 档位可派单（覆盖 executor）', pd.status === 'completed' && pd.profile === 'alt', JSON.stringify(pd))
 
   const xq = mkCodex({ FAKE_CODEX_MODE: 'quota' })
   const xqd = await xq.dispatch('u1', { goal: 'codex 额度测试', workdir: repo, waitSeconds: 10 })
@@ -217,6 +252,49 @@ process.stdin.on('end', () => {
   await new Promise((r) => setTimeout(r, 300))
   const xcs = xc.status('u1', xcd.taskId)
   check('codex 任务可取消', xcc.status === 'cancelled' && xcs.status === 'cancelled', JSON.stringify({ cc: xcc.status, cs: xcs.status }))
+
+  // 8. 自动验收 + 验收通过自动合并 + 完成通知
+  const mkRepo = (name) => {
+    const dir = path.join(tmp, name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'README.md'), '# Demo\n')
+    execFileSync('git', ['-C', dir, 'init', '-q'])
+    execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@local', 'add', '-A'])
+    execFileSync('git', ['-C', dir, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'init'])
+    return dir
+  }
+  const repoAuto = mkRepo('repo-auto')
+  const delivered = []
+  let flushed = 0
+  const autoService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: true, notify: true } },
+    dataDir,
+    env,
+    logger: { error() {} },
+    deliveryStore: { enqueue: (userId, item) => delivered.push({ userId, item }) },
+    flush: () => { flushed++ },
+  })
+  const ad = await autoService.dispatch('u3', { goal: '自动验收测试', workdir: repoAuto, acceptance: ['README 包含 updated by subagent'], waitSeconds: 15 })
+  check('自动验收通过（review.auto）', ad.status === 'completed' && ad.review?.verdict === 'pass' && ad.review?.auto === true, JSON.stringify(ad))
+  check('验收通过自动合并回主仓库', ad.merge?.merged === true && fs.readFileSync(path.join(repoAuto, 'README.md'), 'utf8').includes('updated by subagent'), JSON.stringify(ad.merge))
+  check('完成后写通知并 flush', delivered.length === 1 && /子代理已完成并合并/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
+
+  // 9. 自动验收 reject → 自动返工 → 2 次后失败并通知
+  const repoRej = mkRepo('repo-rej')
+  const deliveredRej = []
+  const rejService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: true } },
+    dataDir,
+    env,
+    logger: { error() {} },
+    deliveryStore: { enqueue: (userId, item) => deliveredRej.push({ userId, item }) },
+    flush: () => {},
+  })
+  const rd = await rejService.dispatch('u4', { goal: '自动验收不通过测试', workdir: repoRej, waitSeconds: 1 })
+  const rFinal = await waitTerminal(rejService, 'u4', rd.taskId, 20000)
+  const rTask = rejService.status('u4', rd.taskId)
+  check('自动验收 reject 返工 2 次后失败', rFinal === 'failed' && rTask.attempts === 2 && rTask.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify({ rFinal, attempts: rTask.attempts, err: rTask.error }))
+  check('失败也写通知', deliveredRej.length === 1 && /子代理任务失败/.test(deliveredRej[0].item.content), JSON.stringify(deliveredRej))
 
   // 7. 路径越界 / 受保护文件 / 危险命令拦截
   const fakeTask = { workspace: { worktree: d1.worktree } }
@@ -264,7 +342,7 @@ process.stdin.on('end', () => {
 } finally {
   try { server.closeAllConnections?.() } catch {}
   try { await new Promise((resolve) => server.close(resolve)) } catch {}
-  try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+  if (!process.env.KEEP_SMOKE_TMP) { try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {} } else { console.log('TMP:', tmp) }
 }
 
 console.log(`\n${failed ? '❌' : '✅'} 子代理冒烟：${passed} 通过，${failed} 失败`)

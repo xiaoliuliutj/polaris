@@ -103,7 +103,11 @@
     "apiKeyEnv": "SUBAGENT_API_KEY",
     "maxConcurrent": 2,
     "timeoutMs": 1800000,
-    "maxToolCalls": 60
+    "maxToolCalls": 60,
+    "autoReview": true,
+    "autoMerge": true,
+    "notify": true,
+    "profiles": {}
   },
   "scheduler": {
     "tickMs": 30000,

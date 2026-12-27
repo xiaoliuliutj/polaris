@@ -12,7 +12,7 @@
 import { newId } from '../../packages/shared/ids.mjs'
 import { mapApproval, shortText } from './v1-shared.mjs'
 
-export function attachV1Channel({ conn, req, auth, events, runStore, approvals }) {
+export function attachV1Channel({ conn, req, auth, events, runStore, approvals, subagent = null }) {
   let url
   try {
     url = new URL(req.url || '/', 'http://localhost')
@@ -122,6 +122,9 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
       case 'task.cancelled':
         if (ev.task) send({ type: ev.type, task: ev.task })
         break
+      case 'subagent.task.updated':
+        if (ev.task) send({ type: 'subagent_task', task: ev.task })
+        break
       default:
         break
     }
@@ -142,6 +145,10 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals }
   })
 
   send({ type: 'hello', clientId, owner: user.role === 'owner' })
+  // 连上时补发当前运行中的子代理任务（App 顶部运行中标志用）
+  if (subagent?.active) {
+    try { send({ type: 'subagent_status', active: subagent.active(user.id) }) } catch {}
+  }
 
   // 连上时补发未决审批（前端 hello 后也会 REST 拉一次，这里让弹窗出现得更快）
   if (approvals?.list) {

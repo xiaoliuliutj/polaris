@@ -84,6 +84,7 @@ fun PolarisApp() {
     var loadingOlder by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf("chat") }
     var unread by remember { mutableStateOf(0) }
+    var subagentActive by remember { mutableStateOf(setOf<String>()) }
 
     LaunchedEffect(tab) {
         if (tab == "chat") unread = 0
@@ -101,6 +102,7 @@ fun PolarisApp() {
         loadingOlder = false
         unread = 0
         contextInfo = null
+        subagentActive = emptySet()
         loggedIn = false
     }
 
@@ -279,6 +281,27 @@ fun PolarisApp() {
                     if (ap != null) approval = ap
                 }
 
+                "subagent_status" -> {
+                    val arr = event.json.optJSONArray("active")
+                    val ids = mutableSetOf<String>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val id = arr.optJSONObject(i)?.optString("taskId").orEmpty()
+                            if (id.isNotBlank()) ids.add(id)
+                        }
+                    }
+                    subagentActive = ids
+                }
+
+                "subagent_task" -> {
+                    val task = event.json.optJSONObject("task")
+                    val id = task?.optString("taskId").orEmpty()
+                    val status = task?.optString("status").orEmpty()
+                    if (id.isNotBlank()) {
+                        subagentActive = if (status == "queued" || status == "running") subagentActive + id else subagentActive - id
+                    }
+                }
+
                 "error" -> {
                     running = null
                     val text = event.json.optString("text")
@@ -394,6 +417,7 @@ fun PolarisApp() {
             mood = mood,
             moodSpecial = moodSpecial,
             running = running,
+            subagentActive = subagentActive,
             approval = approval,
             hasMore = hasMore,
             loadingOlder = loadingOlder,
