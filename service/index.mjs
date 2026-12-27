@@ -134,7 +134,19 @@ const devices = new DeviceManager({
   localExec,
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
-const tools = new ToolRegistry({ devices, memory, files, config, selfUpdate, localExec, dataDir: DATA, scheduleStore })
+const tools = new ToolRegistry({
+  devices,
+  memory,
+  files,
+  config,
+  selfUpdate,
+  localExec,
+  dataDir: DATA,
+  scheduleStore,
+  cronStore,
+  approvals,
+  emit: (userId, type, data) => events.emit(userId, type, data),
+})
 refreshUserToolSchemas(DATA)
   .then((names) => { if (names.length) console.log(`[tianshu] refreshed user tool schemas: ${names.join(', ')}`) })
   .catch(() => {})
@@ -158,6 +170,7 @@ const conversation = new ConversationService({
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
 conversationRef = conversation
+tools.setActiveRuns(() => conversation.activeCount())
 const scheduler = new Scheduler({
   config,
   auth,
