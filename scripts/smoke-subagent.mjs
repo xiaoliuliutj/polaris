@@ -233,14 +233,16 @@ process.stdin.on('end', () => {
   check('codex 从 stdin 收到任务书', fs.readFileSync(path.join(xd.worktree, '.codex-prompt.txt'), 'utf8').includes('用 codex 改 README'))
   check('codex 任务后主仓库仍未受影响', fs.readFileSync(path.join(repo, 'README.md'), 'utf8') === '# Demo\n')
 
-  // 常驻待命：同一个 profile 保留 codex 线程，后续任务走 resume 复用
+  // 常驻待命：profile 记录 codex 线程与 worktree；每个任务用独立 worktree，
+  // codex exec resume 会沿用线程旧 cwd，所以 worktree 变了必须重新起线程（不能 resume）
   const profileFile = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
-  let threadSaved = ''
-  try { threadSaved = JSON.parse(fs.readFileSync(profileFile, 'utf8')).threadId || '' } catch {}
-  check('codex 常驻线程已记录', threadSaved === 'fake-thread-1', threadSaved)
+  let savedProfile = {}
+  try { savedProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8')) } catch {}
+  check('codex 常驻线程已记录', savedProfile.threadId === 'fake-thread-1' && savedProfile.worktree === xd.worktree, JSON.stringify(savedProfile))
   const xd2 = await xService.dispatch('u1', { goal: '第二个 codex 任务', workdir: repo, waitSeconds: 10 })
   const codexArgLines = fs.readFileSync(codexArgsLog, 'utf8').trim().split('\n').map((l) => { try { return JSON.parse(l) } catch { return [] } })
-  check('第二个任务走 codex resume（--all 复用线程）', xd2.status === 'completed' && codexArgLines.some((a) => a.includes('resume') && a.includes('fake-thread-1') && a.includes('--all')), JSON.stringify(codexArgLines))
+  const wtResetLog = (xService.status('u1', xd2.taskId).log || []).some((e) => e.type === 'codex_thread_worktree_reset')
+  check('换 worktree 后不 resume，重新起线程', xd2.status === 'completed' && wtResetLog && codexArgLines.every((a) => !a.includes('resume')), JSON.stringify({ wtResetLog, codexArgLines }))
 
   // 多子代理扩展接口：profiles 档位 + 未知档位报错
   let unknownProfileErr = ''
@@ -341,7 +343,10 @@ process.stdin.on('end', () => {
   // 11. 常驻线程空闲 2 小时自动刷新
   const profFile2 = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
   try {
-    const st = JSON.parse(fs.readFileSync(profFile2, 'utf8'))
+    // 前面的失败/取消用例可能已清掉 profile 文件：直接写入过期的线程记录来触发空闲刷新
+    fs.mkdirSync(path.dirname(profFile2), { recursive: true })
+    let st = {}
+    try { st = JSON.parse(fs.readFileSync(profFile2, 'utf8')) } catch {}
     st.threadId = 'fake-thread-1'
     st.updatedAt = new Date(Date.now() - 3 * 3600 * 1000).toISOString()
     fs.writeFileSync(profFile2, JSON.stringify(st))
