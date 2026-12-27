@@ -6,7 +6,7 @@
 ## 0. 对齐状态图例
 
 - ✅ 已对齐　🟡 部分对齐　🔲 未实现
-- 状态是 2026-12-26 快照，详细差距与分步计划见 `Polaris-App对齐Jarvis实施方案-v0.1.md`（Jarvis 工作区）
+- 状态是 2026-12-27 快照，详细差距与分步计划见 `Polaris-App对齐Jarvis实施方案-v0.1.md`（Jarvis 工作区）
 
 ## 1. 总体
 
@@ -156,7 +156,7 @@
 - 个人数据只在本地 `userdata/` 不入库；密钥加密；App 密码 scrypt hash
 - 手机 App HTTP + Bearer token 只适合同一局域网，不直接暴露公网
 
-## 4. 当前对齐状态（2026-12-26 快照）
+## 4. 当前对齐状态（2026-12-27 快照）
 
 - ✅ 已有：会话流式/打断/审批弹窗/日程/定时任务（8 类规则：每天/每周/每月/每小时/一次性/空闲/每日随机入睡·起床）/账本页壳/用量/设置多分区/AI 人设/工具列表/设备列表/通知/心情徽章/上下文彩条占位/测试模式
 - ✅ 已对齐（批次 1，纯安卓 9 项，0.1.3–0.1.11）：消息长按复制、上滑加载更早、未读红点、附件上传+图片预览、语音输入、配对本机为执行设备、邀请码注册、后台任务页、看门狗
@@ -174,6 +174,7 @@
 - ✅ 已对齐（批次 4 补缺，服务端 + 天权 0.1.20）：账本与设备被动事件——`ledger` 工具（summary / list / add / update / delete / budget / chart，@napi-rs/canvas 图表 PNG 图片消息）；支付通知 / 银行短信 `device_event` 自动记账（去重合并、按用途分类、出行提醒、预算超支每月一次、每月 1 号月报）；安卓通知监听（票务 → 对话回合建行程提醒 / 邮件通知 → 对话回合检查邮件 / 支付通知 → 自动记账）+ 短信到达 `SmsPushReceiver` → `device_event(sms_received)`（断线队列补发）；`android_app_status`（android.app.status）
 - ✅ 已补齐（2026-12-27，模型工具对齐）：`cron.add / cron.list / cron.update / cron.delete`（定时任务模型工具）、`persona.get / persona.update`（人设读写）、`my_location`（优先手机 android.location，拿不到退回主人状态最近记录）、`restart`（supervisor 控制口重启天枢服务，等活跃回合结束再执行）
 - ✅ 已补齐（2026-12-27，admin_request）：天玑 Windows 管理员桥（计划任务 `PolarisAdminBridge` + 一次 UAC；`admin.setup` / `admin.exec` / `admin.status` 设备能力），天枢 `admin_request` 工具走天权 App 审批（每次授权，无免审批记忆）→ 天玑提权执行 PowerShell 并返回输出
+- ✅ 已补齐（2026-12-27，心情结算 / 技能 / 子代理）：每回合交互聊天结束后异步模型判定心情增量（`mood-judge` + `applyMoodDelta` + 状态卡「最近判定」）；迁移旧 Jarvis 的 17 个自定义 skill（`skills: all` + `settingSources: ['user']`）；子代理线程随 worktree 切换自动重建
 - 批次 2 全部完成（7 项，0.1.12–0.1.17）；可选优化（Room 消息缓存）未纳入
 - 设计稿后置/不做：FCM 厂商推送、无障碍自动点击、iOS
 
@@ -186,5 +187,6 @@
 | 2026-12-26 | 批次 3 补缺 | 北极星对齐扩展系统工具：天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 表情包 / 图片·视频理解 / 解压 / 读 Word / 邮件 / 天玑桌面工具 |
 | 2026-12-26 | 批次 4 补缺 | 北极星对齐账本工具与设备被动事件：支付通知 / 银行短信自动记账 + 月报 + 安卓通知监听 / 短信 device_event（天权 0.1.20） |
 | 2026-12-27 | 工具补齐 | 北极星补齐模型工具：cron.* / persona.* / my_location / restart / admin_request（天玑管理员桥：PolarisAdminBridge 计划任务 + 审批） |
+| 2026-12-27 | 心情结算 / 技能 / 子代理 | 每回合自动心情结算；迁移 17 个自定义 skill；子代理常驻线程按 worktree 重置 |
 
 > 维护约定：Jarvis 的功能/规则有改动时，同步更新本文档对应小节并在上表补一行；北极星对齐完成某项时，同步更新 §4 状态。

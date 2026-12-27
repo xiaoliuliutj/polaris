@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-04；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -28,10 +28,10 @@
 | 扩展系统工具 | ✅ 可用 | 天气 `weather_query`、高德 `amap`、日历/节日 `cn_calendar` / `festival_query`、笔记 `notes.add/read/task_done`、文件生成 `file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`、表情包 `abstract_image` + 表情库（个人/家庭共享）、`image_understand` / `video_understand`、`email`（IMAP）；天玑桌面设备工具（仅 owner） |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式；桌面工具 screenshot / mouse_control / keyboard_control / input_session / browser_control（Windows） |
 | 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
-| 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
+| 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；每回合交互聊天结束后异步模型判定心情增量（`mood-judge.mjs` → `applyMoodDelta`，写入 `lastJudge` 并在状态卡显示「最近判定」，内部回合不判定、失败静默）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
-| 子代理（方向五） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务派给子代理（默认 Codex CLI 常驻线程：同 profile 复用 thread，`executor=api` 可回退自研工具循环；git worktree 隔离）；异步派单不阻塞对话；完成后自动验收（同款模型审 diff）→ 通过自动合并回目标仓库 → delivery 通知；多档位 `subagent.profiles` 扩展接口；`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟；App 顶部「子代理运行中」标志（`subagent_task`/`subagent_status` 事件） |
+| 子代理（方向五） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务派给子代理（默认 Codex CLI 常驻线程：同 profile 同 worktree 才复用 thread，worktree 变化自动重建线程，`executor=api` 可回退自研工具循环；git worktree 隔离）；异步派单不阻塞对话；完成后自动验收（同款模型审 diff）→ 通过自动合并回目标仓库 → delivery 通知；多档位 `subagent.profiles` 扩展接口；`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟；App 顶部「子代理运行中」标志（`subagent_task`/`subagent_status` 事件） |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；上传保留 Content-Type，媒体接口支持 Range |
@@ -40,7 +40,8 @@
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
 | App v1 适配（`/app/`） | ✅ 可用 | 拷自 Jarvis App 的前端（`packages/tianquan/web`）；`service/compat/` 提供 `/api/v1/*` 与 `/ws` 适配，登录/会话/流式回复/审批/日程/定时/用量/附件 |
 | CLI 控制端 | ✅ 可用 | 登录/配对/聊天/历史/记忆/日程/任务/审批/定时任务 |
-| Android 天权 | 🧱 可编译骨架 | Compose 五页、设备配对、原生工具、前台服务托管 WS/DeviceClient；本机未编译 |
+| Android 天权 | ✅ 可编译（PC 侧出包） | Compose 五页、设备配对、原生工具、前台服务托管 WS/DeviceClient；云端 2 核 1.8G 编不动，APK 在 PC 上用 gradle 8.10.2 编译，已发布到 0.1.33 |
+| 自定义 Skills | ✅ 可用 | 自动发现 `~/.claude/skills` 与项目 `.claude/skills`；SDK 选项 `skills: 'all'` + `settingSources: ['user']`（空数组会屏蔽自定义 skill 发现）；已迁移旧 Jarvis 的 17 个 skill（stay-in-scope / no-negative-echo / delivery-report / academic-humanizer / 动画视频类等） |
 | Jarvis 数据迁移 | ✅ 可用 | 会话/记忆/人设/日程/定时任务/文件/设置，支持 dry-run |
 | 数据 schema 迁移 | ✅ 可用 | `data/schema.json` + 顺序迁移 + 迁移前备份 |
 | Release 校验 | ✅ 可用 | `manifest.json` + treeHash，部署时校验 |
@@ -367,7 +368,7 @@ subagent.stop()                      // drain / shutdown 时取消队列并中�
 ```
 
 - 完成闭环：任务完成（`status=completed`，`postProcessing=true`）→ `_autoReview`（`subagent.autoReview`，调同款 OpenAI 兼容模型审 diff，输出 JSON pass/reject）→ 通过 `_applyReview`（reject 自动返工，attempts 上限 2；pass 且 `subagent.autoMerge` 时 `_autoMerge` 合并回 repo 当前分支，仓库不干净/冲突则记 `merge.error` 并 abort）→ `_notify` 写 delivery 队列（kind `subagent-result`）并 `flush`
-- 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`（cwd=任务 worktree）；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程
+- 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id` 与对应 `worktree`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程；**worktree 变了就丢弃旧线程重新起线程**（`codex exec resume` 会沿用线程最初的 cwd 且不支持 `-C`，旧 worktree 已删会把改动写歪，日志 `codex_thread_worktree_reset`）
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
 - 自动验收失败（调用错误/无法解析）重试 1 次；两次失败记录到 `task.autoReview = { ok:false, attempts:2, error }` 与日志 `auto_review_retry` / `auto_review_failed`，通知里提示需手动验收
 - 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
@@ -818,18 +819,31 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ---
 
-## 9. 已知限制（按优先级）
+## 9. 已知限制 / 未实现（按优先级）
 
-1. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复没有（resume 目前从 prompt 重新执行）。
-2. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
-3. **Android 未编译**：本机无 Android SDK；代码按 AGP 8.7.3 + Kotlin 2.0.21 编写，需在 Android Studio 验证。
-4. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
-5. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
-6. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
+1. **Task 跨设备续跑未实现**：租约心跳、promote、手动恢复已有；跨设备步骤级恢复、pause/resume 没有（resume 目前从 prompt 重新执行）。
+2. **系统任务自进化（selfmod）未实现**：自己改自己目前走手工分支 + 合并 + 部署，没有 selfmod 任务卡与自动回滚。
+3. **云端部署仍是 HTTP 明文测试期**：HTTPS/TLS 与域名未配置，17780 安全组未开（当前走 80 → 本地反代）。
+4. **Android 构建在 PC**：云端 2 核 1.8G 编不动，APK 需在天玑 PC 上用 gradle 8.10.2 编译再发布；Android 通知未做前后台去重。
+5. **子代理界面**：App / 网页只有「子代理运行中 ×N」标志，没有任务列表 / 验收页面；跨任务不共享常驻线程上下文。
+6. **实时视频流理解未做**（排在 2027-01-05 日程）；视频理解仅抽帧，不做音频转写；具身外设（摄像头 / 麦克风）未开始。
+7. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
+8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
+9. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
+10. **自定义 skill 为全局共享**：放在服务用户 home 与 data 目录，所有用户共用一套（单用户阶段无影响）。
 
 ---
 
 ## 10. 变更记录
+
+### 2026-12-27 心情每回合自动结算 / 子代理线程 worktree 修复 / 自定义 skill 迁移
+
+- 新增 `service/core/mood-judge.mjs`（`JUDGE_SYSTEM`、`judgeMoodDelta`）：每轮交互聊天结束后用现有模型客户端判定本回合心情增量（-1.2~+1.2）与原因，解析失败/异常静默返回 null
+- `service/core/state.mjs`：新增 `applyMoodDelta`（结算 wake/energy/drift 后加 delta 并 clamp，写 `lastJudge`，不写 `events`）；`buildStateCard` 增加「最近判定」行；`service/core/conversation.mjs`：`_runCustomTurn` / `_runSdkTurn` 成功收尾处仅交互渠道 fire-and-forget 触发结算（内部渠道不判定、不阻塞回复）
+- `service/core/subagent.mjs`：profile 记录 `worktree`；空闲刷新之后若 worktree 与当前任务不一致，清掉旧线程重新起线程（日志 `codex_thread_worktree_reset`），修复 `codex exec resume` 沿用旧 cwd 导致改动写去 `/tmp`、自动验收 reject 返工、前端一直显示「运行中」的问题
+- 自定义 Skill 迁移：从旧 Jarvis 用户目录迁移 17 个 skill（109 个文件）到 `~/.claude/skills` 与 `/opt/polaris/data/.claude/skills`；`service/core/agent-sdk.mjs` 增加 `skills: 'all'`，并将 `settingSources` 由 `[]` 改为 `['user']`（空数组会屏蔽自定义 skill 发现）
+- 冒烟：`scripts/smoke-state-context.mjs` 54 项、`scripts/smoke-subagent.mjs` 47 项全部通过
+- 文档：基线文档 §3.7 补心情结算说明；移除已放弃渠道相关的遗留条目
 
 ### 2026-12-27 子代理 v3：worktree 每日清理 / 线程空闲刷新 / 验收重试 / 网页标志（+ 文档补记）
 
