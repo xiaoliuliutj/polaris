@@ -206,6 +206,18 @@ try {
   await sleep(10)
   check('device_event：未知类型忽略', turns.length === 2)
 
+  // 短信实时分类：没被记账规则认出来的短信 → 走一轮实时分类对话（静默/提醒由模型判断）
+  nextReply = '你预约的口腔科门诊记得明天 9 点去喵'
+  handler({ userId: 'u3', deviceId: 'd1', event: { id: 'evt_sms_hosp', kind: 'sms_received', app: '短信', title: '1069999', text: '【某医院】您已预约12月28日09:00口腔科门诊，请按时就诊。', at: Date.now() } })
+  await sleep(40)
+  check('device_event：非记账短信走实时分类回合', turns.length === 3 && turns[2].text.includes('短信监控｜实时推送') && turns[2].channel === 'device-event', JSON.stringify(turns.map((t) => t.text.slice(0, 20))))
+  check('device_event：实时分类提醒进入投递队列', delivery2.pending('u3').some((i) => i.kind === 'device-sms' && /口腔科/.test(i.content)), JSON.stringify(delivery2.pending('u3').map((i) => i.kind)))
+
+  handler({ userId: 'u3', deviceId: 'd1', event: { id: 'evt_sms_otp', kind: 'sms_received', app: '短信', title: '1069000', text: '【某平台】验证码 123456，5分钟内有效', at: Date.now() } })
+  handler({ userId: 'u3', deviceId: 'd1', event: { id: 'evt_sms_ad', kind: 'sms_received', app: '短信', title: '1069000', text: '【某商城】优惠活动，点击领取，拒收请回复R', at: Date.now() } })
+  await sleep(30)
+  check('device_event：验证码/营销短信不触发实时分类', turns.length === 3)
+
   // ── 7. 每月 1 号 10:00 账本月报 ───────────────────────────────────────────
   const dir3 = path.join(tmp, 'monthly')
   fs.mkdirSync(dir3, { recursive: true })

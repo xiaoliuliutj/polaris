@@ -44,6 +44,7 @@ import { ToolRegistry } from './core/tools.mjs'
 import { refreshUserToolSchemas } from './core/user-tools.mjs'
 import { ConversationService } from './core/conversation.mjs'
 import { createDeviceEventHandler } from './core/device-events.mjs'
+import { createEmailWatcher } from './core/email-watcher.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
 
@@ -190,6 +191,13 @@ const handleDeviceEvent = createDeviceEventHandler({
   conversation,
   events,
 })
+const emailWatcher = createEmailWatcher({
+  dataDir: DATA,
+  auth,
+  conversation,
+  deliveryStore,
+  scheduler,
+})
 const taskService = new TaskService({
   taskStore,
   runStore,
@@ -204,6 +212,7 @@ async function drain(deadlineMs = 60000) {
   runtime.draining = true
   scheduler.stop()
   taskService.stop()
+  emailWatcher.stop()
   const deadline = Date.now() + deadlineMs
   while (Date.now() < deadline) {
     const active = conversation.activeCount()
@@ -287,6 +296,7 @@ server.listen(config.server.port, config.server.host, () => {
     console.log('[tianshu] 尚未初始化：请先 POST /api/setup（仅本机）创建 owner')
   }
   scheduler.start()
+  emailWatcher.start()
   taskService.start()
 })
 
@@ -294,6 +304,7 @@ function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
   scheduler.stop()
   taskService.stop()
+  emailWatcher.stop()
   controlClient.close()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
