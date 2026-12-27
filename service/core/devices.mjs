@@ -88,12 +88,18 @@ export class DeviceManager {
     return this.list(userId)
   }
 
-  _candidates(userId, tool, { target = null, sourceDevice = null } = {}) {
+  _candidates(userId, tool, { target = null, sourceDevice = null, preferred = null } = {}) {
     let list = [...this.devices.values()].filter(
       (d) => d.userId === userId && d.online && d.caps.includes(tool)
     )
     if (target) list = list.filter((d) => d.id === target)
     if (!list.length) return []
+    // 软偏好（会话默认设备）：它有这个能力时优先；没有就按能力匹配找其他在线设备，
+    // 不能因为「默认设备不干这个」就报成设备离线（如默认设备是 PC、但工具要手机定位）
+    if (!target && preferred) {
+      const pref = list.find((d) => d.id === preferred)
+      if (pref) return [pref, ...list.filter((d) => d !== pref)]
+    }
     if (!target && sourceDevice) {
       const source = list.find((d) => d.id === sourceDevice)
       if (source) return [source, ...list.filter((d) => d !== source)]
