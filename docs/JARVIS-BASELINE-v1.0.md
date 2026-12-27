@@ -10,9 +10,9 @@
 
 ## 1. 总体
 
-- **定位**：本机运行的个人 AI 助手；PC 主维护会话 + 手机 App/浏览器 + 微信，所有入口共用同一套 `ConversationService` / `agent.run`，区别只在 principal、权限和数据目录
+- **定位**：本机运行的个人 AI 助手；PC 主维护会话 + 手机 App/浏览器，所有入口共用同一套 `ConversationService` / `agent.run`，区别只在 principal、权限和数据目录
 - **多用户隔离**：每个用户独立人设、会话、长期记忆、工作区、日程、定时任务、文件；互不读取
-- **架构**：Electron（PC，React + Vite，主会话）｜Bridge Server（外部入口）｜app / weixin adapter｜ConversationService｜Claude Agent SDK｜模型（全局配置 + 每用户配置）
+- **架构**：Electron（PC，React + Vite，主会话）｜Bridge Server（外部入口）｜app adapter｜ConversationService｜Claude Agent SDK｜模型（全局配置 + 每用户配置）
 - **数据**：不建数据库，全部 JSON / JSONL；每用户数据在 `userdata/<principalId>/`
 - **版本**：App 端 0.5.4（安卓 WebView 壳 + PWA 页面）；本文档为 Jarvis 功能基线 v1.0
 
@@ -60,16 +60,15 @@
 ### 2.5 安卓原生能力（设备事件 + 外接工具）
 
 - `NotifyService`：前台服务 + WebSocket 长连接 + 系统通知；开机/升级自动拉起；链式精确闹钟看门狗保活（无 FCM / GMS）
-- 通知监听（通知使用权）：票务通知（12306 等）→ `device_event(ticket_notification)` 自动同步行程；邮箱 App 通知 → `device_event(email_notification)`；支付通知（微信/支付宝/云闪付/银行 App）→ `device_event(payment_notification)` 自动记账
+- 通知监听（通知使用权）：票务通知（12306 等）→ `device_event(ticket_notification)` 自动同步行程；邮箱 App 通知 → `device_event(email_notification)`；支付通知（支付宝/云闪付/银行 App）→ `device_event(payment_notification)` 自动记账
 - 短信（只读）：`SmsPushReceiver` → `device_event(sms_received)`（自动记账）；`android_sms.list/search/read`
 - 闹钟：`AlarmHelper`（AlarmClock Intent 静默创建，ColorOS 无障碍自动点保存）
 - 定位：`LocationHelper`（系统缓存/实时）→ `android_location`
 - `android_app_status`：版本、通知使用权、短信/定位权限、后台服务状态
 - 文件选择：WebView `onShowFileChooser`
 
-### 2.6 微信 / PC
+### 2.6 PC
 
-- 微信：iLink 多账号（每家人一个账号），可选 adapter
 - PC：Electron 主会话（maintainer、main lane、main 的 cron/日程）
 
 ## 3. 服务端核心功能

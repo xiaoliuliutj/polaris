@@ -775,7 +775,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data "E:/polaris/data" --user owner
 ```
 
-不迁移：模型 Key/凭证（避免密钥进新库）、微信渠道状态、临时日志。
+不迁移：模型 Key/凭证（避免密钥进新库）、临时日志。
 
 ---
 
@@ -826,7 +826,6 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 4. **Android 通知未做前后台去重**：App 前台时服务仍可能发通知。
 5. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
 6. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
-7. **微信渠道未接**：仅保留适配器设计。
 
 ---
 
