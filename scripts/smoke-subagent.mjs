@@ -96,7 +96,7 @@ const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
 
 const env = { SUBAGENT_TEST_KEY: 'sk-subagent-test' }
 const mkService = (model, extra = {}) => new SubagentService({
-  config: { subagent: { baseUrl, model, apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000 } },
+  config: { subagent: { executor: 'api', baseUrl, model, apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000 } },
   dataDir,
   env,
   logger: { error() {} },
@@ -155,7 +155,7 @@ try {
   check('没额度返回 quota_exhausted', qd.status === 'quota_exhausted' && qd.quotaExhausted === true && /额度|quota/i.test(qd.error?.message || ''), JSON.stringify(qd))
 
   // 5. 未配置 → failed / SUBAGENT_NOT_CONFIGURED
-  const nService = new SubagentService({ config: { subagent: {} }, dataDir, env: {}, logger: { error() {} } })
+  const nService = new SubagentService({ config: { subagent: { executor: 'api' } }, dataDir, env: {}, logger: { error() {} } })
   const nd = await nService.dispatch('u1', { goal: '未配置测试', workdir: repo, waitSeconds: 10 })
   check('未配置时标 SUBAGENT_NOT_CONFIGURED', nd.status === 'failed' && nd.error?.code === 'SUBAGENT_NOT_CONFIGURED' && nd.quotaExhausted === false, JSON.stringify(nd))
 
@@ -166,6 +166,57 @@ try {
   await new Promise((r) => setTimeout(r, 300))
   const cs = cService.status('u1', cd.taskId)
   check('cancel 取消执行中任务并保持 cancelled', cc.status === 'cancelled' && cs.status === 'cancelled', JSON.stringify({ cd: cd.status, cc: cc.status, cs: cs.status }))
+
+  // 6.5 Codex CLI 执行体（假 codex 脚本冒烟）
+  const fakeCodex = path.join(tmp, 'fake-codex.cjs')
+  fs.writeFileSync(fakeCodex, `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const ci = args.indexOf('-C')
+const cd = ci >= 0 ? args[ci + 1] : process.cwd()
+const oi = args.indexOf('-o')
+const outFile = oi >= 0 ? args[oi + 1] : ''
+let prompt = ''
+process.stdin.on('data', (c) => { prompt += c })
+process.stdin.on('end', () => {
+  const mode = process.env.FAKE_CODEX_MODE || 'ok'
+  if (mode === 'quota') { process.stderr.write('error: 429 insufficient_quota quota exceeded\\n'); process.exit(1) }
+  if (mode === 'slow') { setTimeout(() => { process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n'); process.exit(0) }, 15000); return }
+  fs.writeFileSync(path.join(cd, '.codex-prompt.txt'), prompt)
+  fs.writeFileSync(path.join(cd, 'README.md'), '# Demo\\n\\nupdated by codex\\n')
+  if (outFile) fs.writeFileSync(outFile, '已修改 README.md（codex 子代理）')
+  process.stdout.write(JSON.stringify({ type: 'command_execution' }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } }) + '\\n')
+  process.exit(0)
+})
+`)
+  fs.chmodSync(fakeCodex, 0o755)
+  const mkCodex = (extraEnv = {}) => new SubagentService({
+    config: { subagent: { executor: 'codex', codexBin: fakeCodex, timeoutMs: 30000 } },
+    dataDir,
+    env: { ...env, ...extraEnv },
+    logger: { error() {} },
+  })
+
+  const xService = mkCodex()
+  const xd = await xService.dispatch('u1', { goal: '用 codex 改 README', workdir: repo, acceptance: ['README 含 codex'], waitSeconds: 10 })
+  check('codex 执行体完成并带摘要', xd.status === 'completed' && /codex/i.test(xd.result?.summary || ''), JSON.stringify(xd))
+  check('codex 在 worktree 改 README 并 commit', fs.readFileSync(path.join(xd.worktree, 'README.md'), 'utf8').includes('updated by codex') && !!xd.result?.commit && /README\.md/.test(xd.result?.diffStat || ''), JSON.stringify(xd.result))
+  check('codex 从 stdin 收到任务书', fs.readFileSync(path.join(xd.worktree, '.codex-prompt.txt'), 'utf8').includes('用 codex 改 README'))
+  check('codex 任务后主仓库仍未受影响', fs.readFileSync(path.join(repo, 'README.md'), 'utf8') === '# Demo\n')
+
+  const xq = mkCodex({ FAKE_CODEX_MODE: 'quota' })
+  const xqd = await xq.dispatch('u1', { goal: 'codex 额度测试', workdir: repo, waitSeconds: 10 })
+  check('codex 没额度 → quota_exhausted', xqd.status === 'quota_exhausted' && xqd.quotaExhausted === true, JSON.stringify(xqd))
+
+  const xc = mkCodex({ FAKE_CODEX_MODE: 'slow' })
+  const xcd = await xc.dispatch('u1', { goal: 'codex 取消测试', workdir: repo, waitSeconds: 0 })
+  await new Promise((r) => setTimeout(r, 100))
+  const xcc = xc.cancel('u1', xcd.taskId)
+  await new Promise((r) => setTimeout(r, 300))
+  const xcs = xc.status('u1', xcd.taskId)
+  check('codex 任务可取消', xcc.status === 'cancelled' && xcs.status === 'cancelled', JSON.stringify({ cc: xcc.status, cs: xcs.status }))
 
   // 7. 路径越界 / 受保护文件 / 危险命令拦截
   const fakeTask = { workspace: { worktree: d1.worktree } }
