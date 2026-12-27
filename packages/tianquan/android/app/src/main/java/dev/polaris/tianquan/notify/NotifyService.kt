@@ -67,7 +67,7 @@ class NotifyService : Service() {
                             // 定时任务回合（tag=cron）的结果走 delivery 通知；普通回复直接弹通知
                             if (text.isNotBlank() && tag != "cron") {
                                 val id = event.json.optString("id").ifBlank { "t" + text.take(80).hashCode() }
-                                AppNotify.message(this, "assistant:" + id, "Polaris", text)
+                                AppNotify.message(this@NotifyService, "assistant:" + id, "Polaris", text)
                             }
                         }
                         "delivery" -> {
@@ -75,7 +75,7 @@ class NotifyService : Service() {
                             val content = data?.optString("content").orEmpty()
                             if (content.isNotBlank()) {
                                 val id = data?.optString("id").orEmpty()
-                                AppNotify.message(this, if (id.isNotEmpty()) "delivery:" + id else "", "Polaris", content)
+                                AppNotify.message(this@NotifyService, if (id.isNotEmpty()) "delivery:" + id else "", "Polaris", content)
                             }
                         }
                         "task.finished", "task.failed" -> {
@@ -84,7 +84,7 @@ class NotifyService : Service() {
                             if (prompt.isNotBlank()) {
                                 val tid = task?.optString("taskId").orEmpty()
                                 AppNotify.message(
-                                    this,
+                                    this@NotifyService,
                                     "task:" + tid + ":" + event.type,
                                     if (event.type == "task.finished") "任务完成" else "任务失败",
                                     prompt.take(120),
