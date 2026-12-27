@@ -367,7 +367,7 @@ export class ToolRegistry {
         }
         let result
         try {
-          result = await generateImage(this.config, { prompt, size: args.size, model: args.model, imageBuffer, imageMime })
+          result = await generateImage(this.config, { prompt, size: args.size || '1024*1024', model: args.model, imageBuffer, imageMime })
         } catch (err) {
           throw makeError(ERROR_CODES.TOOL_EXEC_FAILED, `图片生成失败：${err.message || err}`)
         }
