@@ -336,12 +336,12 @@ export class ToolRegistry {
 
     add(
       'image.generate',
-      'AI 图像生成 / 图生图：按文字描述生成图片（默认阿里云百炼 qwen-image-3.0）；可选传 imageId 引用用户发来的图片做参考图编辑。生成成功后图片会直接作为图片消息发给用户，不需要再调用 file.write。',
+      'AI 图像生成 / 图生图：按文字描述生成图片（模型与通道由 config.multimodal.imageGeneration 决定）；可选传 imageId 引用用户发来的图片做参考图编辑。生成成功后图片会直接作为图片消息发给用户，不需要再调用 file.write。',
       {
         prompt: { type: 'string', description: '画面描述：主体、动作、场景、风格、配色、构图；图里要出现的文字直接写出来（最长 1000 字）' },
         size: { type: 'string', description: '可选：尺寸 宽x高，如 1024x1024、1280x720、1024x1536；默认 1024x1024' },
         imageId: { type: 'string', description: '可选：参考图文件 ID（用户发来图片时说明里的「文件ID」），用于图生图 / 按图编辑' },
-        model: { type: 'string', description: '可选：模型名，默认按配置（qwen-image-3.0）' },
+        model: { type: 'string', description: '可选：模型名，默认按配置（config.multimodal.imageGeneration.model）' },
         fileName: { type: 'string', description: '可选：发送给用户的文件名' },
       },
       ['prompt'],

@@ -35,7 +35,7 @@
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；上传保留 Content-Type，媒体接口支持 Range |
-| 多模态 | ✅ 可用 | 入站图片理解 / 语音转写自动进对话；出站 `image.generate` / `speech.generate` / `video.generate` 工具生成图片·语音·视频并作为附件消息发给用户（WS `file` 事件） |
+| 多模态 | ✅ 可用 | 入站图片理解 / 语音转写自动进对话；出站 `image.generate` / `speech.generate` / `video.generate` 工具生成图片·语音·视频并作为附件消息发给用户（WS `file` 事件）；图片生成按 provider 路由：`aliyun`（DashScope）与 `openai`（OpenAI 兼容 `/images/generations`、`/images/edits`，支持 b64_json / url） |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
 | App v1 适配（`/app/`） | ✅ 可用 | 拷自 Jarvis App 的前端（`packages/tianquan/web`）；`service/compat/` 提供 `/api/v1/*` 与 `/ws` 适配，登录/会话/流式回复/审批/日程/定时/用量/附件 |
@@ -835,6 +835,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-27 图片生成新增 OpenAI 兼容 provider（NeCodeX 中转站）
+
+- `service/core/multimodal.mjs`：新增 `CAPABILITY_PROVIDERS` 注册表（能力 → 支持 provider 列表）；`requireSettings`/`isCapabilityConfigured` 按表校验；图片生成按 `provider` 路由为 `generateDashScopeImage` / `generateOpenAiImage`
+- `generateOpenAiImage`：文生图 POST `{baseUrl}/images/generations`（model/prompt/size），图生图 POST `{baseUrl}/images/edits`（multipart：model/prompt/size/image）；响应兼容 `data[0].b64_json` 与 `data[0].url`
+- `service/core/tools.mjs`：`image.generate` 描述改为按配置决定模型/通道
+- 配置：`config.multimodal.imageGeneration` 改为 `{ provider: "openai", baseUrl: "https://fast.sbbbbbbbbb.xyz/v1", model: "gpt-image-2.6", apiKeyEnv: "SUBAGENT_API_KEY" }`（复用中转站令牌）
+- 冒烟 `scripts/smoke-multimodal.mjs` 新增 OpenAI 图片 provider 用例与未配置能力环境隔离（37 项）
 
 ### 2026-12-27 心情每回合自动结算 / 子代理线程 worktree 修复 / 自定义 skill 迁移
 

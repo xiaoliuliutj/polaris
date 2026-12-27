@@ -54,6 +54,16 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ model: json.model, choices: [{ message: { content: '这是一只猫' } }], usage: { input_tokens: 1 } }))
       return
     }
+    if (req.method === 'POST' && req.url === '/images/generations') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ created: 1, data: [{ b64_json: genBytes.toString('base64'), mime_type: 'image/png' }], model: json.model }))
+      return
+    }
+    if (req.method === 'POST' && req.url === '/images/edits') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ created: 1, data: [{ b64_json: genBytes.toString('base64'), mime_type: 'image/png' }], model: 'gpt-image-smoke' }))
+      return
+    }
     if (req.method === 'POST' && req.url === '/api/v1/services/aigc/multimodal-generation/generation') {
       if (json.input?.messages?.[0]?.content?.[0]?.type === 'input_audio') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -176,6 +186,23 @@ try {
   const r3 = requests.find((r) => r.url === '/api/v1/services/aigc/multimodal-generation/generation' && r.body.model === 'qwen-image-smoke')
   check('图片生成请求符合 DashScope 协议', r3 && r3.body.input?.messages?.[0]?.content?.[0]?.text === '画一只猫')
 
+  // ---- 图片生成：OpenAI 兼容 provider ----
+  process.env.SMOKE_IMAGE_GEN_OPENAI_KEY = 'sk-smoke-img-gen-openai'
+  const openaiCfg = {
+    ...config,
+    multimodal: {
+      ...config.multimodal,
+      imageGeneration: { provider: 'openai', baseUrl: base, model: 'gpt-image-smoke', apiKeyEnv: 'SMOKE_IMAGE_GEN_OPENAI_KEY' },
+    },
+  }
+  check('OpenAI 图片 provider 视为已配置', isCapabilityConfigured(openaiCfg, 'imageGeneration') === true)
+  const genOa = await generateImage(openaiCfg, { prompt: '画一只猫', size: '1024x1024' })
+  check('OpenAI 图片生成解析 b64_json', genOa.buffer.equals(genBytes) && genOa.mimeType === 'image/png' && genOa.model === 'gpt-image-smoke')
+  const rOa = requests.find((r) => r.url === '/images/generations')
+  check('OpenAI 图片生成请求参数正确', rOa && rOa.auth === 'Bearer sk-smoke-img-gen-openai' && rOa.body.model === 'gpt-image-smoke' && rOa.body.prompt === '画一只猫' && rOa.body.size === '1024x1024', JSON.stringify(rOa?.body))
+  const genOaEdit = await generateImage(openaiCfg, { prompt: '改成蓝色', size: '1024x1024', imageBuffer: pngBytes, imageMime: 'image/png' })
+  check('OpenAI 图生图走 /images/edits 并返回图片', genOaEdit.buffer.equals(genBytes) && requests.some((r) => r.url === '/images/edits'))
+
   // ---- 对话入站附件说明 ----
   const fakeFiles = { get: (_userId, id) => (id === 'f-img' ? { path: picFile, name: 'cat.png', mime: 'image/png' } : null) }
   const svc = { config, files: fakeFiles }
@@ -250,12 +277,15 @@ try {
     && videoReq.body.parameters?.duration === 2 && videoReq.body.parameters?.resolution === '480P', JSON.stringify(videoReq?.body).slice(0, 200))
   check('video.generate 任务轮询后返回 taskId', videoTool.data.taskId === 'task-smoke-1' && media4[0].kind === 'video' && videoPolls >= 2, JSON.stringify(videoTool.data))
 
-  // 未配置能力时给明确错误
+  // 未配置能力时给明确错误（临时清掉外部环境里的 POLARIS_* Key，避免被当成已配置）
+  const savedEnvKeys = {}
+  for (const k of ['POLARIS_SPEECH_KEY', 'POLARIS_IMAGE_GEN_KEY', 'POLARIS_VIDEO_GEN_KEY']) { savedEnvKeys[k] = process.env[k]; delete process.env[k] }
   const bareTools = new ToolRegistry({ devices, memory: {}, files, config: { multimodal: {}, speech: {} } })
   const errs = []
   for (const [name, args] of [['image.generate', { prompt: 'x' }], ['video.generate', { prompt: 'x' }], ['speech.generate', { text: 'x' }]]) {
     try { await bareTools.execute(name, args, { userId: 'u1', role: 'owner' }) } catch (err) { errs.push(err.message) }
   }
+  for (const [k, v] of Object.entries(savedEnvKeys)) { if (v !== undefined) process.env[k] = v }
   check('未配置能力时工具抛明确错误', /未配置图片生成能力/.test(errs[0] || '') && /未配置视频生成能力/.test(errs[1] || '') && /未配置语音生成能力/.test(errs[2] || ''), JSON.stringify(errs))
 } finally {
   server.close()
