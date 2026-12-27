@@ -47,8 +47,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     model: 'mock-echo',
     apiKeyEnv: 'POLARIS_MODEL_KEY',
     maxTokens: 2048,
-    // 全局模型的上下文窗口上限（对齐 Jarvis 设定：500k；用户模型自己的 contextWindow 优先）
-    contextWindow: 500000,
+    // 全局模型的上下文窗口上限（对齐 Jarvis 设定：1M；用户模型自己的 contextWindow 优先）
+    contextWindow: 1000000,
     temperature: 0.7,
     timeoutMs: 120000,
     fallbackModels: [],
