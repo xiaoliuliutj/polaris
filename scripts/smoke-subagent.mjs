@@ -37,6 +37,7 @@ execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@
 
 // ── 本地假 OpenAI 兼容服务 ────────────────────────────────────────────────────
 const calls = []
+let reviewRetryCount = 0
 const server = http.createServer((req, res) => {
   req.on('error', () => {})
   res.on('error', () => {})
@@ -70,6 +71,19 @@ const server = http.createServer((req, res) => {
     // 自动验收请求（同款 /chat/completions）：根据任务内容返回 pass / reject
     if (msgs.some((m) => m.role === 'system' && String(m.content || '').includes('代码验收助手'))) {
       const userText = msgs.filter((m) => m.role === 'user').map((m) => String(m.content || '')).join('\n')
+      if (userText.includes('自动验收一直失败')) {
+        send(500, { error: { message: 'internal error' } })
+        return
+      }
+      if (userText.includes('自动验收重试测试')) {
+        reviewRetryCount += 1
+        if (reviewRetryCount === 1) {
+          send(200, { choices: [{ message: { role: 'assistant', content: 'not a json' } }] })
+          return
+        }
+        send(200, { choices: [{ message: { role: 'assistant', content: JSON.stringify({ verdict: 'pass', feedback: '重试后通过' }) } }] })
+        return
+      }
       const reject = userText.includes('自动验收不通过')
       const verdictObj = reject
         ? { verdict: 'reject', feedback: 'README 里没看到要求的那行' }
@@ -295,6 +309,73 @@ process.stdin.on('end', () => {
   const rTask = rejService.status('u4', rd.taskId)
   check('自动验收 reject 返工 2 次后失败', rFinal === 'failed' && rTask.attempts === 2 && rTask.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify({ rFinal, attempts: rTask.attempts, err: rTask.error }))
   check('失败也写通知', deliveredRej.length === 1 && /子代理任务失败/.test(deliveredRej[0].item.content), JSON.stringify(deliveredRej))
+
+  // 10. 自动验收失败重试一次 & 两次都失败记录 + 通知
+  const repoRetry = mkRepo('repo-retry')
+  const retryService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false } },
+    dataDir,
+    env,
+    logger: { error() {} },
+  })
+  const rt = await retryService.dispatch('u5', { goal: '自动验收重试测试', workdir: repoRetry, waitSeconds: 15 })
+  check('自动验收首次失败重试一次后通过', rt.status === 'completed' && rt.review?.verdict === 'pass' && rt.autoReview?.ok === true && rt.autoReview?.attempts === 2, JSON.stringify({ review: rt.review, autoReview: rt.autoReview }))
+  check('验收重试写入日志', (retryService.status('u5', rt.taskId).log || []).some((e) => e.type === 'auto_review_retry' && e.attempt === 1))
+
+  const repoFail = mkRepo('repo-review-fail')
+  const deliveredFail = []
+  const failService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: true } },
+    dataDir,
+    env,
+    logger: { error() {} },
+    deliveryStore: { enqueue: (userId, item) => deliveredFail.push({ userId, item }) },
+    flush: () => {},
+  })
+  const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
+  check('自动验收重试后仍失败 → 记录 autoReview 失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && ft.autoReview?.attempts === 2 && /internal error/i.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
+  check('自动验收失败后通知提示需手动验收', deliveredFail.length === 1 && /需手动验收/.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
+  const failLog = failService.status('u6', ft.taskId).log || []
+  check('自动验收重试失败日志记录 2 次尝试', failLog.some((e) => e.type === 'auto_review_retry') && failLog.some((e) => e.type === 'auto_review_failed' && e.attempt === 2))
+
+  // 11. 常驻线程空闲 2 小时自动刷新
+  const profFile2 = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
+  try {
+    const st = JSON.parse(fs.readFileSync(profFile2, 'utf8'))
+    st.threadId = 'fake-thread-1'
+    st.updatedAt = new Date(Date.now() - 3 * 3600 * 1000).toISOString()
+    fs.writeFileSync(profFile2, JSON.stringify(st))
+  } catch {}
+  const beforeArgs = fs.existsSync(codexArgsLog) ? fs.readFileSync(codexArgsLog, 'utf8').trim().split('\n').length : 0
+  const xIdle = await xService.dispatch('u1', { goal: '空闲刷新后的新任务', workdir: repo, waitSeconds: 10 })
+  const afterArgs = fs.readFileSync(codexArgsLog, 'utf8').trim().split('\n').slice(beforeArgs).map((l) => { try { return JSON.parse(l) } catch { return [] } })
+  const idleLog = (xService.status('u1', xIdle.taskId).log || []).some((e) => e.type === 'codex_thread_idle_refresh')
+  check('线程空闲超 2 小时自动刷新（新起线程不走 resume）', xIdle.status === 'completed' && idleLog && afterArgs.length > 0 && !afterArgs.some((a) => a.includes('resume')), JSON.stringify({ idleLog, afterArgs }))
+
+  // 12. worktree 每日清理
+  const cleanupService = new SubagentService({
+    config: { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false, cleanupHour: 4 } },
+    dataDir,
+    env,
+    logger: { error() {} },
+  })
+  const d1Worktree = d1.worktree
+  const cResult = await cleanupService.cleanupWorktrees()
+  const d1BranchStill = execFileSync('git', ['-C', repo, 'branch', '--list', `subagent/${d1.taskId}`], { encoding: 'utf8' })
+  check('清理已结束任务的 worktree（目录删除、分支保留）', cResult.removed >= 1 && !fs.existsSync(d1Worktree) && d1BranchStill.includes(`subagent/${d1.taskId}`), JSON.stringify(cResult))
+  check('清理后任务标记 worktreeCleanedAt', !!cleanupService._read('u1', d1.taskId)?.worktreeCleanedAt)
+
+  const cleanupData = path.join(tmp, 'data-clean')
+  const schedService = new SubagentService({
+    config: { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { cleanupHour: 4 } },
+    dataDir: cleanupData,
+    env,
+    logger: { error() {} },
+  })
+  const before4 = await schedService._maybeDailyCleanup(new Date('2026-12-27T19:00:00Z'))
+  const after4 = await schedService._maybeDailyCleanup(new Date('2026-12-27T21:00:00Z'))
+  const again4 = await schedService._maybeDailyCleanup(new Date('2026-12-27T22:00:00Z'))
+  check('每日清理在 4 点前跳过、4 点后执行、当天只跑一次', before4.skipped === true && before4.reason === 'not-yet' && !after4.skipped && again4.skipped === true && again4.reason === 'done-today', JSON.stringify({ before4, after4, again4 }))
 
   // 7. 路径越界 / 受保护文件 / 危险命令拦截
   const fakeTask = { workspace: { worktree: d1.worktree } }

@@ -367,7 +367,9 @@ subagent.stop()                      // drain / shutdown 时取消队列并中�
 ```
 
 - 完成闭环：任务完成（`status=completed`，`postProcessing=true`）→ `_autoReview`（`subagent.autoReview`，调同款 OpenAI 兼容模型审 diff，输出 JSON pass/reject）→ 通过 `_applyReview`（reject 自动返工，attempts 上限 2；pass 且 `subagent.autoMerge` 时 `_autoMerge` 合并回 repo 当前分支，仓库不干净/冲突则记 `merge.error` 并 abort）→ `_notify` 写 delivery 队列（kind `subagent-result`）并 `flush`
-- 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`（cwd=任务 worktree）；线程失效（session lost）自动清掉重起
+- 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`（cwd=任务 worktree）；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程
+- worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
+- 自动验收失败（调用错误/无法解析）重试 1 次；两次失败记录到 `task.autoReview = { ok:false, attempts:2, error }` 与日志 `auto_review_retry` / `auto_review_failed`，通知里提示需手动验收
 - 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
 - 事件：`subagent.task.created/updated`（EventHub）→ `/ws` 转发 `subagent_task`；连接时补发 `subagent_status`（`active` 列表）
 - 执行体（`subagent.executor`，默认 `codex`）：
@@ -671,7 +673,7 @@ logs/
 - `model.provider=mock` 时不调用外部模型，用于冒烟
 - `model.stream`（默认 `true`）：custom 引擎 SSE 真流式；`false` 回退整段响应 + 120 字切块
 - `scheduler.timezone`：IANA 时区名（默认 `Asia/Shanghai`），无时区本地时间与 daily/weekly 定时都按它解释
-- `subagent`：子代理配置（`enabled` / `executor` 默认 `codex` / `codexBin` 默认 `codex` / `baseUrl` / `model` / `apiKeyEnv` 默认 `SUBAGENT_API_KEY` / `maxConcurrent` 默认 2 / `timeoutMs` 默认 1800000 / `maxToolCalls` 默认 60 / `autoReview` `autoMerge` `notify` 默认 true / `profiles` 多档位）；API Key 只从环境变量读
+- `subagent`：子代理配置（`enabled` / `executor` 默认 `codex` / `codexBin` 默认 `codex` / `baseUrl` / `model` / `apiKeyEnv` 默认 `SUBAGENT_API_KEY` / `maxConcurrent` 默认 2 / `timeoutMs` 默认 1800000 / `maxToolCalls` 默认 60 / `autoReview` `autoMerge` `notify` 默认 true / `profiles` 多档位 / `threadIdleMinutes` 默认 120 / `cleanupHour` 默认 4）；API Key 只从环境变量读
 - `deploy.repo`：git 部署仓库地址（默认 `https://github.com/xiaoliuliutj/polaris.git`）；`deploy.channel`：`latest`→main、`stable`→stable；`deploy.keepReleases`：保留 release 数
 
 ---
@@ -829,6 +831,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-27 子代理 v3：worktree 每日清理 / 线程空闲刷新 / 验收重试 / 网页标志（+ 文档补记）
+
+- `subagent.mjs`：`cleanupWorktrees()` + `_maybeDailyCleanup`（`cleanupHour` 默认 4，时区 `scheduler.timezone`，每天一次，状态 `data/subagent-cleanup.json`；`start()` 启动清理定时器）；`threadIdleMinutes` 默认 120，线程空闲自动刷新；`_autoReview` 失败重试 1 次，记录 `auto_review_retry` / `auto_review_failed` 与 `task.autoReview`，通知提示需手动验收
+- `service/index.mjs`：`subagent.start()`；配置 `threadIdleMinutes` / `cleanupHour`
+- 网页版 `/app/`（`packages/tianquan/web`）：`index.html` + `app.js` 增加与安卓端相同的「子代理运行中 ×N（后台异步，可继续对话）」状态条（处理 `subagent_status` / `subagent_task`）
+- 冒烟 `scripts/smoke-subagent.mjs` 47 项（含重试、空闲刷新、清理、4 点调度）
+- 文档补记：① 日程完成确认闭环 + 重复询问收敛（2026-12-18：单一 `schedule-confirm` 确认链，4h/12h/24h 上限、代码级闸门）；② 定时任务与日程解耦、主人状态、定时任务上下文隔离与工具分档（2026-11-27 / 2026-12-18 已在 Jarvis / Polaris 落地，文档此前没写全）
 
 ### 2026-12-27 子代理 v2：自动验收 / 自动合并 / 完成通知 / 常驻线程 / 多档位 / App 标志
 

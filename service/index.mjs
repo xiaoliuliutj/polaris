@@ -307,6 +307,7 @@ server.listen(config.server.port, config.server.host, () => {
     console.log('[tianshu] 尚未初始化：请先 POST /api/setup（仅本机）创建 owner')
   }
   scheduler.start()
+  subagent.start()
   emailWatcher.start()
   taskService.start()
 })

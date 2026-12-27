@@ -66,6 +66,10 @@
           <span id="runStatusElapsed" class="run-status-elapsed"></span>
           <button id="runInterruptBtn" class="run-interrupt-btn" type="button" aria-label="打断当前回合" title="打断 Jarvis">打断</button>
         </div>
+        <div id="subagentStatus" class="run-status subagent-status hidden" role="status" aria-live="polite">
+          <span class="run-dot" aria-hidden="true"></span>
+          <span id="subagentStatusText" class="run-status-text">子代理运行中（后台异步，可继续对话）</span>
+        </div>
         <footer id="composer">
           <div id="attachPreview" class="attach-preview"></div>
           <input type="file" id="fileInput" multiple accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.zip,.rar,.7z" hidden />

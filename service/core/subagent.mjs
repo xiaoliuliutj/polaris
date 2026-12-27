@@ -165,6 +165,8 @@ export class SubagentService {
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     this.queue = []
     this.running = new Map()
+    this.cleanupTimer = null
+    this.cleanupBootTimer = null
   }
 
   resolveConfig(profileName = 'default') {
@@ -193,6 +195,10 @@ export class SubagentService {
       autoReview: sc.autoReview !== false,
       autoMerge: sc.autoMerge !== false,
       notify: sc.notify !== false,
+      threadIdleMinutes: Math.max(1, Number(sc.threadIdleMinutes) || 120),
+      cleanupHour: Number.isInteger(Number(sc.cleanupHour)) && Number(sc.cleanupHour) >= 0 && Number(sc.cleanupHour) <= 23
+        ? Number(sc.cleanupHour)
+        : 4,
     }
   }
 
@@ -257,6 +263,7 @@ export class SubagentService {
         }
         : null,
       review: task.review || null,
+      autoReview: task.autoReview || null,
       merge: task.merge || null,
       next: task.status === 'completed'
         ? '用 subagent.review 验收'
@@ -428,7 +435,9 @@ export class SubagentService {
       if (task.status === 'completed') {
         const merged = task.merge?.merged
         const mergeFailed = task.merge && task.merge.merged === false
-        const reviewed = task.review?.verdict === 'pass' ? '（验收通过）' : ''
+        const reviewed = task.review?.verdict === 'pass'
+          ? '（验收通过）'
+          : task.autoReview?.ok === false ? '（自动验收重试后仍失败，需手动验收）' : ''
         if (merged) content = `子代理已完成并合并${reviewed}：${goal}`
         else if (mergeFailed) content = `子代理已完成${reviewed}，但自动合并失败：${goal}`
         else content = `子代理已完成${reviewed}：${goal}`
@@ -476,8 +485,90 @@ export class SubagentService {
     return task
   }
 
+  _cleanupStateFile() {
+    return path.join(this.dataDir, 'subagent-cleanup.json')
+  }
+
+  _localDateInfo(now = new Date()) {
+    const tz = this.config?.scheduler?.timezone || 'Asia/Shanghai'
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+      }).formatToParts(now)
+      const get = (t) => parts.find((p) => p.type === t)?.value || ''
+      return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) }
+    } catch {
+      return { date: now.toISOString().slice(0, 10), hour: now.getHours() }
+    }
+  }
+
+  /** 每天 cleanupHour 点后执行一次 worktree 清理（已结束任务的工作区目录，分支保留） */
+  async _maybeDailyCleanup(now = new Date()) {
+    const cfg = this.resolveConfig()
+    const { date, hour } = this._localDateInfo(now)
+    if (hour < cfg.cleanupHour) return { skipped: true, reason: 'not-yet' }
+    const state = readJson(this._cleanupStateFile(), null) || {}
+    if (state.lastDate === date) return { skipped: true, reason: 'done-today' }
+    const result = await this.cleanupWorktrees()
+    writeJson(this._cleanupStateFile(), { lastDate: date, at: nowIso(), ...result })
+    this.logger?.log?.(`[subagent] daily worktree cleanup: removed=${result.removed} failed=${result.failed} pruned=${result.pruned}`)
+    return result
+  }
+
+  async cleanupWorktrees() {
+    const usersRoot = path.join(this.dataDir, 'users')
+    const summary = { removed: 0, failed: 0, pruned: 0 }
+    if (!fs.existsSync(usersRoot)) return summary
+    for (const entry of fs.readdirSync(usersRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const userId = entry.name
+      const dir = path.join(usersRoot, userId, 'subagents')
+      if (!fs.existsSync(dir)) continue
+      const repos = new Set()
+      for (const f of fs.readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+        const file = path.join(dir, f)
+        const task = readJson(file, null)
+        if (!task || !task.workspace?.worktree) continue
+        if (['queued', 'running'].includes(task.status) || task.postProcessing) continue
+        if (task.worktreeCleanedAt) continue
+        const wt = task.workspace.worktree
+        const repo = task.workspace.repo || ''
+        if (repo) repos.add(repo)
+        try {
+          if (!fs.existsSync(wt)) {
+            // 目录已经不在了：只记一笔，稍后 prune
+          } else if (repo && fs.existsSync(repo)) {
+            try {
+              await execFileAsync('git', ['-C', repo, 'worktree', 'remove', '--force', wt], { timeout: 30000 })
+            } catch {
+              fs.rmSync(wt, { recursive: true, force: true })
+            }
+          } else {
+            fs.rmSync(wt, { recursive: true, force: true })
+          }
+          if (!fs.existsSync(wt)) {
+            if (fs.existsSync(wt) === false) summary.removed++
+            writeJson(file, { ...task, worktreeCleanedAt: nowIso() })
+          }
+        } catch (err) {
+          summary.failed++
+          try { this._log(userId, task.taskId, { type: 'cleanup_failed', error: String(err?.message || err).slice(0, 200) }) } catch {}
+        }
+      }
+      for (const repo of repos) {
+        try {
+          await execFileAsync('git', ['-C', repo, 'worktree', 'prune'], { timeout: 20000 })
+          summary.pruned++
+        } catch {}
+      }
+    }
+    return summary
+  }
+
   /** 服务停止（drain / 退出）：取消队列并中断执行中的子代理 */
   stop() {
+    if (this.cleanupTimer) { clearInterval(this.cleanupTimer); this.cleanupTimer = null }
+    if (this.cleanupBootTimer) { clearTimeout(this.cleanupBootTimer); this.cleanupBootTimer = null }
     this.queue.length = 0
     for (const handle of this.running.values()) {
       handle.cancelled = true
@@ -485,6 +576,16 @@ export class SubagentService {
       try { if (handle.child?.pid) process.kill(-handle.child.pid, 'SIGKILL') } catch {}
       try { handle.child?.kill('SIGKILL') } catch {}
     }
+  }
+
+  /** 启动每日清理定时器（每天 cleanupHour 点后清一次已结束任务的 worktree） */
+  start() {
+    if (this.cleanupTimer) return
+    const run = () => { this._maybeDailyCleanup().catch((err) => { try { this.logger?.warn?.('[subagent] cleanup failed', err?.message || err) } catch {} }) }
+    this.cleanupTimer = setInterval(run, 5 * 60 * 1000)
+    this.cleanupTimer.unref?.()
+    this.cleanupBootTimer = setTimeout(run, 10 * 1000)
+    this.cleanupBootTimer.unref?.()
   }
 
   // ── 执行 ────────────────────────────────────────────────────────────────
@@ -571,14 +672,18 @@ export class SubagentService {
     try {
       if (cfg.autoReview) {
         const verdict = await this._autoReview(userId, current, cfg)
-        if (verdict) {
-          this._log(userId, current.taskId, { type: 'auto_review', verdict: verdict.verdict, feedback: String(verdict.feedback || '').slice(0, 300) })
+        if (verdict && verdict.verdict) {
+          current = { ...current, autoReview: { ok: true, attempts: verdict.attempts || 1, at: nowIso() } }
+          this._log(userId, current.taskId, { type: 'auto_review', verdict: verdict.verdict, attempts: verdict.attempts || 1, feedback: String(verdict.feedback || '').slice(0, 300) })
           current = await this._applyReview(userId, current, { verdict: verdict.verdict, feedback: verdict.feedback || '', auto: true, pump: false })
           if (current.status === 'queued' || current.status === 'running') return
           current = this._save(userId, { ...current, postProcessing: false })
           this._emit(userId, 'subagent.task.updated', { task: this._present(current) })
           this._notify(userId, current)
           return
+        }
+        if (verdict && verdict.failed) {
+          current = { ...current, autoReview: { ok: false, attempts: verdict.attempts || 2, error: verdict.error || '', at: nowIso() } }
         }
       }
       current = this._save(userId, { ...current, postProcessing: false })
@@ -593,7 +698,7 @@ export class SubagentService {
     }
   }
 
-  /** 自动验收：调用同款 OpenAI 兼容模型对照任务书/验收标准审查 diff，返回 {verdict, feedback} 或 null（未配置/失败则留给手动验收） */
+  /** 自动验收：调同款 OpenAI 兼容模型审 diff；失败/无法解析重试一次；两次都失败返回 {failed:true,...} 并记录 */
   async _autoReview(userId, task, cfg) {
     if (!cfg.baseUrl || !cfg.model || !cfg.apiKey || !this.fetchImpl) return null
     const diff = await this._workspaceDiff(task)
@@ -610,23 +715,27 @@ export class SubagentService {
       'diff（截断）：',
       String(diff || '').slice(0, 6000),
     ]
-    try {
-      const data = await this._chat(cfg, {
-        model: cfg.model,
-        messages: [
-          { role: 'system', content: '你是 Polaris 的代码验收助手，严格对照验收标准审查 diff；判定不确定时倾向 reject 并写清缺什么。只输出 JSON。' },
-          { role: 'user', content: lines.join('\n') },
-        ],
-        temperature: 0,
-      }, { controller: new AbortController(), cancelled: false })
-      const text = String(data?.choices?.[0]?.message?.content || '')
-      const parsed = parseReviewerVerdict(text)
-      if (!parsed) this._log(userId, task.taskId, { type: 'auto_review_unparsed', text: text.slice(0, 300) })
-      return parsed
-    } catch (err) {
-      this._log(userId, task.taskId, { type: 'auto_review_failed', error: String(err?.message || err).slice(0, 300) })
-      return null
+    let lastErr = ''
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const data = await this._chat(cfg, {
+          model: cfg.model,
+          messages: [
+            { role: 'system', content: '你是 Polaris 的代码验收助手，严格对照验收标准审查 diff；判定不确定时倾向 reject 并写清缺什么。只输出 JSON。' },
+            { role: 'user', content: lines.join('\n') },
+          ],
+          temperature: 0,
+        }, { controller: new AbortController(), cancelled: false })
+        const text = String(data?.choices?.[0]?.message?.content || '')
+        const parsed = parseReviewerVerdict(text)
+        if (parsed) return { ...parsed, attempts: attempt }
+        lastErr = `验收模型返回无法解析：${text.slice(0, 150)}`
+      } catch (err) {
+        lastErr = String(err?.message || err).slice(0, 300)
+      }
+      this._log(userId, task.taskId, { type: attempt < 2 ? 'auto_review_retry' : 'auto_review_failed', attempt, error: lastErr })
     }
+    return { failed: true, attempts: 2, error: lastErr }
   }
 
   async _workspaceDiff(task) {
@@ -749,7 +858,16 @@ export class SubagentService {
    */
   async _codexLoop(task, cfg, handle) {
     const profile = task.profile || 'default'
-    const state = this._readProfileState(task.userId, profile)
+    let state = this._readProfileState(task.userId, profile)
+    if (state.threadId) {
+      const idleMs = Math.max(1, Number(cfg.threadIdleMinutes) || 120) * 60000
+      const lastAt = Date.parse(state.updatedAt || state.at || '') || 0
+      if (lastAt && Date.now() - lastAt >= idleMs) {
+        this._log(task.userId, task.taskId, { type: 'codex_thread_idle_refresh', threadId: String(state.threadId), idleMinutes: Math.round(idleMs / 60000) })
+        try { fs.rmSync(this._profileFile(task.userId, profile), { force: true }) } catch {}
+        state = {}
+      }
+    }
     const threadId = state.threadId ? String(state.threadId) : ''
     if (threadId) {
       try {

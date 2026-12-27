@@ -96,6 +96,10 @@ export const DEFAULT_CONFIG = Object.freeze({
     notify: true,
     // 多子代理扩展接口：{ profileName: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }
     profiles: {},
+    // 常驻线程空闲超过 N 分钟自动刷新（下次任务重新开线程）；0/负数 → 120
+    threadIdleMinutes: 120,
+    // 每天凌晨几点后清理一次已结束任务的 worktree（分支保留）
+    cleanupHour: 4,
   },
   scheduler: {
     tickMs: 30000,
