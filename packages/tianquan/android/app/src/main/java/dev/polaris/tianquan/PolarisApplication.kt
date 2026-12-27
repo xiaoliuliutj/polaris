@@ -13,6 +13,10 @@ class PolarisApplication : Application() {
     lateinit var deviceClient: DeviceClient
         private set
 
+    /** 当前在前台的 MainActivity（缺权限时直接弹系统授权用；后台时为 null） */
+    @Volatile
+    var foregroundActivity: MainActivity? = null
+
     override fun onCreate() {
         super.onCreate()
         prefs = AppPrefs(this)

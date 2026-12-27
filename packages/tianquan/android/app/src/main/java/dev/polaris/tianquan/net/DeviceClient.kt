@@ -1,6 +1,7 @@
 package dev.polaris.tianquan.net
 
 import android.content.Context
+import dev.polaris.tianquan.PermissionHelper
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.native.AppUpdater
 import dev.polaris.tianquan.native.NativeTools
@@ -186,7 +187,13 @@ class DeviceClient(
             if (response.isSuccess) {
                 payload.put("ok", true).put("data", response.getOrThrow())
             } else {
-                payload.put("ok", false).put("error", response.exceptionOrNull()?.message ?: "工具失败")
+                val errMsg = response.exceptionOrNull()?.message ?: "工具失败"
+                payload.put("ok", false).put("error", errMsg)
+                // 缺权限被拒：顺手请求授权（前台直接弹系统授权框；后台发通知让主人点进来授权）
+                when {
+                    errMsg.contains("LOCATION_PERMISSION_DENIED") -> PermissionHelper.request(context, PermissionHelper.REQ_LOCATION)
+                    errMsg.contains("SMS_PERMISSION_DENIED") -> PermissionHelper.request(context, PermissionHelper.REQ_SMS)
+                }
             }
             webSocket.send(payload.toString())
         }

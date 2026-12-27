@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import dev.polaris.tianquan.PermissionHelper
 import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.AppPrefs
 import dev.polaris.tianquan.native.AppUpdater
@@ -89,6 +90,10 @@ fun SettingsScreen(
         smsGranted = hasSmsPermissions(context)
         if (!smsGranted && result.isNotEmpty()) showToast(context, "短信权限未全部授予")
     }
+    var locGranted by remember { mutableStateOf(PermissionHelper.hasLocation(context)) }
+    val locPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        locGranted = PermissionHelper.hasLocation(context)
+    }
     LaunchedEffect(Unit) {
         // 从系统设置页返回后自动刷新权限状态（不轮询重组，只在变化时更新）
         while (true) {
@@ -97,6 +102,8 @@ fun SettingsScreen(
             if (la != listenerAccess) listenerAccess = la
             val sg = hasSmsPermissions(context)
             if (sg != smsGranted) smsGranted = sg
+            val lg = PermissionHelper.hasLocation(context)
+            if (lg != locGranted) locGranted = lg
         }
     }
     var devices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -392,6 +399,8 @@ fun SettingsScreen(
             SettingRow("通知监听（票务 / 邮件 / 支付通知）", if (listenerAccess) "已开启" else "未开启")
             RowDivider()
             SettingRow("短信权限（读取 + 接收）", if (smsGranted) "已授权" else "未授权")
+            RowDivider()
+            SettingRow("定位权限", if (locGranted) "已授权" else "未授权")
         }
         Spacer(Modifier.height(8.dp))
         val keepaliveButtons: List<Pair<String, () -> Unit>> = listOf(
@@ -408,6 +417,9 @@ fun SettingsScreen(
             },
             "短信权限" to {
                 smsPermLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
+            },
+            "定位权限" to {
+                locPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             },
             "应用设置" to {
                 openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
