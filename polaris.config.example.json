@@ -107,7 +107,9 @@
     "autoReview": true,
     "autoMerge": true,
     "notify": true,
-    "profiles": {}
+    "profiles": {},
+    "threadIdleMinutes": 120,
+    "cleanupHour": 4
   },
   "scheduler": {
     "tickMs": 30000,

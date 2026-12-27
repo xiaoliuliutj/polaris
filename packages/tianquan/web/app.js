@@ -39,6 +39,7 @@
     attachments: [],
     messages: [],
     runStatus: { timer: null, since: 0, text: '', raw: null },
+    subagentActive: new Set(),
     persona: { loaded: false, content: '', statusStyle: 'auto', statusSuffix: '', presets: [] },
     wsSeen: new Set(),
     tab: 'chat',
@@ -106,6 +107,8 @@
     runStatus: $('runStatus'),
     runStatusText: $('runStatusText'),
     runStatusElapsed: $('runStatusElapsed'),
+    subagentStatus: $('subagentStatus'),
+    subagentStatusText: $('subagentStatusText'),
     runInterrupt: $('runInterruptBtn'),
     chatUnread: $('chatUnread'),
     chatScrollbar: $('chatScrollbar'),
@@ -1920,6 +1923,22 @@
     }
     if (msg.type === 'turn_status' && msg.state) {
       setRunStatus(msg)
+      return
+    }
+    if (msg.type === 'subagent_status') {
+      const active = Array.isArray(msg.active) ? msg.active : []
+      state.subagentActive = new Set(active.map((t) => String((t && t.taskId) || '')).filter(Boolean))
+      renderSubagentStatus()
+      return
+    }
+    if (msg.type === 'subagent_task' && msg.task) {
+      const id = String(msg.task.taskId || '')
+      const st = String(msg.task.status || '')
+      if (id) {
+        if (st === 'queued' || st === 'running') state.subagentActive.add(id)
+        else state.subagentActive.delete(id)
+      }
+      renderSubagentStatus()
       return
     }
     if (msg.type === 'native_tool_call') {
@@ -4168,6 +4187,18 @@
     if (el.input) el.input.placeholder = greeting
     const empty = el.messages?.querySelector('.empty-state')
     if (empty) empty.textContent = greeting
+  }
+
+  // 子代理运行中标志（与安卓端一致：同一个标志，显示运行中数量）
+  function renderSubagentStatus() {
+    if (!el.subagentStatus) return
+    const n = (state.subagentActive && state.subagentActive.size) || 0
+    if (n <= 0) {
+      el.subagentStatus.classList.add('hidden')
+      return
+    }
+    if (el.subagentStatusText) el.subagentStatusText.textContent = `子代理运行中 ×${n}（后台异步，可继续对话）`
+    el.subagentStatus.classList.remove('hidden')
   }
 
   // 运行状态独立于消息时间线：刷新/重连/插入消息都不会把它冲掉。
