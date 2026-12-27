@@ -160,8 +160,11 @@ export class Scheduler {
     for (const job of this.cronStore.due(userId, now, { lastActivity })) {
       this.cronStore.markRun(userId, job.id, 'running', now)
       const result = await this._run(userId, job.prompt, 'cron', { cronId: job.id })
+      // 静默结果（[SILENT] / 无正文）不推通知，只在历史里记一条「静默」
+      const body = result.ok ? String(result.message?.text || '').trim() : ''
+      const silent = result.ok && (!body || isSilentOutput(body))
       const summary = result.ok
-        ? short(result.message?.text || '定时任务完成')
+        ? (silent ? '（静默）' : short(body))
         : `${result.error?.code || 'ERROR'}: ${result.error?.message || '定时任务失败'}`
       if (job.schedule?.type === 'at') this.cronStore.remove(userId, job.id)
       else this.cronStore.markRun(userId, job.id, summary, now)
@@ -173,19 +176,22 @@ export class Scheduler {
           task: job.summary || short(job.prompt, 40),
           summary: job.summary || '',
           request: job.prompt,
-          response: result.ok ? String(result.message?.text || '') : '',
+          response: result.ok ? body : '',
+          silent,
           isError: !result.ok,
           runId: result.runId || null,
         })
       } catch (err) {
         this.logger.error?.('[scheduler] 写入定时任务留档失败', err?.message || err)
       }
-      this.deliveryStore.enqueue(userId, {
-        kind: 'cron-result',
-        content: `定时任务「${short(job.prompt, 40)}」：${summary}`,
-        meta: { cronId: job.id, runId: result.runId || null },
-      })
-      this.flush(userId)
+      if (!silent) {
+        this.deliveryStore.enqueue(userId, {
+          kind: 'cron-result',
+          content: `定时任务「${job.summary || short(job.prompt, 40)}」：${summary}`,
+          meta: { cronId: job.id, runId: result.runId || null },
+        })
+        this.flush(userId)
+      }
     }
 
     // ---- 4. 终态日程归档（长期记忆「日程」区 / 日程历史，并从日程表移出） ----
