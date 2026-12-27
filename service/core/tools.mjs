@@ -965,7 +965,8 @@ export class ToolRegistry {
         ? Math.min(Number(rest.timeoutMs) || 180000, this.config.limits.execTimeoutMs)
         : (DEVICE_TOOL_TIMEOUTS[name] || 15000)
     const raw = await this.devices.call(ctx.userId, name, rest, {
-      target: device || ctx.defaultDeviceId || null,
+      target: device || null,
+      preferred: ctx.defaultDeviceId || null,
       sourceDevice: ctx.sourceDevice || null,
       timeoutMs,
     })

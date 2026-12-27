@@ -23,7 +23,8 @@ export async function execute(def, args, ctx = {}) {
   if (!ctx.devices || typeof ctx.devices.call !== 'function') throw new Error('设备通道未启用')
   const { device, ...rest } = input
   return ctx.devices.call(ctx.userId, deviceTool, rest, {
-    target: device || ctx.defaultDeviceId || null,
+    target: device || null,
+    preferred: ctx.defaultDeviceId || null,
     sourceDevice: ctx.sourceDevice || null,
     timeoutMs: Number(ctx.timeoutMs) || 15000,
   })
