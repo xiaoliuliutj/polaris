@@ -213,7 +213,8 @@ export async function runSdkAgent({
         mcpServers: { [DEFAULT_SERVER]: mcpServer },
         canUseTool,
         includePartialMessages: true,
-        settingSources: [],
+        // 空数组会屏蔽 ~/.claude/skills 的自定义 skill 发现；只读 user 级设置（无 settings.json 时无副作用）
+        settingSources: ['user'],
         // 启用发现到的全部自定义 skill（~/.claude/skills 与项目 .claude/skills）+ 内置 skill
         skills: 'all',
         // 放开 Claude Code 内置工具（Bash / Read / Write / Edit / WebSearch / WebFetch 等）：
