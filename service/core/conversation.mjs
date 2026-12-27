@@ -370,6 +370,24 @@ export class ConversationService {
    * 手动压缩上下文：把当前会话已有对话压成一段交接摘要，下一回合起旧消息不再进入模型上下文
    * （聊天记录保留，只是不再发给模型）；SDK 换新会话并带上摘要。
    */
+  /**
+   * 上下文占用超过阈值（agent.autoCompactPercent）时，回合结束后自动压缩一次：
+   * 生成交接摘要、换新 SDK 会话，把上下文从几十万压回两万以内。
+   */
+  _maybeAutoCompact(userId, sessionId, context) {
+    const pct = Number(this.config.agent?.autoCompactPercent)
+    if (!pct || pct <= 0) return
+    if (!context || Number(context.percentage) < pct || context.pendingCompact) return
+    if (this._autoCompacting) return
+    this._autoCompacting = true
+    setTimeout(() => {
+      this.compactSession(userId, sessionId)
+        .then((r) => { if (r?.ok) this.emit(userId, 'context.updated', { sessionId, context: r.context || null }) })
+        .catch(() => {})
+        .finally(() => { this._autoCompacting = false })
+    }, 300)
+  }
+
   compactSession(userId, sessionId = 'default') {
     const key = `${userId}:${sessionId}`
     const prev = this.queues.get(key) || Promise.resolve()
@@ -390,9 +408,11 @@ export class ConversationService {
       .filter((m) => (m.type === 'user' || m.type === 'assistant') && m.seq > compactedSeq && String(m.text || '').trim())
     if (rows.length < 2) return { ok: false, error: '没有可压缩的内容（消息太少，或已经处理过了）' }
     const runtime = this._resolveChatRuntime(userId)
+    // SDK 引擎的 runtime 没有 client：压缩用统一模型客户端（anthropic 适配器）
+    const client = runtime.client || createModelClient(runtime.config || this.config)
     let summaryText = ''
     try {
-      const result = await runtime.client.complete({
+      const result = await client.complete({
         system: COMPACT_SYSTEM_PROMPT,
         messages: [{ role: 'user', content: buildCompactTranscript(rows) }],
         tools: [],
@@ -922,7 +942,7 @@ export class ConversationService {
         elapsedMs: Date.now() - startedAt,
         toolCalls: toolCallCount,
       }
-      this._saveCustomContext(userId, sessionId, runtime, {
+      const customCtx = this._saveCustomContext(userId, sessionId, runtime, {
         systemChars: lastSystem.length,
         memoryChars: memoryText.length,
         toolChars,
@@ -932,6 +952,7 @@ export class ConversationService {
         }, 0),
         totalTokens: lastCallContextTokens,
       })
+      this._maybeAutoCompact(userId, sessionId, customCtx)
       this.runStore?.finish(userId, runId, 'completed')
       this.usageStore?.record(userId, {
         runId,
@@ -1129,6 +1150,7 @@ export class ConversationService {
           percentage: total ? total / maxTokens * 100 : (Number(result.context.percentage) || 0),
         })
         if (saved) this.emit(userId, 'context.updated', { sessionId, context: saved })
+        this._maybeAutoCompact(userId, sessionId, saved)
       }
       this.runStore?.finish(userId, runId, 'completed')
       this.usageStore?.record(userId, {
