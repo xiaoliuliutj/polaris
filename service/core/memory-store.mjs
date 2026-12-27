@@ -93,21 +93,51 @@ export class MemoryStore {
       list.push(row)
       grouped.set(row.type, list)
     }
+    // 重要类型先渲染；project_file（文件操作流水，量最大）放最后，去重后按最近提及倒序
+    const order = ['preference', 'session_summary', 'fact', 'schedule', 'project_file']
+    const labelOf = {
+      preference: '用户偏好',
+      session_summary: '会话摘要',
+      fact: '事实',
+      project_file: '项目文件',
+      schedule: '日程',
+    }
+    const dedupeByContent = (list) => {
+      const seen = new Set()
+      const out = []
+      for (const row of list) {
+        const content = String(row.content || '').trim()
+        if (!content || seen.has(content)) continue
+        seen.add(content)
+        out.push(row)
+      }
+      return out
+    }
+    const dedupeProjectFiles = (list) => {
+      const byRef = new Map()
+      for (const row of list) {
+        const ref = Array.isArray(row.refs) && row.refs.length ? row.refs[0] : ''
+        const key = ref || String(row.content || '').trim()
+        if (!key) continue
+        const prev = byRef.get(key)
+        const t = Date.parse(row.lastMentioned) || 0
+        const prevT = prev ? (Date.parse(prev.lastMentioned) || 0) : 0
+        if (!prev || t >= prevT) byRef.set(key, row)
+      }
+      return [...byRef.values()].sort((a, b) => (Date.parse(b.lastMentioned) || 0) - (Date.parse(a.lastMentioned) || 0))
+    }
     const lines = []
     let used = 0
-    for (const type of TYPE_ORDER) {
-      const list = grouped.get(type) || []
+    for (const type of order) {
+      let list = grouped.get(type) || []
       if (!list.length) continue
-      const label = {
-        preference: '用户偏好',
-        session_summary: '会话摘要',
-        fact: '事实',
-        project_file: '项目文件',
-        schedule: '日程',
-      }[type]
-      lines.push(`## ${label}`)
+      list = type === 'project_file' ? dedupeProjectFiles(list) : dedupeByContent(list)
+      if (!list.length) continue
+      const header = `## ${labelOf[type]}`
+      lines.push(header)
+      used += header.length
       for (const row of list) {
-        const line = `- ${row.content}`
+        const line = `- ${String(row.content || '').trim()}`
         if (used + line.length > maxChars) break
         lines.push(line)
         used += line.length

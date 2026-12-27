@@ -105,6 +105,20 @@ try {
   const t4 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '压缩后再问' })
   const sys4 = String((calls[calls.length - 1] || {}).system || '')
   check('压缩换挡后记忆快照刷新（新记忆进入 system prompt）', comp2.ok === true && t4.ok === true && sys4.includes('MEM_SNAP_TEST'))
+
+  // ---- 记忆渲染：重要类型在前；项目文件去重（留最新）+ 按最近倒序 ----
+  const mf = path.join(tmp, 'memtest', 'users', 'u9', 'memory', 'long-term.jsonl')
+  fs.mkdirSync(path.dirname(mf), { recursive: true })
+  fs.writeFileSync(mf, [
+    { id: 'm1', type: 'project_file', content: '旧文件A', refs: ['file:A'], lastMentioned: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+    { id: 'm2', type: 'project_file', content: '新文件A', refs: ['file:A'], lastMentioned: '2026-12-20T00:00:00Z', createdAt: '2026-12-20T00:00:00Z' },
+    { id: 'm3', type: 'project_file', content: '文件B', refs: ['file:B'], lastMentioned: '2026-12-10T00:00:00Z', createdAt: '2026-12-10T00:00:00Z' },
+    { id: 'm4', type: 'schedule', content: '日程归档', refs: ['schedule:s1'], lastMentioned: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+  ].map((row) => JSON.stringify(row)).join('\n') + '\n')
+  const memR = new MemoryStore(path.join(tmp, 'memtest'))
+  const rendered = memR.render('u9', { maxChars: 4000 })
+  check('记忆渲染：日程等重要类型排在项目文件前', rendered.includes('## 日程') && rendered.indexOf('## 日程') < rendered.indexOf('## 项目文件'), rendered)
+  check('记忆渲染：项目文件去重留最新 + 最近倒序', !rendered.includes('旧文件A') && rendered.indexOf('新文件A') >= 0 && rendered.indexOf('新文件A') < rendered.indexOf('文件B'), rendered)
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })
 }

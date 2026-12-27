@@ -38,6 +38,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxToolCalls: 100,
     maxHistoryMessages: 80,
     maxContextChars: 120000,
+    // 上下文占用超过该百分比后，回合结束自动压缩（换新 SDK 会话 + 交接摘要）；0 = 关闭
+    autoCompactPercent: 40,
     requireApprovalTools: ['exec.run'],
     approvalTimeoutMs: 300000,
   },
