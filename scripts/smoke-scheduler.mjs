@@ -85,16 +85,22 @@ try {
   fs.writeFileSync(cronFile, JSON.stringify(cronData, null, 2))
 
   const reminded = await waitFor(async () => {
-    const r = await api('/api/session/history?limit=100', { token })
-    return (r.json.data?.messages || []).some((m) => String(m.text).includes('[日程提醒] 调度冒烟日程'))
+    const r = await api('/api/runs?limit=20', { token })
+    return (r.json.data?.runs || []).some((x) => x.source === 'cron' && String(x.instruction).includes('调度冒烟日程'))
   }, 20000, 500)
-  check('日程提醒进入会话', reminded)
+  check('日程提醒回合已执行', reminded)
 
   const cronRan = await waitFor(async () => {
-    const r = await api('/api/session/history?limit=100', { token })
-    return (r.json.data?.messages || []).some((m) => String(m.text).includes('定时任务冒烟'))
+    const r = await api('/api/runs?limit=20', { token })
+    return (r.json.data?.runs || []).some((x) => x.source === 'cron' && String(x.instruction) === '定时任务冒烟')
   }, 20000, 500)
-  check('定时任务进入会话', cronRan)
+  check('定时任务回合已执行', cronRan)
+
+  // 定时任务 / 日程提醒的 prompt 是内部指令：可以进 Run 记录，但不能当作用户消息写进会话（聊天里不该出现提示词）
+  const hist = await api('/api/session/history?limit=100', { token })
+  const histMsgs = hist.json.data?.messages || []
+  const leakedPrompt = histMsgs.filter((m) => m.type === 'user' && /\[日程提醒\]|定时任务冒烟/.test(String(m.text || '')))
+  check('内部回合提示词不进会话消息流', leakedPrompt.length === 0, JSON.stringify(leakedPrompt.map((m) => String(m.text).slice(0, 40))))
 
   // 轮次在消息落盘后才收尾（finish），等两个 Run 都到终态再断言
   await waitFor(async () => {

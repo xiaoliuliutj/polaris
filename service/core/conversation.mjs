@@ -35,6 +35,27 @@ function isSilentText(text) {
 
 const MAX_TOOL_RESULT_CHARS = 6000
 
+/** 内部触发的回合（定时任务 / 任务系统 / 设备事件）：输入是指令而不是用户说的话，不写入会话消息流 */
+const INTERNAL_TURN_CHANNELS = new Set(['scheduler', 'task', 'device-event'])
+
+/** 内部回合的输入不落会话：临时消息对象只用于事件广播（聊天里不显示、不算用户活跃、不参与压缩） */
+function ephemeralUserMessage({ text, messageId = null, sourceDevice = null, channel = '', seq = 0 }) {
+  return {
+    id: newId('msg'),
+    messageId: messageId || null,
+    seq,
+    type: 'user',
+    role: 'user',
+    text: String(text || ''),
+    attachments: [],
+    sourceDevice: sourceDevice || null,
+    toolCallId: null,
+    toolName: null,
+    meta: { internal: true, channel },
+    timestamp: new Date().toISOString(),
+  }
+}
+
 function safeJson(value, max = MAX_TOOL_RESULT_CHARS) {
   let text
   try { text = typeof value === 'string' ? value : JSON.stringify(value) } catch { text = String(value) }
@@ -577,14 +598,16 @@ export class ConversationService {
     const mediaOut = [] // 工具生成的媒体（图片/语音/视频），回合结束后作为附件消息发给用户
     const ctxInfo = this._turnContext(userId, sessionId, { isChat: interactiveChannel })
 
-    const userMessage = this.sessions.append(userId, sessionId, {
-      type: 'user',
-      role: 'user',
-      text: String(text || ''),
-      messageId: messageId || null,
-      sourceDevice: sourceDevice || null,
-      attachments: Array.isArray(attachments) ? attachments : [],
-    })
+    const userMessage = INTERNAL_TURN_CHANNELS.has(channel)
+      ? ephemeralUserMessage({ text, messageId, sourceDevice, channel, seq: meta.seq || 0 })
+      : this.sessions.append(userId, sessionId, {
+        type: 'user',
+        role: 'user',
+        text: String(text || ''),
+        messageId: messageId || null,
+        sourceDevice: sourceDevice || null,
+        attachments: Array.isArray(attachments) ? attachments : [],
+      })
 
     this.emit(userId, 'turn.started', {
       runId,
@@ -977,14 +1000,16 @@ export class ConversationService {
     const startedAt = Date.now()
     const meta = this.sessions.get(userId, sessionId)
 
-    const userMessage = this.sessions.append(userId, sessionId, {
-      type: 'user',
-      role: 'user',
-      text: String(text || ''),
-      messageId: messageId || null,
-      sourceDevice: sourceDevice || null,
-      attachments: Array.isArray(attachments) ? attachments : [],
-    })
+    const userMessage = INTERNAL_TURN_CHANNELS.has(channel)
+      ? ephemeralUserMessage({ text, messageId, sourceDevice, channel, seq: meta.seq || 0 })
+      : this.sessions.append(userId, sessionId, {
+        type: 'user',
+        role: 'user',
+        text: String(text || ''),
+        messageId: messageId || null,
+        sourceDevice: sourceDevice || null,
+        attachments: Array.isArray(attachments) ? attachments : [],
+      })
 
     this.emit(userId, 'turn.started', { runId, traceId, sessionId, message: userMessage })
 
@@ -1066,10 +1091,12 @@ export class ConversationService {
       })
 
       const cleaned = this.memory.ingestTags(userId, result.text || '', { sessionId, runId })
-      const cleanedText = channel === 'scheduler' && isSilentText(cleaned.text) ? '' : cleaned.text
+      const silentSchedulerTurn = channel === 'scheduler' && isSilentText(cleaned.text)
+      const cleanedText = silentSchedulerTurn ? '' : cleaned.text
       const split = splitVoiceText(cleanedText, { hideVoice: voiceReplyOn })
       const voiceText = split.voiceText
-      const lastAssistant = this.sessions.append(userId, sessionId, {
+      // 静默的定时任务回合（[SILENT]）不写空回复：空内容不进消息流（与 Jarvis 一致）
+      const lastAssistant = silentSchedulerTurn ? null : this.sessions.append(userId, sessionId, {
         type: 'assistant',
         role: 'assistant',
         text: split.text,
