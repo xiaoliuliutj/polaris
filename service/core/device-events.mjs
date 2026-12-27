@@ -55,6 +55,36 @@ export function buildEmailNotificationPrompt(event) {
   ].join('\n')
 }
 
+/** 明显不用给模型看的短信（验证码 / 带退订的营销短信）直接跳过，省一轮模型调用 */
+export function needsSmsClassification(event) {
+  const text = String(event?.text || '')
+  if (!text.trim()) return false
+  if (/验证码|校验码|动态码|验证代码/.test(text)) return false
+  if (/拒收请回复|拒收请回|退订回|回\s*[RT]\s*退订|退订请/.test(text)) return false
+  return true
+}
+
+/** 短信实时推送 → 按 sms-rules 分类的一轮对话 prompt */
+export function buildSmsRealtimePrompt(event) {
+  const sender = String(event.title || '').trim() || '未知号码'
+  const text = String(event.text || '').trim()
+  return [
+    '【短信监控｜实时推送】',
+    `手机在 ${formatWhen(event.at)} 收到一条新短信：`,
+    `发件人：${sender}`,
+    '内容：',
+    '"""',
+    text,
+    '"""',
+    '请按短信分类规则处理（先读工作区里的 sms-rules.md；读不到按默认规则）：',
+    '1. 广告/营销/验证码 → 只输出 [SILENT]；',
+    '2. 事务性（大额动账≥1000元、购票/出票类不限金额、招聘面试/测评、缴费/续费失败/余额预警、快递异常、政务预约等）→ 用符合人设的猫娘风格给主人发一条简洁提醒（号码、关键信息），涉及行程时问"要不要更新行程/创建日程？"；',
+    '3. 不确定是否值得提醒 → 询问主人，附摘要；',
+    '4. 购票/出票类：含明确车次/航班/日期就先读工作区的 行程规划.md 对照，不冲突就更新行程，并按 schedule-reminder-rules.md 用 amap 算行程、建"出发前约1小时提醒 + 出发时刻"两段日程；只有扣款金额没有车次 → 提醒"疑似购票"，不自行推断；',
+    '5. 提醒保持猫娘人设、简洁；不需要提醒时唯一正确的输出就是 [SILENT]，不要附带任何其他文字。',
+  ].join('\n')
+}
+
 /**
  * @param {object} deps
  * @param {import('./ledger-store.mjs').LedgerStore} deps.ledgerStore
@@ -109,18 +139,33 @@ export function createDeviceEventHandler({ ledgerStore, deliveryStore, scheduler
       if (!userId || !event || !event.kind) return
       const kind = String(event.kind)
 
-      // 1) 支付通知 / 银行短信 → 自动记账（同步规则，不走 LLM）
+      // 1) 支付通知 / 银行短信 → 自动记账（同步规则，不走 LLM）；短信还要实时分类提醒
       if (kind === 'sms_received' || kind === 'payment_notification') {
-        if (!ledgerStore) return
-        const result = ingestLedgerEvent(ledgerStore, userId, event)
-        if (!result || result.action === 'ignored' || result.action === 'duplicate') return
-        if (result.action === 'error') {
-          logger.warn?.('[device-event] ledger error', result.error || '')
-          return
+        // 记账规则认出来的（银行/支付短信，含小额动账）就算已处理，不再走模型分类
+        let ledgerHandled = false
+        if (ledgerStore) {
+          const result = ingestLedgerEvent(ledgerStore, userId, event)
+          if (result && result.action === 'error') {
+            logger.warn?.('[device-event] ledger error', result.error || '')
+          } else if (result && result.action !== 'ignored') {
+            ledgerHandled = true
+            if (result.action !== 'duplicate') {
+              logger.log?.(`[device-event] ledger ${result.action} user=${userId} entry=${result.entry?.id || ''} kind=${kind}`)
+              const text = [result.notifyText, result.budgetText].filter(Boolean).join('\n')
+              if (text) deliver(userId, 'ledger', text, { source: 'device_event', kind })
+            }
+          }
         }
-        logger.log?.(`[device-event] ledger ${result.action} user=${userId} entry=${result.entry?.id || ''} kind=${kind}`)
-        const text = [result.notifyText, result.budgetText].filter(Boolean).join('\n')
-        if (text) deliver(userId, 'ledger', text, { source: 'device_event', kind })
+        if (kind !== 'sms_received' || ledgerHandled) return
+        if (!needsSmsClassification(event)) return
+        const smsKey = event.id || `sms|${event.at}|${event.title || ''}|${event.text || ''}`
+        if (seen.has(smsKey)) return
+        seen.add(smsKey)
+        if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value)
+        logger.log?.(`[device-event] sms_received classify user=${userId} from=${event.title || ''}`)
+        Promise.resolve()
+          .then(() => runPromptTurn(userId, buildSmsRealtimePrompt(event), { kind: 'device-sms', source: 'device_event', eventId: event.id || '' }))
+          .catch(() => {})
         return
       }
 
