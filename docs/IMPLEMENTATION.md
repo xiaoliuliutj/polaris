@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-04；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -31,6 +31,7 @@
 | 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
+| 子代理（方向五·骨架） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务派给云端 OpenAI 兼容模型（工具循环 + git worktree 隔离 + 分支/commit），`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟 |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；上传保留 Content-Type，媒体接口支持 Range |
@@ -354,6 +355,23 @@ taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。
 跨设备续跑与步骤级恢复尚未实现；`autoResume` 仅对手动恢复生效。
 
+### 3.8.1 子代理（service/core/subagent.mjs，方向五骨架）
+
+```js
+const subagent = new SubagentService({ config, dataDir, events })
+await subagent.dispatch(userId, { goal, workdir, acceptance, context, waitSeconds }) // 建任务入队并短暂等待终态
+subagent.status(userId, taskId)      // 单个任务（含日志尾部）；不传 taskId 列最近任务
+subagent.review(userId, taskId, { verdict: 'pass'|'reject', feedback }) // reject 最多返工 2 次
+subagent.cancel(userId, taskId)
+subagent.stop()                      // drain / shutdown 时取消队列并中断执行
+```
+
+- 执行体：OpenAI 兼容 `POST {baseUrl}/chat/completions`（`subagent.baseUrl` / `subagent.model` / 环境变量 `apiKeyEnv`，默认 `SUBAGENT_API_KEY`），工具循环（list_files / read_file / write_file / edit_file / run_command），限独立 git worktree（分支 `subagent/<taskId>`，`data/users/<uid>/subagents/worktrees/`），完成后自动 commit 并记录 diffStat
+- 任务存储：`data/users/<uid>/subagents/<taskId>.json` + `<taskId>.log.jsonl`
+- 失败语义：401/402/403/429 或余额类 → `quota_exhausted`（主模型退化为自己做）；未配置 → `SUBAGENT_NOT_CONFIGURED`；路径越界 / 受保护文件（.env、credentials、*.pem/key）拦截；危险命令拦截
+- 工具：`subagent.dispatch / status / review / cancel`（ownerOnly）；系统提示在存在 `subagent.dispatch` 时注入「## 子代理」路由指引（代码修改派子代理、日常任务自己做、没额度退化）
+- 冒烟：`scripts/smoke-subagent.mjs`
+
 ### 3.9 审批（service/core/approvals.mjs）
 
 ```js
@@ -646,6 +664,7 @@ logs/
 - `model.provider=mock` 时不调用外部模型，用于冒烟
 - `model.stream`（默认 `true`）：custom 引擎 SSE 真流式；`false` 回退整段响应 + 120 字切块
 - `scheduler.timezone`：IANA 时区名（默认 `Asia/Shanghai`），无时区本地时间与 daily/weekly 定时都按它解释
+- `subagent`：子代理配置（`enabled` / `baseUrl` / `model` / `apiKeyEnv` 默认 `SUBAGENT_API_KEY` / `maxConcurrent` 默认 2 / `timeoutMs` 默认 1800000 / `maxToolCalls` 默认 60）；API Key 只从环境变量读
 - `deploy.repo`：git 部署仓库地址（默认 `https://github.com/xiaoliuliutj/polaris.git`）；`deploy.channel`：`latest`→main、`stable`→stable；`deploy.keepReleases`：保留 release 数
 
 ---
@@ -803,6 +822,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-27 子代理骨架（方向五·初始阶段）
+
+- 新增 `service/core/subagent.mjs`（`SubagentService`）：任务队列（默认并发 2）、OpenAI 兼容工具循环、git worktree 隔离（分支 `subagent/<taskId>`）+ 自动 commit/diffStat、超时与取消、`quota_exhausted` / `SUBAGENT_NOT_CONFIGURED` 退化信号、受保护文件与路径越界拦截、危险命令拦截
+- `tools.mjs` 注册 `subagent.dispatch / status / review / cancel`（ownerOnly）；`tool-catalog.mjs` 补元数据；`prompt.mjs` 增加「## 子代理」路由指引
+- `packages/shared/config.mjs` + `polaris.config.example.json` 新增 `subagent` 配置段（enabled/baseUrl/model/apiKeyEnv/maxConcurrent/timeoutMs/maxToolCalls）
+- `service/index.mjs` 接线 SubagentService（drain/shutdown 调 `stop()`）
+- 冒烟：`scripts/smoke-subagent.mjs`（23 项）
 
 ### 2026-12-26 批次 4：账本工具 + 自动记账 / 月报 + 安卓被动事件（通知监听 / 短信 device_event）
 

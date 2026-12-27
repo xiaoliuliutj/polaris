@@ -173,13 +173,14 @@ const DEVICE_TOOL_TIMEOUTS = {
 }
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null, approvals = null, emit = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null, approvals = null, emit = null, subagent = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
     this.config = config
     this.selfUpdate = selfUpdate
     this.localExec = localExec
+    this.subagent = subagent
     this.dataDir = dataDir || config?._dataDir || ''
     this.scheduleStore = scheduleStore
     this.cronStore = cronStore
@@ -199,6 +200,7 @@ export class ToolRegistry {
     this._registerAdminTools()
     this._registerMetaTools()
     this._registerExtendedTools()
+    this._registerSubagentTools()
   }
 
   /** 由 service/index.mjs 注入：当前活跃回合数（restart 工具等回合结束再真正重启） */
@@ -1737,6 +1739,54 @@ export class ToolRegistry {
         }
       } catch (err) { throw fail(err) }
     })
+  }
+
+  /** 子代理管理（方向五）：代码修改类任务派给子代理（云端 OpenAI 兼容模型） */
+  _registerSubagentTools() {
+    const sa = this.subagent
+    if (!sa) return
+    const fail = (err) => makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: { type: 'object', properties, required, additionalProperties: true },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+
+    add('subagent.dispatch', '把「代码修改」类任务派给子代理（云端跑，OpenAI 兼容模型，在独立 git worktree 里改代码）。日常任务自己做，不要派。参数：goal=任务目标；workdir=目标 git 仓库的云端路径；acceptance=验收标准列表；context=补充上下文；waitSeconds=最多同步等待几秒（默认 8）看是否立刻完成/没额度。返回 taskId/status；若 quotaExhausted=true 说明子代理没额度/不可用，退化为自己做。', {
+      goal: { type: 'string', description: '任务目标（要改什么、为什么、完成标准）' },
+      workdir: { type: 'string', description: '目标 git 仓库的云端绝对路径' },
+      acceptance: { type: 'array', description: '验收标准列表（字符串数组）' },
+      context: { type: 'string', description: '补充上下文（可选）' },
+      waitSeconds: { type: 'number', description: '最多同步等待几秒，默认 8，最大 60' },
+    }, ['goal', 'workdir'], async (args, ctx) => {
+      try { return JSON.stringify(await sa.dispatch(ctx.userId, args), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('subagent.status', '查看子代理任务状态。传 taskId 看单个任务（含日志尾部），不传则列出最近任务。', {
+      taskId: { type: 'string', description: '子代理任务 ID（可选）' },
+      limit: { type: 'number', description: '列表条数，默认 20' },
+    }, [], async (args, ctx) => {
+      try { return JSON.stringify(sa.status(ctx.userId, args.taskId), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('subagent.review', '验收子代理任务：对照验收标准给 verdict=pass 或 reject（reject 需 feedback，最多返工 2 次后自动失败）。', {
+      taskId: { type: 'string', description: '子代理任务 ID' },
+      verdict: { type: 'string', enum: ['pass', 'reject'], description: '验收结论' },
+      feedback: { type: 'string', description: '验收意见（reject 时写清哪里没通过）' },
+    }, ['taskId', 'verdict'], async (args, ctx) => {
+      try { return JSON.stringify(sa.review(ctx.userId, args.taskId, args), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('subagent.cancel', '取消子代理任务（排队中或执行中）。', {
+      taskId: { type: 'string', description: '子代理任务 ID' },
+    }, ['taskId'], async (args, ctx) => {
+      try { return JSON.stringify(sa.cancel(ctx.userId, args.taskId), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
   }
 
   /** 工具管理器（_meta）：用户工具 CRUD + 外接工具管理 */
