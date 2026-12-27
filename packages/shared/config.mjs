@@ -77,6 +77,17 @@ export const DEFAULT_CONFIG = Object.freeze({
     videoGeneration: { provider: 'aliyun', baseUrl: '', model: 'wan3.0-video', apiKeyEnv: 'POLARIS_VIDEO_GEN_KEY' },
     speechGeneration: { provider: 'aliyun', baseUrl: '', model: 'qwen-audio-3.1-tts-plus', voice: '', apiKeyEnv: 'POLARIS_SPEECH_KEY' },
   },
+  // 子代理（方向五）：代码修改类任务交给外部 OpenAI 兼容模型执行；没额度/不可用时主模型退化为自己做。
+  // baseUrl / model 写这里，API Key 只从 apiKeyEnv 指向的环境变量读（/opt/polaris/.env）
+  subagent: {
+    enabled: true,
+    baseUrl: '',
+    model: '',
+    apiKeyEnv: 'SUBAGENT_API_KEY',
+    maxConcurrent: 2,
+    timeoutMs: 1800000,
+    maxToolCalls: 60,
+  },
   scheduler: {
     tickMs: 30000,
     timezone: 'Asia/Shanghai',

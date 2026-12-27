@@ -94,6 +94,15 @@
       "apiKeyEnv": "POLARIS_SPEECH_KEY"
     }
   },
+  "subagent": {
+    "enabled": true,
+    "baseUrl": "",
+    "model": "",
+    "apiKeyEnv": "SUBAGENT_API_KEY",
+    "maxConcurrent": 2,
+    "timeoutMs": 1800000,
+    "maxToolCalls": 60
+  },
   "scheduler": {
     "tickMs": 30000,
     "timezone": "Asia/Shanghai",

@@ -29,6 +29,7 @@ import { DeliveryStore } from './core/delivery-store.mjs'
 import { Scheduler } from './core/scheduler.mjs'
 import { TaskStore } from './core/task-store.mjs'
 import { TaskService } from './core/tasks.mjs'
+import { SubagentService } from './core/subagent.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
@@ -82,6 +83,7 @@ if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} runn
 const interruptedTasks = taskStore.scanInterrupted()
 if (interruptedTasks.length) console.log(`[tianshu] marked ${interruptedTasks.length} task(s) interrupted`)
 const events = new EventHub()
+const subagent = new SubagentService({ config, dataDir: DATA, events, logger: console })
 const expiredApprovals = approvals.recoverOnBoot()
 if (expiredApprovals.length) {
   console.log(`[tianshu] marked ${expiredApprovals.length} pending approval(s) expired after restart`)
@@ -146,6 +148,7 @@ const tools = new ToolRegistry({
   scheduleStore,
   cronStore,
   approvals,
+  subagent,
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
 refreshUserToolSchemas(DATA)
@@ -212,6 +215,7 @@ async function drain(deadlineMs = 60000) {
   runtime.draining = true
   scheduler.stop()
   taskService.stop()
+  subagent.stop()
   emailWatcher.stop()
   const deadline = Date.now() + deadlineMs
   while (Date.now() < deadline) {
@@ -304,6 +308,7 @@ function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
   scheduler.stop()
   taskService.stop()
+  subagent.stop()
   emailWatcher.stop()
   controlClient.close()
   server.close(() => process.exit(0))
