@@ -297,6 +297,12 @@ export function createV1Handler(deps) {
     return mapSessionMessage(msg, { runSource })
   }
 
+  /** 可展示消息（过滤 tool 等不可展示行）：历史翻页按可展示消息算条数，一页就是 limit 条 */
+  const visibleMessages = (userId, all) => {
+    const cache = new Map()
+    return all.map((m) => mapMsg(userId, m, cache)).filter(Boolean)
+  }
+
   const catalogFor = (user) => ({ dataDir, tools, userId: user.id, role: user.role || 'user' })
 
   const personaView = (user) => {
@@ -425,16 +431,16 @@ export function createV1Handler(deps) {
         const sessionId = sessions.getCurrentId(user.id)
         sessions.get(user.id, sessionId)
         const all = sessions.history(user.id, sessionId, { limit: 0 })
-        const page = all.slice(-SESSION_PAGE)
-        const cache = new Map()
+        const visible = visibleMessages(user.id, all)
+        const page = visible.slice(-SESSION_PAGE)
         const active = typeof conversation.activeRun === 'function' ? conversation.activeRun(user.id) : null
         return reply(200, {
           session: { sessionId },
           sessionId,
           cursor: all.length ? all[all.length - 1].seq : 0,
-          messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
+          messages: page,
           oldestSeq: page.length ? page[0].seq : 0,
-          hasMore: page.length < all.length,
+          hasMore: page.length < visible.length,
           context: contextStore.read(user.id, sessionId),
           owner: user.role === 'owner',
           unread: 0,
@@ -448,12 +454,12 @@ export function createV1Handler(deps) {
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 120, 500))
         const sessionId = sessions.getCurrentId(user.id)
         const all = sessions.history(user.id, sessionId, { limit: 0 })
-        const older = before > 0 ? all.filter((m) => m.seq < before) : all
+        const visible = visibleMessages(user.id, all)
+        const older = before > 0 ? visible.filter((m) => m.seq < before) : visible
         const page = older.slice(-limit)
-        const cache = new Map()
         return reply(200, {
           sessionId,
-          messages: page.map((m) => mapMsg(user.id, m, cache)).filter(Boolean),
+          messages: page,
           oldestSeq: page.length ? page[0].seq : (before || 0),
           hasMore: older.length > page.length,
         })
