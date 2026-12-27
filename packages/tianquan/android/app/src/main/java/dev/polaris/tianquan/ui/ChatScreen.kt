@@ -160,6 +160,7 @@ fun ChatScreen(
     mood: Double,
     moodSpecial: String,
     running: RunState?,
+    subagentActive: Set<String>,
     approval: JSONObject?,
     hasMore: Boolean,
     loadingOlder: Boolean,
@@ -472,6 +473,9 @@ fun ChatScreen(
             }
             if (running != null) {
                 RunStatusBar(running, onInterrupt)
+            }
+            if (subagentActive.isNotEmpty()) {
+                SubagentStatusBar(subagentActive.size)
             }
             if (pendingAttachments.isNotEmpty() || uploading) {
                 PendingAttachmentBar(
@@ -1131,6 +1135,40 @@ private fun MessageBubble(
 }
 
 /* ---------------- 运行状态条 ---------------- */
+
+@Composable
+private fun SubagentStatusBar(count: Int) {
+    val transition = rememberInfiniteTransition(label = "subagent-dot")
+    val dotAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "subagent-dot-alpha",
+    )
+    Column(Modifier.fillMaxWidth().background(JarvisCanvas)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisLine))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(JarvisGreenSoft),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "子代理运行中 ×$count（后台异步，可继续对话）",
+                fontSize = 11.5.sp,
+                color = JarvisMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 @Composable
 private fun RunStatusBar(running: RunState, onInterrupt: () -> Unit) {

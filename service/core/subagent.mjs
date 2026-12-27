@@ -38,6 +38,23 @@ function isQuotaResponse(status, bodyText) {
   return /quota|insufficient|billing|balance|余额|欠费|额度|rate.?limit|too many requests/i.test(String(bodyText || ''))
 }
 
+function parseReviewerVerdict(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return null
+  let body = raw
+  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fence) body = fence[1]
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start >= 0 && end > start) body = body.slice(start, end + 1)
+  try {
+    const obj = JSON.parse(body)
+    const v = String(obj.verdict || obj.result || '').trim().toLowerCase()
+    if (v === 'pass' || v === 'reject') return { verdict: v, feedback: String(obj.feedback || obj.reason || '').slice(0, 500) }
+  } catch {}
+  return null
+}
+
 function resolveInside(root, relPath) {
   const rel = String(relPath || '.').trim() || '.'
   const resolved = path.resolve(root, rel)
@@ -137,25 +154,32 @@ function runBash(cmd, cwd, timeoutMs, handle) {
 }
 
 export class SubagentService {
-  constructor({ config, dataDir, events = null, logger = console, env = process.env, fetchImpl = null }) {
+  constructor({ config, dataDir, events = null, logger = console, env = process.env, fetchImpl = null, deliveryStore = null, flush = null }) {
     this.config = config || {}
     this.dataDir = dataDir
     this.events = events
     this.logger = logger || console
     this.env = env
+    this.deliveryStore = deliveryStore
+    this.flush = typeof flush === 'function' ? flush : null
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     this.queue = []
     this.running = new Map()
   }
 
-  resolveConfig() {
-    const sc = this.config.subagent || {}
+  resolveConfig(profileName = 'default') {
+    const base = this.config.subagent || {}
+    const profiles = base.profiles && typeof base.profiles === 'object' ? base.profiles : {}
+    const key = String(profileName || 'default')
+    const profile = key !== 'default' && profiles[key] && typeof profiles[key] === 'object' ? profiles[key] : {}
+    const sc = { ...base, ...profile }
     const env = this.env || {}
     const baseUrl = String(sc.baseUrl || env.SUBAGENT_BASE_URL || '').trim().replace(/\/+$/, '')
     const model = String(sc.model || env.SUBAGENT_MODEL || '').trim()
     const apiKeyEnv = String(sc.apiKeyEnv || 'SUBAGENT_API_KEY')
     const apiKey = String(env[apiKeyEnv] || sc.apiKey || '').trim()
     return {
+      profile: key,
       enabled: sc.enabled !== false,
       baseUrl,
       model,
@@ -166,7 +190,16 @@ export class SubagentService {
       maxToolCalls: Math.max(1, Math.min(Number(sc.maxToolCalls) || MAX_TOOL_CALLS_DEFAULT, 200)),
       executor: String(sc.executor || 'codex').toLowerCase() === 'api' ? 'api' : 'codex',
       codexBin: String(sc.codexBin || env.SUBAGENT_CODEX_BIN || 'codex'),
+      autoReview: sc.autoReview !== false,
+      autoMerge: sc.autoMerge !== false,
+      notify: sc.notify !== false,
     }
+  }
+
+  hasProfile(profileName) {
+    if (!profileName || profileName === 'default') return true
+    const profiles = this.config.subagent?.profiles
+    return !!(profiles && typeof profiles === 'object' && profiles[profileName])
   }
 
   // ── 存储 ────────────────────────────────────────────────────────────────
@@ -207,6 +240,8 @@ export class SubagentService {
     return {
       taskId: task.taskId,
       status: task.status,
+      postProcessing: !!task.postProcessing,
+      profile: task.profile || 'default',
       goal: task.brief?.goal || '',
       branch: task.workspace?.branch || null,
       worktree: task.workspace?.worktree || null,
@@ -222,6 +257,7 @@ export class SubagentService {
         }
         : null,
       review: task.review || null,
+      merge: task.merge || null,
       next: task.status === 'completed'
         ? '用 subagent.review 验收'
         : task.status === 'quota_exhausted'
@@ -240,11 +276,14 @@ export class SubagentService {
     if (!workdir) throw subagentErr('SUBAGENT_BAD_REQUEST', 'workdir 不能为空（目标 git 仓库的云端路径）')
     const resolved = path.resolve(workdir)
     if (!fs.existsSync(resolved)) throw subagentErr('SUBAGENT_BAD_REQUEST', `workdir 不存在：${workdir}`)
+    const profile = String(args.profile || 'default').trim() || 'default'
+    if (!this.hasProfile(profile)) throw subagentErr('SUBAGENT_UNKNOWN_PROFILE', `未知子代理档位：${profile}`)
 
     const task = {
       taskId: newId('sub'),
       userId,
       kind: 'code',
+      profile,
       status: 'queued',
       brief: {
         goal,
@@ -278,7 +317,7 @@ export class SubagentService {
   async _waitFor(userId, taskId, waitMs) {
     const deadline = Date.now() + waitMs
     let task = this._read(userId, taskId)
-    while (waitMs > 0 && task && ['queued', 'running'].includes(task.status) && Date.now() < deadline) {
+    while (waitMs > 0 && task && (['queued', 'running'].includes(task.status) || task.postProcessing) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 100))
       task = this._read(userId, taskId)
     }
@@ -303,6 +342,11 @@ export class SubagentService {
     return rows.slice(0, Math.max(1, Math.min(Number(limit) || 20, 100))).map((t) => this._present(t))
   }
 
+  /** 正在排队/执行中的子代理任务（App 运行中标志用） */
+  active(userId) {
+    return this.list(userId, { limit: 100 }).filter((t) => t.status === 'queued' || t.status === 'running')
+  }
+
   cancel(userId, taskId) {
     const task = this._read(userId, taskId)
     if (!task) throw subagentErr('SUBAGENT_NOT_FOUND', '子代理任务不存在')
@@ -323,43 +367,113 @@ export class SubagentService {
       finishedAt: nowIso(),
     })
     this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
+    this._notify(userId, next)
     return this._present(next)
   }
 
-  review(userId, taskId, args = {}) {
+  async review(userId, taskId, args = {}) {
     const task = this._read(userId, taskId)
     if (!task) throw subagentErr('SUBAGENT_NOT_FOUND', '子代理任务不存在')
     const verdict = String(args.verdict || '').toLowerCase()
     if (!['pass', 'reject'].includes(verdict)) throw subagentErr('SUBAGENT_BAD_REQUEST', 'verdict 必须是 pass 或 reject')
     if (['queued', 'running'].includes(task.status)) throw subagentErr('SUBAGENT_BUSY', '子代理还在执行，等完成后再验收')
     const feedback = String(args.feedback || '')
+    const reviewed = await this._applyReview(userId, task, { verdict, feedback, auto: !!args.auto })
+    return this._present(reviewed)
+  }
 
-    let next = { ...task, review: { verdict, feedback, at: nowIso() } }
+  async _applyReview(userId, task, { verdict, feedback = '', auto = false, pump = true } = {}) {
+    let next = { ...task, review: { verdict, feedback, auto: !!auto, at: nowIso() } }
     if (verdict === 'reject') {
       if ((task.attempts || 0) < (task.maxAttempts || 2)) {
         next = {
           ...next,
           status: 'queued',
           error: null,
+          postProcessing: false,
           finishedAt: null,
           brief: { ...next.brief, reviewNotes: [...(next.brief?.reviewNotes || []), feedback || '未通过验收'] },
         }
         this._save(userId, next)
-        this.queue.push({ userId, taskId })
+        this.queue.push({ userId, taskId: task.taskId })
         this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
-        this._pump()
-        return this._present(this._read(userId, taskId))
+        if (pump) this._pump()
+        return this._read(userId, task.taskId) || next
       }
       next = {
         ...next,
         status: 'failed',
         error: { code: 'SUBAGENT_REVIEW_REJECTED', message: '验收未通过且达到返工上限' },
+        postProcessing: false,
         finishedAt: nowIso(),
       }
+      next = this._save(userId, next)
+      this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
+      return next
     }
     next = this._save(userId, next)
+    const cfg = this.resolveConfig(task.profile)
+    if (cfg.autoMerge) next = await this._autoMerge(userId, next)
     this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
-    return this._present(next)
+    return next
+  }
+
+  /** 完成通知：写 delivery 队列（App 通知），带 scheduler.flush 在线推送 */
+  _notify(userId, task) {
+    try {
+      const cfg = this.resolveConfig(task.profile)
+      if (cfg.notify === false || !this.deliveryStore) return
+      const goal = String(task.brief?.goal || '').slice(0, 50)
+      let content = ''
+      if (task.status === 'completed') {
+        const merged = task.merge?.merged
+        const mergeFailed = task.merge && task.merge.merged === false
+        const reviewed = task.review?.verdict === 'pass' ? '（验收通过）' : ''
+        if (merged) content = `子代理已完成并合并${reviewed}：${goal}`
+        else if (mergeFailed) content = `子代理已完成${reviewed}，但自动合并失败：${goal}`
+        else content = `子代理已完成${reviewed}：${goal}`
+      } else if (task.status === 'quota_exhausted') content = `子代理没额度/不可用，需要本喵自己来：${goal}`
+      else if (task.status === 'failed') content = `子代理任务失败：${goal}`
+      else if (task.status === 'cancelled') content = `子代理任务已取消：${goal}`
+      if (!content) return
+      this.deliveryStore.enqueue(userId, { kind: 'subagent-result', content, meta: { taskId: task.taskId, status: task.status } })
+      if (this.flush) { try { this.flush(userId) } catch {} }
+    } catch (err) {
+      this._log(userId, task.taskId, { type: 'notify_failed', error: String(err?.message || err).slice(0, 200) })
+    }
+  }
+
+  /** 验收通过后把子代理分支合并回目标仓库当前分支（本地合并，不 push） */
+  async _autoMerge(userId, task) {
+    if (task.merge?.merged) return task
+    const repo = task.workspace?.repo
+    const branch = task.workspace?.branch
+    if (!repo || !branch) return task
+    try {
+      const target = String((await execFileAsync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+      const dirty = String((await execFileAsync('git', ['-C', repo, 'status', '--porcelain'], { timeout: 15000 })).stdout || '').trim()
+      if (dirty) {
+        task = this._save(userId, { ...task, merge: { merged: false, into: target, error: '目标仓库工作区不干净，未自动合并', at: nowIso() } })
+        this._log(userId, task.taskId, { type: 'auto_merge_skipped', reason: 'dirty' })
+        return task
+      }
+      try {
+        await execFileAsync('git', [
+          '-c', 'user.name=Polaris Subagent', '-c', 'user.email=subagent@local',
+          '-C', repo, 'merge', '--no-ff', branch, '-m', `merge ${branch}: ${String(task.brief?.goal || '').slice(0, 60).replace(/\s+/g, ' ')}`,
+        ], { timeout: 60000 })
+        const commit = String((await execFileAsync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+        task = this._save(userId, { ...task, merge: { merged: true, into: target, commit, at: nowIso() } })
+        this._log(userId, task.taskId, { type: 'auto_merged', into: target, commit })
+      } catch (err) {
+        try { await execFileAsync('git', ['-C', repo, 'merge', '--abort'], { timeout: 15000 }) } catch {}
+        task = this._save(userId, { ...task, merge: { merged: false, into: target, error: String(err?.stderr || err?.message || err).slice(0, 300), at: nowIso() } })
+        this._log(userId, task.taskId, { type: 'auto_merge_failed', error: task.merge.error })
+      }
+    } catch (err) {
+      this._log(userId, task.taskId, { type: 'auto_merge_failed', error: String(err?.message || err).slice(0, 300) })
+    }
+    return task
   }
 
   /** 服务停止（drain / 退出）：取消队列并中断执行中的子代理 */
@@ -385,7 +499,7 @@ export class SubagentService {
       this._runTask(item.userId, item.taskId, handle)
         .catch((err) => { try { this.logger?.error?.('[subagent] run failed', err) } catch {} })
         .finally(() => {
-          this.running.delete(item.taskId)
+          if (this.running.get(item.taskId) === handle) this.running.delete(item.taskId)
           this._pump()
         })
     }
@@ -425,10 +539,12 @@ export class SubagentService {
         status: 'completed',
         result: { summary: loop.summary, ...gitInfo, toolCalls: loop.toolCalls, usage: loop.usage },
         error: null,
+        postProcessing: true,
         finishedAt: nowIso(),
       })
       this._log(userId, taskId, { type: 'completed', summary: String(loop.summary || '').slice(0, 500) })
       this._emit(userId, 'subagent.task.updated', { task: this._present(task) })
+      await this._afterComplete(userId, task, cfg)
     } catch (err) {
       const aborted = handle.cancelled || err?.name === 'AbortError'
       const quota = err?.code === 'SUBAGENT_QUOTA'
@@ -445,7 +561,85 @@ export class SubagentService {
       })
       this._log(userId, taskId, { type: status, error: { code: task.error.code, message: task.error.message } })
       this._emit(userId, 'subagent.task.updated', { task: this._present(task) })
+      this._notify(userId, task)
     }
+  }
+
+  /** 完成任务后的自动化：自动验收 → 通过自动合并 → 通知；reject 自动返工（走 _applyReview 的返工队列） */
+  async _afterComplete(userId, task, cfg) {
+    let current = task
+    try {
+      if (cfg.autoReview) {
+        const verdict = await this._autoReview(userId, current, cfg)
+        if (verdict) {
+          this._log(userId, current.taskId, { type: 'auto_review', verdict: verdict.verdict, feedback: String(verdict.feedback || '').slice(0, 300) })
+          current = await this._applyReview(userId, current, { verdict: verdict.verdict, feedback: verdict.feedback || '', auto: true, pump: false })
+          if (current.status === 'queued' || current.status === 'running') return
+          current = this._save(userId, { ...current, postProcessing: false })
+          this._emit(userId, 'subagent.task.updated', { task: this._present(current) })
+          this._notify(userId, current)
+          return
+        }
+      }
+      current = this._save(userId, { ...current, postProcessing: false })
+      this._emit(userId, 'subagent.task.updated', { task: this._present(current) })
+      this._notify(userId, current)
+    } catch (err) {
+      this._log(userId, task.taskId, { type: 'after_complete_failed', error: String(err?.message || err).slice(0, 300) })
+      try {
+        current = this._save(userId, { ...current, postProcessing: false })
+        this._notify(userId, current)
+      } catch {}
+    }
+  }
+
+  /** 自动验收：调用同款 OpenAI 兼容模型对照任务书/验收标准审查 diff，返回 {verdict, feedback} 或 null（未配置/失败则留给手动验收） */
+  async _autoReview(userId, task, cfg) {
+    if (!cfg.baseUrl || !cfg.model || !cfg.apiKey || !this.fetchImpl) return null
+    const diff = await this._workspaceDiff(task)
+    const b = task.brief || {}
+    const lines = [
+      '请对照任务书验收下面的代码改动，判断是否满足目标与验收标准。',
+      '只输出一个 JSON 对象，不要输出其他任何文字：{"verdict":"pass" 或 "reject","feedback":"简短理由"}',
+      '',
+      `目标：${b.goal}`,
+      ...(b.acceptance?.length ? ['验收标准：', ...b.acceptance.map((a) => `- ${a}`)] : []),
+      `子代理总结：${String(task.result?.summary || '').slice(0, 1500)}`,
+      `改动文件：${(task.result?.changedFiles || []).join(', ') || '（无）'}`,
+      `diffStat：\n${String(task.result?.diffStat || '').slice(0, 800)}`,
+      'diff（截断）：',
+      String(diff || '').slice(0, 6000),
+    ]
+    try {
+      const data = await this._chat(cfg, {
+        model: cfg.model,
+        messages: [
+          { role: 'system', content: '你是 Polaris 的代码验收助手，严格对照验收标准审查 diff；判定不确定时倾向 reject 并写清缺什么。只输出 JSON。' },
+          { role: 'user', content: lines.join('\n') },
+        ],
+        temperature: 0,
+      }, { controller: new AbortController(), cancelled: false })
+      const text = String(data?.choices?.[0]?.message?.content || '')
+      const parsed = parseReviewerVerdict(text)
+      if (!parsed) this._log(userId, task.taskId, { type: 'auto_review_unparsed', text: text.slice(0, 300) })
+      return parsed
+    } catch (err) {
+      this._log(userId, task.taskId, { type: 'auto_review_failed', error: String(err?.message || err).slice(0, 300) })
+      return null
+    }
+  }
+
+  async _workspaceDiff(task) {
+    const wt = task.workspace?.worktree
+    const base = task.workspace?.baseCommit
+    if (!wt) return ''
+    try {
+      const args = ['-C', wt, 'diff']
+      if (base) args.push(`${base}..HEAD`)
+      else args.push('HEAD~1..HEAD')
+      const { stdout } = await execFileAsync('git', args, { timeout: 20000, maxBuffer: 4 * 1024 * 1024 })
+      return String(stdout || '').slice(0, 12000)
+    } catch { return '' }
   }
 
   async _prepareWorkspace(userId, task) {
@@ -512,6 +706,23 @@ export class SubagentService {
     return { branch: task.workspace.branch, worktree: wt, commit, diffStat, changedFiles }
   }
 
+  _profileFile(userId, profile) {
+    const dir = path.join(this._dir(userId), 'profiles')
+    ensureDir(dir)
+    const safe = String(profile || 'default').replace(/[^a-zA-Z0-9_-]/g, '_')
+    return path.join(dir, `${safe}.json`)
+  }
+
+  _readProfileState(userId, profile) {
+    return readJson(this._profileFile(userId, profile), null) || {}
+  }
+
+  _saveProfileState(userId, profile, patch) {
+    const next = { ...this._readProfileState(userId, profile), ...patch, updatedAt: nowIso() }
+    writeJson(this._profileFile(userId, profile), next)
+    return next
+  }
+
   _buildBriefText(task) {
     const b = task.brief || {}
     const lines = ['## 任务书', `目标：${b.goal}`]
@@ -531,13 +742,39 @@ export class SubagentService {
     ].join('\n')
   }
 
-  /** Codex CLI 执行体：按任务在 worktree 里拉起 `codex exec`，任务书走 stdin，结果从 -o 文件读 */
-  _codexLoop(task, cfg, handle) {
+  /**
+   * Codex CLI 执行体（常驻待命）：每个 profile 保留一个 Codex 线程（thread_id），
+   * 第一个任务用 `codex exec` 起线程，后续任务用 `codex exec resume --all <thread> -` 复用同一子代理上下文；
+   * 每个任务仍在自己的 git worktree 里执行（cwd = worktree），任务书走 stdin，结果从 -o 文件读。
+   */
+  async _codexLoop(task, cfg, handle) {
+    const profile = task.profile || 'default'
+    const state = this._readProfileState(task.userId, profile)
+    const threadId = state.threadId ? String(state.threadId) : ''
+    if (threadId) {
+      try {
+        return await this._runCodexOnce(task, cfg, handle, threadId)
+      } catch (err) {
+        if (err?.code === 'SUBAGENT_CODEX_SESSION_LOST') {
+          this._log(task.userId, task.taskId, { type: 'codex_thread_reset', threadId, reason: String(err?.message || '').slice(0, 200) })
+          try { fs.rmSync(this._profileFile(task.userId, profile), { force: true }) } catch {}
+          return await this._runCodexOnce(task, cfg, handle, '')
+        }
+        throw err
+      }
+    }
+    return await this._runCodexOnce(task, cfg, handle, '')
+  }
+
+  _runCodexOnce(task, cfg, handle, threadId = '') {
     return new Promise((resolve, reject) => {
       const wt = task.workspace.worktree
+      const profile = task.profile || 'default'
       const outFile = path.join(this._dir(task.userId), `${task.taskId}.codex.out`)
       try { fs.rmSync(outFile, { force: true }) } catch {}
-      const args = ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'workspace-write', '--json', '-o', outFile, '-']
+      const args = threadId
+        ? ['exec', 'resume', '--skip-git-repo-check', '--all', '--json', '-o', outFile, threadId, '-']
+        : ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'workspace-write', '--json', '-o', outFile, '-']
       let child
       try {
         child = spawn(cfg.codexBin, args, {
@@ -555,6 +792,7 @@ export class SubagentService {
       let stderrBuf = ''
       let settled = false
       let timer = null
+      let newThreadId = ''
       const finish = (err, value) => {
         if (settled) return
         settled = true
@@ -579,7 +817,13 @@ export class SubagentService {
         try {
           const ev = JSON.parse(text)
           const t = String(ev?.type || ev?.msg?.type || '')
-          if (/command_execution|tool_call|function_call|mcp_tool_call/i.test(t)) handle.toolCalls = (handle.toolCalls || 0) + 1
+          if (t === 'thread.started' && ev.thread_id) newThreadId = String(ev.thread_id)
+          const itemType = String(ev?.item?.type || '')
+          if (ev?.type === 'item.completed' && /command_execution|mcp_tool_call|file_change/i.test(itemType)) {
+            handle.toolCalls = (handle.toolCalls || 0) + 1
+          } else if (/command_execution|tool_call|function_call|mcp_tool_call/i.test(t)) {
+            handle.toolCalls = (handle.toolCalls || 0) + 1
+          }
           const usage = ev?.usage || ev?.turn?.usage
           if (usage) handle.codexUsage = usage
         } catch {}
@@ -602,7 +846,7 @@ export class SubagentService {
       child.on('close', (code, signal) => {
         if (stdoutBuf.trim()) onLine(stdoutBuf)
         const combined = `${stderrBuf}\n${stdoutBuf}`.slice(-8000)
-        this._log(task.userId, task.taskId, { type: 'codex_exit', code, signal, tail: combined.slice(0, 800) })
+        this._log(task.userId, task.taskId, { type: 'codex_exit', code, signal, thread: threadId ? 'resume' : 'new', tail: combined.slice(0, 800) })
         if (handle.cancelled) { finish(subagentErr('CANCELLED', '任务已取消')); return }
         if (handle.timedOut) { finish(subagentErr('SUBAGENT_TIMEOUT', `子代理超时（${Math.round(cfg.timeoutMs / 60000)} 分钟）`)); return }
         if (code !== 0) {
@@ -610,8 +854,17 @@ export class SubagentService {
             finish(subagentErr('SUBAGENT_QUOTA', `子代理额度/鉴权不可用（codex exit ${code}）：${combined.slice(0, 200)}`))
             return
           }
+          if (threadId && /(session|thread|conversation).*(not found|does not exist|unknown|invalid)|no such (session|thread)|failed to (resume|load)/i.test(combined)) {
+            finish(subagentErr('SUBAGENT_CODEX_SESSION_LOST', `恢复子代理线程失败：${combined.slice(0, 200)}`))
+            return
+          }
           finish(subagentErr('SUBAGENT_CODEX_FAILED', `Codex CLI 退出码 ${code}${signal ? ` (${signal})` : ''}：${combined.slice(0, 300)}`))
           return
+        }
+        // 常驻线程：记录/更新 thread_id
+        const keepThread = newThreadId || threadId
+        if (keepThread) {
+          try { this._saveProfileState(task.userId, profile, { threadId: keepThread, lastTaskId: task.taskId }) } catch {}
         }
         let summary = ''
         try { summary = fs.readFileSync(outFile, 'utf8').trim() } catch {}

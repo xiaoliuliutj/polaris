@@ -1757,11 +1757,12 @@ export class ToolRegistry {
       })
     }
 
-    add('subagent.dispatch', '把「代码修改」类任务派给子代理（云端跑，OpenAI 兼容模型，在独立 git worktree 里改代码）。日常任务自己做，不要派。参数：goal=任务目标；workdir=目标 git 仓库的云端路径；acceptance=验收标准列表；context=补充上下文；waitSeconds=最多同步等待几秒（默认 8）看是否立刻完成/没额度。返回 taskId/status；若 quotaExhausted=true 说明子代理没额度/不可用，退化为自己做。', {
+    add('subagent.dispatch', '把「代码修改」类任务派给子代理（云端常驻 Codex 子代理，在独立 git worktree 里改代码）。日常任务自己做，不要派。异步执行：立即返回 taskId/status，不阻塞对话，可以继续和主人聊别的；完成后子代理会自动验收、自动合并并给主人发通知。参数：goal=任务目标；workdir=目标 git 仓库的云端绝对路径；acceptance=验收标准列表；context=补充上下文；profile=子代理档位（可选，默认 default）；waitSeconds=最多同步等待几秒（默认 8，0=不等待）。返回若 quotaExhausted=true 说明子代理没额度/不可用，退化为自己做。', {
       goal: { type: 'string', description: '任务目标（要改什么、为什么、完成标准）' },
       workdir: { type: 'string', description: '目标 git 仓库的云端绝对路径' },
       acceptance: { type: 'array', description: '验收标准列表（字符串数组）' },
       context: { type: 'string', description: '补充上下文（可选）' },
+      profile: { type: 'string', description: '子代理档位（可选，默认 default）' },
       waitSeconds: { type: 'number', description: '最多同步等待几秒，默认 8，最大 60' },
     }, ['goal', 'workdir'], async (args, ctx) => {
       try { return JSON.stringify(await sa.dispatch(ctx.userId, args), null, 2) } catch (err) { throw fail(err) }
@@ -1779,7 +1780,7 @@ export class ToolRegistry {
       verdict: { type: 'string', enum: ['pass', 'reject'], description: '验收结论' },
       feedback: { type: 'string', description: '验收意见（reject 时写清哪里没通过）' },
     }, ['taskId', 'verdict'], async (args, ctx) => {
-      try { return JSON.stringify(sa.review(ctx.userId, args.taskId, args), null, 2) } catch (err) { throw fail(err) }
+      try { return JSON.stringify(await sa.review(ctx.userId, args.taskId, args), null, 2) } catch (err) { throw fail(err) }
     }, { ownerOnly: true })
 
     add('subagent.cancel', '取消子代理任务（排队中或执行中）。', {

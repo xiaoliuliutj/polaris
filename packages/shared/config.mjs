@@ -90,6 +90,12 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxConcurrent: 2,
     timeoutMs: 1800000,
     maxToolCalls: 60,
+    // 完成后自动验收（调同款 OpenAI 兼容模型审 diff）；验收通过自动合并回目标仓库；完成后发通知
+    autoReview: true,
+    autoMerge: true,
+    notify: true,
+    // 多子代理扩展接口：{ profileName: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }
+    profiles: {},
   },
   scheduler: {
     tickMs: 30000,

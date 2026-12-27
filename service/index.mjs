@@ -83,7 +83,14 @@ if (interrupted.length) console.log(`[tianshu] marked ${interrupted.length} runn
 const interruptedTasks = taskStore.scanInterrupted()
 if (interruptedTasks.length) console.log(`[tianshu] marked ${interruptedTasks.length} task(s) interrupted`)
 const events = new EventHub()
-const subagent = new SubagentService({ config, dataDir: DATA, events, logger: console })
+const subagent = new SubagentService({
+  config,
+  dataDir: DATA,
+  events,
+  logger: console,
+  deliveryStore,
+  flush: (userId) => scheduler?.flush(userId),
+})
 const expiredApprovals = approvals.recoverOnBoot()
 if (expiredApprovals.length) {
   console.log(`[tianshu] marked ${expiredApprovals.length} pending approval(s) expired after restart`)
@@ -286,7 +293,7 @@ attachWebSocket(server, { path: '/ws/client' }, (conn) => {
 
 // /ws：Jarvis App 前端通道（token 在 query 里；事件形状按 /app/ 前端）
 attachWebSocket(server, { path: '/ws' }, (conn, req) => {
-  attachV1Channel({ conn, req, auth, events, runStore, approvals })
+  attachV1Channel({ conn, req, auth, events, runStore, approvals, subagent })
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
