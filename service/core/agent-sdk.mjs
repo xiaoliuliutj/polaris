@@ -9,7 +9,7 @@
  *
  * 返回：{ text, usage, sessionId, toolCalls, sawDelta }
  */
-import { query, createSdkMcpServer, tool, BUILTIN_TOOL_NAMES } from '@anthropic-ai/claude-agent-sdk'
+import { query, createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { resolveModelKey } from '../../packages/shared/config.mjs'
 import { ERROR_CODES, makeError, toAppError } from '../../packages/shared/errors.mjs'
@@ -214,8 +214,9 @@ export async function runSdkAgent({
         canUseTool,
         includePartialMessages: true,
         settingSources: [],
-        tools: [],
-        disallowedTools: BUILTIN_TOOL_NAMES,
+        // 放开 Claude Code 内置工具（Bash / Read / Write / Edit / WebSearch / WebFetch 等）：
+        // 单用户先用着，能力与 Jarvis 时代一致；多人隔离方案以后再收紧
+        tools: { type: 'preset', preset: 'claude_code' },
         maxTurns: Math.max(1, Math.min(Number(config.agent.maxToolCalls) || 100, 100)),
         ...(activeSessionId ? { resume: activeSessionId } : {}),
         abortController,
