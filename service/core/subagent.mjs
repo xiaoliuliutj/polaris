@@ -855,9 +855,12 @@ export class SubagentService {
    * Codex CLI 执行体（常驻待命）：每个 profile 保留一个 Codex 线程（thread_id），
    * 第一个任务用 `codex exec` 起线程，后续任务用 `codex exec resume --all <thread> -` 复用同一子代理上下文；
    * 每个任务仍在自己的 git worktree 里执行（cwd = worktree），任务书走 stdin，结果从 -o 文件读。
+   * 注意：codex exec resume 会沿用线程最初记录的 cwd（且不支持 -C），换 worktree 后旧目录已不存在，
+   * 沙箱找不到路径会把改动写到别处；因此 worktree 变了就丢弃旧线程，重新起线程。
    */
   async _codexLoop(task, cfg, handle) {
     const profile = task.profile || 'default'
+    const currentWt = String(task.workspace?.worktree || '')
     let state = this._readProfileState(task.userId, profile)
     if (state.threadId) {
       const idleMs = Math.max(1, Number(cfg.threadIdleMinutes) || 120) * 60000
@@ -867,6 +870,16 @@ export class SubagentService {
         try { fs.rmSync(this._profileFile(task.userId, profile), { force: true }) } catch {}
         state = {}
       }
+    }
+    if (state.threadId && String(state.worktree || '') !== currentWt) {
+      this._log(task.userId, task.taskId, {
+        type: 'codex_thread_worktree_reset',
+        threadId: String(state.threadId),
+        from: String(state.worktree || ''),
+        to: currentWt,
+      })
+      try { fs.rmSync(this._profileFile(task.userId, profile), { force: true }) } catch {}
+      state = {}
     }
     const threadId = state.threadId ? String(state.threadId) : ''
     if (threadId) {
@@ -982,7 +995,13 @@ export class SubagentService {
         // 常驻线程：记录/更新 thread_id
         const keepThread = newThreadId || threadId
         if (keepThread) {
-          try { this._saveProfileState(task.userId, profile, { threadId: keepThread, lastTaskId: task.taskId }) } catch {}
+          try {
+            this._saveProfileState(task.userId, profile, {
+              threadId: keepThread,
+              lastTaskId: task.taskId,
+              worktree: task.workspace?.worktree || '',
+            })
+          } catch {}
         }
         let summary = ''
         try { summary = fs.readFileSync(outFile, 'utf8').trim() } catch {}
