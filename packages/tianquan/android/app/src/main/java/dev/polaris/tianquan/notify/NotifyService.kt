@@ -61,16 +61,31 @@ class NotifyService : Service() {
             scope.launch {
                 client.events.collect { event ->
                     when (event.type) {
+                        "assistant" -> {
+                            val text = event.json.optString("text")
+                            val tag = event.json.optString("tag")
+                            // 定时任务回合（tag=cron）的结果走 delivery 通知；普通回复直接弹通知
+                            if (text.isNotBlank() && tag != "cron") {
+                                val id = event.json.optString("id").ifBlank { "t" + text.take(80).hashCode() }
+                                AppNotify.message(this, "assistant:" + id, "Polaris", text)
+                            }
+                        }
                         "delivery" -> {
                             val data = event.json.optJSONObject("delivery")
                             val content = data?.optString("content").orEmpty()
-                            if (content.isNotBlank()) notifyMessage("Polaris", content)
+                            if (content.isNotBlank()) {
+                                val id = data?.optString("id").orEmpty()
+                                AppNotify.message(this, if (id.isNotEmpty()) "delivery:" + id else "", "Polaris", content)
+                            }
                         }
                         "task.finished", "task.failed" -> {
                             val task = event.json.optJSONObject("task")
                             val prompt = task?.optString("prompt").orEmpty()
                             if (prompt.isNotBlank()) {
-                                notifyMessage(
+                                val tid = task?.optString("taskId").orEmpty()
+                                AppNotify.message(
+                                    this,
+                                    "task:" + tid + ":" + event.type,
                                     if (event.type == "task.finished") "任务完成" else "任务失败",
                                     prompt.take(120),
                                 )
@@ -124,9 +139,7 @@ class NotifyService : Service() {
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply { description = getString(R.string.notify_channel_desc) }
             )
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_MESSAGES, "Polaris 消息", NotificationManager.IMPORTANCE_DEFAULT)
-            )
+            AppNotify.ensureChannel(this)
         }
     }
 
@@ -146,27 +159,8 @@ class NotifyService : Service() {
             .build()
     }
 
-    private fun notifyMessage(title: String, body: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        val pending = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .build()
-        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
-    }
-
     companion object {
         private const val CHANNEL_SERVICE = "polaris_service"
-        private const val CHANNEL_MESSAGES = "polaris_messages"
         private const val NOTIFICATION_ID = 41001
         private const val WATCHDOG_REQUEST_CODE = 41002
 

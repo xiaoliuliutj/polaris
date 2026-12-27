@@ -14,6 +14,7 @@ import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.polaris.tianquan.MainActivity
+import dev.polaris.tianquan.notify.AppNotify
 import dev.polaris.tianquan.notify.DeviceEventNotificationListener
 import dev.polaris.tianquan.notify.DeviceEvents
 import dev.polaris.tianquan.notify.NotifyService
@@ -138,27 +139,7 @@ class NativeTools(private val context: Context) {
     }
 
     fun notify(title: String, body: String): JSONObject {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "polaris_messages"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(channelId, "Polaris 消息", NotificationManager.IMPORTANCE_DEFAULT)
-            )
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(title.ifBlank { "Polaris" })
-            .setContentText(body)
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .build()
-        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
+        AppNotify.message(context, "", title, body)
         return JSONObject().put("ok", true)
     }
 
