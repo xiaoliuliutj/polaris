@@ -69,11 +69,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -161,7 +163,7 @@ fun ChatScreen(
     approval: JSONObject?,
     hasMore: Boolean,
     loadingOlder: Boolean,
-    onLoadOlder: () -> Unit,
+    onLoadOlder: suspend () -> Unit,
     onSend: (String, List<MessageAttachment>) -> Unit,
     onInterrupt: () -> Unit,
     onRefresh: suspend () -> Unit,
@@ -322,8 +324,23 @@ fun ChatScreen(
     val atTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex <= 0 && listState.firstVisibleItemScrollOffset <= 2 }
     }
-    LaunchedEffect(atTop, hasMore, loadingOlder, scrolledOnce) {
-        if (scrolledOnce && atTop && hasMore && !loadingOlder) onLoadOlder()
+    val hasMoreNow by rememberUpdatedState(hasMore)
+    val loadingOlderNow by rememberUpdatedState(loadingOlder)
+    val onLoadOlderNow by rememberUpdatedState(onLoadOlder)
+    // 滚到顶自动加载更早一页（120 条）；加载完把视口锚回原来的第一条消息，
+    // 避免停在顶部被反复触发、把整段历史一次全拉出来
+    LaunchedEffect(scrolledOnce) {
+        if (!scrolledOnce) return@LaunchedEffect
+        snapshotFlow { atTop && hasMoreNow && !loadingOlderNow }
+            .collect { shouldLoad ->
+                if (!shouldLoad) return@collect
+                val anchorId = messages.firstOrNull()?.id
+                onLoadOlderNow()
+                if (anchorId != null) {
+                    val anchorIndex = messages.indexOfFirst { it.id == anchorId }
+                    if (anchorIndex > 0) runCatching { listState.scrollToItem(anchorIndex + 1) }
+                }
+            }
     }
 
     Column(

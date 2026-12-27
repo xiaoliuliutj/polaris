@@ -130,7 +130,7 @@ fun PolarisApp() {
         if (loadingOlder || !hasMore || oldestSeq <= 0) return
         loadingOlder = true
         try {
-            val data = client.getJson("/api/v1/session/history?before=$oldestSeq&limit=50").getOrNull() ?: return
+            val data = client.getJson("/api/v1/session/history?before=$oldestSeq&limit=120").getOrNull() ?: return
             val arr = data.optJSONArray("messages")
             if (arr != null) {
                 val old = mutableListOf<ChatMessage>()
@@ -397,7 +397,7 @@ fun PolarisApp() {
             approval = approval,
             hasMore = hasMore,
             loadingOlder = loadingOlder,
-            onLoadOlder = { scope.launch { loadOlder() } },
+            onLoadOlder = { loadOlder() },
             tab = tab,
             onTabChange = { tab = it },
             unread = unread,

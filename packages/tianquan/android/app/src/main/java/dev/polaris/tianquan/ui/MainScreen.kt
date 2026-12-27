@@ -65,7 +65,7 @@ fun MainScreen(
     approval: JSONObject?,
     hasMore: Boolean,
     loadingOlder: Boolean,
-    onLoadOlder: () -> Unit,
+    onLoadOlder: suspend () -> Unit,
     tab: String,
     onTabChange: (String) -> Unit,
     unread: Int,
