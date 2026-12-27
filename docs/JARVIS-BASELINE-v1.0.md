@@ -26,7 +26,7 @@
 - 图片/文件查看：图片大图查看；文件卡片、下载
 - 语音输入：按住说话（原生 MediaRecorder 优先，浏览器 getUserMedia）
 - 语音回复：`voiceReply` 开关，语音消息可播放
-- 上下文用量条 + 手动压缩上下文按钮（`/api/v1/context`、`/api/v1/session/compact`）；默认上下文窗口上限 500k tokens（对齐 Jarvis，`model.contextWindow` 可覆盖），彩条 75% 处为压缩阈值线
+- 上下文用量条 + 手动压缩上下文按钮（`/api/v1/context`、`/api/v1/session/compact`）；默认上下文窗口上限 1M tokens（对齐 Jarvis，`model.contextWindow` 可覆盖），彩条 75% 处为压缩阈值线
 - 本地缓存最近 120 条 + 增量同步（`/api/v1/sync` / `/api/v1/read`），断线重连后同步回合状态
 - 上滑加载更早消息、未读红点、长按复制消息
 - 审批弹窗（管理员授权请求）
