@@ -636,6 +636,12 @@ export function buildStateCard(state, view, { isChat = true, hints = [], recentA
     lines.push('最近事件：无')
   }
 
+  if (state.lastJudge) {
+    const delta = Number(state.lastJudge.delta) || 0
+    const reason = String(state.lastJudge.reason || '').replace(/[\r\n]+/g, ' ').trim()
+    lines.push(`最近判定：${formatTime(state.lastJudge.at)} 互动（mood ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}）：${reason}`)
+  }
+
   if (hints.length) {
     lines.push(`表达提示：${hints.join('；')}（仅作方向，用你自己的话，不要照抄字面）`)
   }
@@ -684,6 +690,26 @@ export function prepareState(dataDir, userId, { isChat = true, now = new Date(),
     hints,
     line: buildStateCard(state, view, { isChat: false, hints, recentAssistant, def }),
   }
+}
+
+/** 应用聊天回合的模型心情判定，不作为显式 state 事件记录。 */
+export function applyMoodDelta(dataDir, userId, delta, reason = '', { now = new Date() } = {}) {
+  const def = readDefinition()
+  const state = readState(dataDir, userId, def)
+  settleWakeup(state, now, def)
+  settleEnergy(state, now, def)
+  settleDrift(state, now, def)
+  const amount = Number(delta)
+  if (!Number.isFinite(amount)) throw new Error('心情变化值无效')
+  state.mood = clampAttr('mood', (Number(state.mood) || 0) + amount, def)
+  state.lastJudge = {
+    delta: Number(amount.toFixed(2)),
+    reason: String(reason || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 80),
+    at: now.toISOString(),
+  }
+  state.updatedAt = now.toISOString()
+  const saved = writeState(dataDir, userId, state)
+  return { state: saved, view: evaluateState(saved, now, def) }
 }
 
 // ── 自设置接口（state 工具用） ───────────────────────────────────────────────
