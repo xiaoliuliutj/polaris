@@ -120,6 +120,7 @@
 
 - `core/state-machine.json`（v2）：`mood / energy / affection` 三属性、7 档心情、修饰状态、事件表、时间规则、表达轮盘
 - `state` 工具：`event` / `set` / `get` / `reload`；状态存 `workspace/state.json`；每轮注入【内部状态】
+- **每回合自动心情结算**（`core/mood-judge.mjs`）：交互聊天回合结束后异步调模型判定 delta（-1.2~+1.2）并 `applyMoodDelta` 写回，下一轮生效；内部回合（定时任务/任务/设备事件）不判定，失败静默
 - **主人状态**（`user-context.json`）：位置 + 在做什么 + 能不能打扰；`user_context` 工具更新，定位自动写入
 
 ### 3.8 账本
