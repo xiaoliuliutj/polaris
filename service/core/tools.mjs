@@ -825,7 +825,8 @@ export class ToolRegistry {
   }
 
   hints(userId, role = 'owner') {
-    const online = this.devices.list(userId)
+    // 注意：这里会进 system prompt，描述必须保持稳定（别放设备在线数/时间等每回合会变的值，
+    // 否则 system prompt 一变，上游 prompt 前缀缓存全断）。设备在线明细由 buildTurnContext 注入用户消息。
     const deviceNames = new Set(DEVICE_TOOLS.map((t) => t.name))
     const localNames = new Set(this.localExec ? LOCAL_TOOL_NAMES : [])
     const androidNativeNames = new Set(this._externalToolsFor({ userId, role })
@@ -835,10 +836,10 @@ export class ToolRegistry {
       let suffix = ''
       if (deviceNames.has(t.name)) {
         suffix = localNames.has(t.name)
-          ? `（默认天枢本地执行；需在设备上执行时传 device 参数，当前 ${online.length} 台在线）`
-          : `（需设备在线，当前 ${online.length} 台）`
+          ? '（默认天枢本地执行；需在设备上执行时传 device 参数）'
+          : '（需设备在线）'
       } else if (androidNativeNames.has(t.name)) {
-        suffix = `（手机外接工具，需 Android 设备在线，当前 ${online.length} 台）`
+        suffix = '（手机外接工具，需 Android 设备在线）'
       }
       return { name: t.name, description: `${t.description}${suffix}` }
     })

@@ -179,6 +179,26 @@ export class ConversationService {
     return { stateLine, userContextLine }
   }
 
+  /**
+   * 会话级记忆快照：同一会话（压缩前）复用同一份记忆渲染结果。
+   * 记忆写入若每回合重新渲染，会改动 system prompt 文本，导致上游 prompt 前缀缓存全断；
+   * 这里按会话冻结，压缩/换挡（compactedSeq / handoffAt 变化）后再刷新。
+   */
+  _memoryTextForTurn(userId, sessionId) {
+    const maxChars = Math.floor(this.config.agent.maxContextChars * 0.04)
+    const meta = this.sessions.get(userId, sessionId)
+    const stamp = `${Number(meta.compactedSeq) || 0}|${meta.handoffAt || ''}|${maxChars}`
+    const snap = meta.memorySnapshot
+    if (snap && snap.stamp === stamp && typeof snap.text === 'string') return snap.text
+    const text = this.memory.render(userId, { maxChars })
+    try {
+      this.sessions.updateMeta(userId, sessionId, {
+        memorySnapshot: { text, stamp, at: new Date().toISOString() },
+      })
+    } catch {}
+    return text
+  }
+
   cancelRun(userId, runId) {
     const active = this.activeRuns.get(runId)
     if (!active || active.userId !== userId) return false
@@ -608,7 +628,7 @@ export class ConversationService {
           }
         }
       }
-      const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
+      const memoryText = this._memoryTextForTurn(userId, sessionId)
       const turnRole = this.getUserRole(userId)
       const toolHints = this.tools.hints(userId, turnRole)
       const devicesSnap = this.devices.snapshot(userId)
@@ -982,7 +1002,7 @@ export class ConversationService {
     turnTimer.unref?.()
 
     try {
-      const memoryText = this.memory.render(userId, { maxChars: Math.floor(this.config.agent.maxContextChars * 0.04) })
+      const memoryText = this._memoryTextForTurn(userId, sessionId)
       const handoff = String(meta.handoff || '')
       const voiceReplyOn = this._voiceReplyEnabled(userId)
       const interactiveChannel = channel === 'app' || channel === 'client'

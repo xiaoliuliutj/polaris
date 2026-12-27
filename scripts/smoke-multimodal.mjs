@@ -208,6 +208,7 @@ try {
   const schemaNames = tools.schemas().map((t) => t.name)
   check('工具注册表包含图片/视频/语音生成工具', ['image.generate', 'video.generate', 'speech.generate'].every((n) => schemaNames.includes(n)), schemaNames.join(','))
   check('工具提示含多模态生成工具', tools.hints('u1').some((t) => t.name === 'image.generate') && tools.hints('u1').some((t) => t.name === 'video.generate') && tools.hints('u1').some((t) => t.name === 'speech.generate'))
+  check('工具提示文案稳定（不含在线设备数，避免 system prompt 随设备上下线变化）', !JSON.stringify(tools.hints('u1')).includes('台在线'))
 
   const media1 = []
   const imgTool = await tools.execute('image.generate', { prompt: '画一只柴犬' }, { userId: 'u1', role: 'owner', media: media1 })
