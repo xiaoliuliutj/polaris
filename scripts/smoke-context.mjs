@@ -91,6 +91,20 @@ try {
   check('handoff 摘要注入系统提示', String(lastCall.system || '').includes('## 之前对话的压缩摘要') && String(lastCall.system || '').includes('交接摘要：用户喜欢猫'))
   check('新回合覆盖 pendingCompact 恢复实时统计', contextStore.read('u1', 'default')?.pendingCompact === false && contextStore.read('u1', 'default')?.totalTokens === 325)
   check('聊天记录仍保留（不删除历史）', sessions.history('u1', 'default', { limit: 0 }).some((m) => m.text === '记住我喜欢猫'))
+
+  // ---- 会话级记忆快照：会话内写记忆不改 system prompt（缓存稳定），压缩后才刷新 ----
+  const snapBefore = sessions.get('u1', 'default').memorySnapshot
+  check('回合后写入会话级记忆快照', !!snapBefore && typeof snapBefore.text === 'string' && String(snapBefore.stamp || '').startsWith(`${meta.compactedSeq}|`), JSON.stringify(snapBefore && snapBefore.stamp))
+  memory.add('u1', { type: 'fact', content: '会话内新增的记忆标记MEM_SNAP_TEST' })
+  calls.length = 0
+  const t3 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '下一句' })
+  const sys3 = String((calls[calls.length - 1] || {}).system || '')
+  check('会话内写记忆不改 system prompt（前缀缓存不被打断）', t3.ok === true && !sys3.includes('MEM_SNAP_TEST'), sys3.includes('MEM_SNAP_TEST') ? 'system 里出现了新记忆' : '')
+  const comp2 = await conv.compactSession('u1', 'default')
+  calls.length = 0
+  const t4 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '压缩后再问' })
+  const sys4 = String((calls[calls.length - 1] || {}).system || '')
+  check('压缩换挡后记忆快照刷新（新记忆进入 system prompt）', comp2.ok === true && t4.ok === true && sys4.includes('MEM_SNAP_TEST'))
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })
 }
