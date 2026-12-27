@@ -17,6 +17,7 @@ import dev.polaris.tianquan.PolarisApplication
 import dev.polaris.tianquan.data.ChatMessage
 import dev.polaris.tianquan.data.MessageAttachment
 import dev.polaris.tianquan.native.NativeTools
+import dev.polaris.tianquan.notify.AppNotify
 import dev.polaris.tianquan.notify.NotifyService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -265,6 +266,11 @@ fun PolarisApp() {
                             )
                             if (tab != "chat") unread += 1
                         }
+                        val tag = event.json.optString("tag", "")
+                        if (tag != "cron") {
+                            val nid = event.json.optString("id").ifBlank { "t" + text.take(80).hashCode() }
+                            runCatching { AppNotify.message(app, "assistant:" + nid, "Polaris", text) }
+                        }
                     }
                 }
 
@@ -336,15 +342,24 @@ fun PolarisApp() {
                 }
 
                 "delivery" -> {
-                    val content = event.json.optJSONObject("delivery")?.optString("content").orEmpty()
-                    if (content.isNotBlank()) runCatching { native.notify("Polaris", content) }
+                    val data = event.json.optJSONObject("delivery")
+                    val content = data?.optString("content").orEmpty()
+                    if (content.isNotBlank()) {
+                        val id = data?.optString("id").orEmpty()
+                        runCatching { AppNotify.message(app, if (id.isNotEmpty()) "delivery:" + id else "", "Polaris", content) }
+                    }
                 }
 
                 "task.finished", "task.failed" -> {
                     val task = event.json.optJSONObject("task")
                     val prompt = task?.optString("prompt").orEmpty()
                     val status = if (event.type == "task.finished") "完成" else "失败"
-                    if (prompt.isNotBlank()) runCatching { native.notify("任务$status", prompt.take(120)) }
+                    if (prompt.isNotBlank()) {
+                        val tid = task?.optString("taskId").orEmpty()
+                        runCatching {
+                            AppNotify.message(app, "task:" + tid + ":" + event.type, "任务" + status, prompt.take(120))
+                        }
+                    }
                 }
             }
         }
