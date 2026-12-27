@@ -22,7 +22,8 @@ import { splitVoiceText, synthesizeSpeech, isSpeechConfigured } from './speech.m
 import { understandImage, transcribeAudio, isCapabilityConfigured } from './multimodal.mjs'
 import { videoUnderstandingAvailable, understandVideoFile } from './video-understanding.mjs'
 import { kindOfFile } from './media-type.mjs'
-import { prepareState } from './state.mjs'
+import { applyMoodDelta, prepareState, readState } from './state.mjs'
+import { judgeMoodDelta } from './mood-judge.mjs'
 import { formatUserContextLine } from './user-context.mjs'
 
 /** 模型输出只有 [SILENT] 控制标记 / 空文本 → 视为静默跳过（定时任务/确认回合用） */
@@ -439,6 +440,21 @@ export class ConversationService {
       if (context) this.emit(userId, 'context.updated', { sessionId, context })
     }
     return { ok: true, partial: false, compactedUpto: lastSeq, context }
+  }
+
+  _judgeMoodAfterTurn({ userId, userText, assistantText, runtime }) {
+    void (async () => {
+      try {
+        const client = runtime.client || createModelClient(runtime.config || this.config)
+        const currentMood = readState(this.dataDir, userId).mood
+        const result = await judgeMoodDelta({ client, userText, assistantText, currentMood })
+        if (result && result.delta !== 0) {
+          applyMoodDelta(this.dataDir, userId, result.delta, result.reason)
+        }
+      } catch {
+        // 心情结算是后台辅助功能，不能影响对话收尾。
+      }
+    })()
   }
 
   /** 写入本回合上下文快照并推送 context.updated（App 上下文彩条实时刷新） */
@@ -915,6 +931,7 @@ export class ConversationService {
         const split = splitVoiceText(textOut, { hideVoice: voiceReplyOn })
         const displayText = split.text
         voiceText = split.voiceText
+        finalText = displayText
         if (displayText && (!lastAssistant || textOut)) {
           lastAssistant = this.sessions.append(userId, sessionId, {
             type: 'assistant',
@@ -923,7 +940,6 @@ export class ConversationService {
             meta: { runId, usage: { ...usage } },
           })
           modelMessages.push({ role: 'assistant', content: displayText })
-          finalText = displayText
         }
         if (this._drainInstructions(userId, runId, sessionId, modelMessages) > 0) {
           continue
@@ -933,6 +949,10 @@ export class ConversationService {
 
       if (toolCallCount > this.config.agent.maxToolCalls) {
         throw makeError(ERROR_CODES.RUN_LIMIT_EXCEEDED, '工具调用次数超过上限')
+      }
+
+      if (interactiveChannel && String(finalText || '').trim()) {
+        this._judgeMoodAfterTurn({ userId, userText: text, assistantText: finalText, runtime })
       }
 
       const finished = {
@@ -1125,6 +1145,9 @@ export class ConversationService {
         text: split.text,
         meta: { runId, usage: { ...result.usage }, engine: 'sdk' },
       })
+      if (interactiveChannel && String(lastAssistant?.text || '').trim()) {
+        this._judgeMoodAfterTurn({ userId, userText: text, assistantText: lastAssistant.text, runtime })
+      }
 
       const finished = {
         runId,

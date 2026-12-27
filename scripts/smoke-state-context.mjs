@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { prepareState, stateEvent, stateSet, stateStatus, readState, evaluateState, reloadStateDefinition } from '../service/core/state.mjs'
+import { applyMoodDelta, prepareState, stateEvent, stateSet, stateStatus, readState, evaluateState, reloadStateDefinition } from '../service/core/state.mjs'
+import { judgeMoodDelta } from '../service/core/mood-judge.mjs'
 import { updateUserContext, formatUserContextLine, readUserContext, deriveUserContext } from '../service/core/user-context.mjs'
 import {
   ScheduleStore,
@@ -56,6 +57,32 @@ try {
   check('reloadStateDefinition 可重新加载定义', reloadStateDefinition().ok === true)
   const evalView = evaluateState(readState(dataDir, 'u1'), fixedNow)
   check('evaluateState 派生心情档位/亲密度档位', !!evalView.moodState?.label && !!evalView.affectionLevel?.label)
+
+  // 新用户首次结算会随机触发起床结算（可能为负），先固定心情为 0 再测判定增量
+  stateSet(dataDir, 'mood-judge', 'mood', 0, { now: fixedNow })
+  const judged = applyMoodDelta(dataDir, 'mood-judge', 0.6, '主人暖心感谢', { now: fixedNow })
+  check('applyMoodDelta 修改 mood 并写入 lastJudge', judged.state.mood > 0 && judged.state.lastJudge?.delta === 0.6 && judged.state.lastJudge.reason === '主人暖心感谢' && judged.state.lastJudge.at === fixedNow.toISOString())
+  stateSet(dataDir, 'mood-judge', 'mood', 1.9, { now: fixedNow })
+  const clampedMood = applyMoodDelta(dataDir, 'mood-judge', 1.2, '测试夹紧', { now: fixedNow })
+  check('applyMoodDelta 将 mood 夹紧到上限 +2', clampedMood.state.mood === 2 && clampedMood.state.events.length === 0)
+  const judgedCard = stateStatus(dataDir, 'mood-judge', { now: fixedNow }).text
+  check('状态卡展示最近判定', /最近判定：22:30 互动（mood \+1\.2）：测试夹紧/.test(judgedCard), judgedCard)
+  stateSet(dataDir, 'mood-judge', 'mood', -1.9, { now: fixedNow })
+  const lowerClampedMood = applyMoodDelta(dataDir, 'mood-judge', -1.2, '负向夹紧', { now: fixedNow })
+  check('applyMoodDelta 将 mood 夹紧到下限 -2', lowerClampedMood.state.mood === -2)
+
+  const mockJudge = async (text) => judgeMoodDelta({
+    client: { complete: async () => ({ text }) },
+    userText: '谢谢你', assistantText: '不客气', currentMood: 0.2,
+  })
+  const normalJudge = await mockJudge('{"delta":0.8,"reason":"收到感谢"}')
+  check('judgeMoodDelta 解析 JSON', normalJudge?.delta === 0.8 && normalJudge.reason === '收到感谢', JSON.stringify(normalJudge))
+  const boundedJudge = await mockJudge('{"delta":8,"reason":"原因"}')
+  check('judgeMoodDelta 将 delta 夹紧到 +1.2', boundedJudge?.delta === 1.2, JSON.stringify(boundedJudge))
+  const invalidJudge = await mockJudge('这不是 JSON')
+  check('judgeMoodDelta 非 JSON 返回 null', invalidJudge === null, JSON.stringify(invalidJudge))
+  const failedJudge = await judgeMoodDelta({ client: { complete: async () => { throw new Error('mock failure') } }, userText: 'a', assistantText: 'b', currentMood: 0 })
+  check('judgeMoodDelta 模型异常返回 null', failedJudge === null, JSON.stringify(failedJudge))
 
   // ---- 主人状态 ----
   updateUserContext(dataDir, 'u1', {
