@@ -214,6 +214,8 @@ export async function runSdkAgent({
         canUseTool,
         includePartialMessages: true,
         settingSources: [],
+        // 启用发现到的全部自定义 skill（~/.claude/skills 与项目 .claude/skills）+ 内置 skill
+        skills: 'all',
         // 放开 Claude Code 内置工具（Bash / Read / Write / Edit / WebSearch / WebFetch 等）：
         // 单用户先用着，能力与 Jarvis 时代一致；多人隔离方案以后再收紧
         tools: { type: 'preset', preset: 'claude_code' },
