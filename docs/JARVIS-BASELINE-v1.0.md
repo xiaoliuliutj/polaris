@@ -173,7 +173,7 @@
 - ✅ 已对齐（批次 3 补缺，服务端 + 天玑）：扩展系统工具——天气、高德地图（定位/POI/路线/路况/天气）、日历/节日、笔记、`file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`、抽象表情包 + 表情库（个人/家庭共享）、`image_understand` / `video_understand`（入站视频自动理解）、`email`（IMAP 列表/搜索/正文）；天玑 PC 执行器桌面工具 `screenshot` / `mouse_control` / `keyboard_control` / `input_session` / `browser_control`（仅 owner，需 PC 执行器在线）
 - ✅ 已对齐（批次 4 补缺，服务端 + 天权 0.1.20）：账本与设备被动事件——`ledger` 工具（summary / list / add / update / delete / budget / chart，@napi-rs/canvas 图表 PNG 图片消息）；支付通知 / 银行短信 `device_event` 自动记账（去重合并、按用途分类、出行提醒、预算超支每月一次、每月 1 号月报）；安卓通知监听（票务 → 对话回合建行程提醒 / 邮件通知 → 对话回合检查邮件 / 支付通知 → 自动记账）+ 短信到达 `SmsPushReceiver` → `device_event(sms_received)`（断线队列补发）；`android_app_status`（android.app.status）
 - ✅ 已补齐（2026-12-27，模型工具对齐）：`cron.add / cron.list / cron.update / cron.delete`（定时任务模型工具）、`persona.get / persona.update`（人设读写）、`my_location`（优先手机 android.location，拿不到退回主人状态最近记录）、`restart`（supervisor 控制口重启天枢服务，等活跃回合结束再执行）
-- ⚠️ 仍缺：`admin_request`（北极星已有通用审批流 + 天权审批弹窗，PC 管理员提权执行待天玑侧管理员桥）
+- ✅ 已补齐（2026-12-27，admin_request）：天玑 Windows 管理员桥（计划任务 `PolarisAdminBridge` + 一次 UAC；`admin.setup` / `admin.exec` / `admin.status` 设备能力），天枢 `admin_request` 工具走天权 App 审批（每次授权，无免审批记忆）→ 天玑提权执行 PowerShell 并返回输出
 - 批次 2 全部完成（7 项，0.1.12–0.1.17）；可选优化（Room 消息缓存）未纳入
 - 设计稿后置/不做：FCM 厂商推送、无障碍自动点击、iOS
 
@@ -185,6 +185,6 @@
 | 2026-12-26 | 批次 2 补缺 | 北极星对齐工具管理：用户工具 / 外接工具（MCP·HTTP）/ 设置页工具管理 |
 | 2026-12-26 | 批次 3 补缺 | 北极星对齐扩展系统工具：天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 表情包 / 图片·视频理解 / 解压 / 读 Word / 邮件 / 天玑桌面工具 |
 | 2026-12-26 | 批次 4 补缺 | 北极星对齐账本工具与设备被动事件：支付通知 / 银行短信自动记账 + 月报 + 安卓通知监听 / 短信 device_event（天权 0.1.20） |
-| 2026-12-27 | 工具补齐 | 北极星补齐模型工具：cron.* / persona.* / my_location / restart（admin_request 待天玑管理员桥） |
+| 2026-12-27 | 工具补齐 | 北极星补齐模型工具：cron.* / persona.* / my_location / restart / admin_request（天玑管理员桥：PolarisAdminBridge 计划任务 + 审批） |
 
 > 维护约定：Jarvis 的功能/规则有改动时，同步更新本文档对应小节并在上表补一行；北极星对齐完成某项时，同步更新 §4 状态。

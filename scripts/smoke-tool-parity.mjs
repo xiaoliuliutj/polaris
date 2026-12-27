@@ -140,6 +140,62 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 1200))
   check('restart 回合结束（activeRuns=0）后触发', restartHits === 2, `hits=${restartHits}`)
   srv.close()
+
+  // ---- admin_request（天权 App 审批 → 天玑 admin.exec） ----
+  const adminDevices = {
+    calls: [],
+    async call(userId, tool, args) {
+      this.calls.push({ userId, tool, args })
+      if (tool === 'admin.setup') return { ok: true, already: false, taskName: 'PolarisAdminBridge', message: '已注册计划任务 PolarisAdminBridge（最高权限，按需运行）' }
+      if (tool === 'admin.status') return { taskName: 'PolarisAdminBridge', registered: true, lastRunId: 'r1' }
+      if (tool === 'admin.exec') return { ok: true, exitCode: 0, timedOut: false, durationMs: 42, stdout: 'hello from admin', stderr: '' }
+      throw new Error(`unknown ${tool}`)
+    },
+    list: () => [],
+  }
+  let approvalDecision = { approved: true }
+  let approvalRequests = []
+  const emitted = []
+  const fakeApprovals = {
+    create(req) {
+      approvalRequests.push(req)
+      return { approval: { approvalId: 'apr-test', ...req, status: 'pending' }, wait: Promise.resolve(approvalDecision) }
+    },
+  }
+  const adminTools = new ToolRegistry({
+    devices: adminDevices, memory: {}, files: {}, config, dataDir, cronStore,
+    approvals: fakeApprovals, emit: (userId, type, data) => emitted.push({ userId, type, data }),
+  })
+
+  // 非 owner 不可用
+  let forbidden = ''
+  try { await adminTools.execute('admin_request', { action: 'run', summary: 'x', command: 'whoami' }, { userId: 'u1', role: 'user' }) } catch (err) { forbidden = err.message }
+  check('admin_request 仅 owner 可用', /仅 owner 可用/.test(forbidden), forbidden)
+
+  // setup / status
+  const setupRes = await adminTools.execute('admin_request', { action: 'setup' }, ctx)
+  check('admin_request setup 走天玑 admin.setup', setupRes.ok === true && /PolarisAdminBridge/.test(setupRes.data) && adminDevices.calls.some((c) => c.tool === 'admin.setup'), String(setupRes.data))
+  const statusRes = await adminTools.execute('admin_request', { action: 'status' }, ctx)
+  check('admin_request status 走天玑 admin.status', statusRes.ok === true && /registered/.test(statusRes.data), String(statusRes.data))
+
+  // run：审批通过 → admin.exec，且发 approval.request 事件
+  approvalDecision = { approved: true }
+  const runOk = await adminTools.execute('admin_request', { summary: '看看主机名', command: 'hostname' }, { ...ctx, runId: 'run1', sessionId: 's1' })
+  check('admin_request run：审批通过后执行并返回输出', runOk.ok === true && /执行成功/.test(runOk.data) && /hello from admin/.test(runOk.data), String(runOk.data))
+  check('admin_request 推 approval.request 事件且带 reason=summary', emitted.some((e) => e.type === 'approval.request' && e.data.approval?.reason === '看看主机名') && approvalRequests.length === 1, JSON.stringify(emitted.map((e) => e.type)))
+
+  // run：审批拒绝 → 不执行
+  approvalDecision = { approved: false, reason: 'DENIED' }
+  const before = adminDevices.calls.filter((c) => c.tool === 'admin.exec').length
+  const runDeny = await adminTools.execute('admin_request', { summary: '删点东西', command: 'Remove-Item x' }, ctx)
+  const after = adminDevices.calls.filter((c) => c.tool === 'admin.exec').length
+  check('admin_request run：主人拒绝则不执行', runDeny.ok === true && /拒绝了本次管理员授权/.test(runDeny.data) && after === before, String(runDeny.data))
+
+  // run：缺 summary / command 报错
+  let missErr = ''
+  try { await adminTools.execute('admin_request', { command: 'hostname' }, ctx) } catch (err) { missErr = err.message }
+  check('admin_request run：缺 summary 明确报错', /缺少 summary/.test(missErr), missErr)
+
 } finally {
   try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
 }

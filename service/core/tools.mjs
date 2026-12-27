@@ -173,7 +173,7 @@ const DEVICE_TOOL_TIMEOUTS = {
 }
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null, approvals = null, emit = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
@@ -183,6 +183,8 @@ export class ToolRegistry {
     this.dataDir = dataDir || config?._dataDir || ''
     this.scheduleStore = scheduleStore
     this.cronStore = cronStore
+    this.approvals = approvals
+    this.emit = typeof emit === 'function' ? emit : null
     this.activeRunsFn = null
     this.restartPending = false
     this.local = new Map()
@@ -194,6 +196,7 @@ export class ToolRegistry {
     this._registerPersonaTools()
     this._registerLocationTools()
     this._registerRestartTools()
+    this._registerAdminTools()
     this._registerMetaTools()
     this._registerExtendedTools()
   }
@@ -1269,6 +1272,95 @@ export class ToolRegistry {
       timer.unref?.()
       return '🔄 已安排重启：等当前回合结束后，supervisor 会重启天枢服务并做健康检查。'
     })
+  }
+
+  /** 管理员权限远程授权（对齐 Jarvis 的 admin_request）：天权 App 审批 → 天玑 PC 提权执行 */
+  _registerAdminTools() {
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false,
+        },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+    const clip = (text, max) => {
+      const s = String(text || '')
+      if (s.length <= max) return s
+      return `${s.slice(0, max)}\n…（已截断，共 ${s.length} 字符）`
+    }
+    add('admin_request',
+      '申请管理员权限执行命令：向主人手机（天权 App）推送授权请求，主人点「允许」后在天玑 PC（Windows）上以管理员权限运行 PowerShell 命令并返回输出。'
+      + '首次使用前需 action=setup 注册计划任务（在 PC 上点一次 UAC）。仅 owner 可用。',
+      {
+        action: { type: 'string', enum: ['setup', 'run', 'status'], description: 'setup=注册计划任务（一次性）；run=申请授权并执行（默认）；status=查看状态' },
+        summary: { type: 'string', description: 'run：向主人说明要做什么、为什么（显示在授权卡片里）' },
+        command: { type: 'string', description: 'run：要执行的 PowerShell 命令/脚本' },
+        workDir: { type: 'string', description: 'run：工作目录，默认 C:\\Windows\\System32' },
+        timeoutSec: { type: 'number', description: 'run：命令超时秒数，默认 120，最大 1800' },
+      },
+      [],
+      async (args = {}, ctx) => {
+        const action = String(args.action || 'run')
+        const fail = (msg) => makeError(ERROR_CODES.TOOL_EXEC_FAILED, msg)
+        try {
+          if (action === 'setup') {
+            const r = await this.devices.call(ctx.userId, 'admin.setup', {}, { timeoutMs: 210000 })
+            return `✅ ${r?.message || '管理员通道已就绪'}（${r?.taskName || 'PolarisAdminBridge'}${r?.already ? '，已存在' : ''}）`
+          }
+          if (action === 'status') {
+            const r = await this.devices.call(ctx.userId, 'admin.status', {}, { timeoutMs: 20000 })
+            return JSON.stringify(r, null, 2)
+          }
+          // run：先走审批（每次都要主人手机点允许），通过后再让天玑提权执行
+          const command = String(args.command || '').trim()
+          const summary = String(args.summary || '').trim()
+          if (!command) throw new Error('缺少 command：要管理员权限执行的 PowerShell 命令')
+          if (!summary) throw new Error('缺少 summary：说明要做什么、为什么（显示在授权卡片里）')
+          if (!this.approvals || typeof this.approvals.create !== 'function') throw new Error('审批组件未启用，无法发起授权')
+          const timeoutSec = Math.min(Math.max(Number(args.timeoutSec) || 120, 10), 1800)
+          const { approval, wait } = this.approvals.create({
+            userId: ctx.userId,
+            runId: ctx.runId || null,
+            tool: 'admin_request',
+            args: { command },
+            reason: summary,
+          })
+          try { this.emit?.(ctx.userId, 'approval.request', { runId: ctx.runId || null, sessionId: ctx.sessionId || null, approval }) } catch {}
+          const decision = await wait
+          if (!decision?.approved) {
+            if (decision?.reason === 'TIMEOUT') return '⏰ 授权请求超时（主人未在手机上及时处理），命令未执行。'
+            return '🚫 主人拒绝了本次管理员授权，命令未执行。'
+          }
+          const r = await this.devices.call(ctx.userId, 'admin.exec', {
+            command,
+            workDir: args.workDir,
+            timeoutSec,
+          }, { timeoutMs: (timeoutSec + 100) * 1000 })
+          const parts = [
+            r?.ok
+              ? `✅ 执行成功（退出码 0，用时 ${r?.durationMs ?? '?'}ms）`
+              : `⚠️ 执行完成但退出码 ${r?.exitCode}${r?.timedOut ? '（命令超时被终止）' : ''}`,
+          ]
+          const stdout = String(r?.stdout || '').trim()
+          const stderr = String(r?.stderr || '').trim()
+          if (stdout) parts.push(`输出：\n${clip(stdout, 6000)}`)
+          if (stderr) parts.push(`错误输出：\n${clip(stderr, 4000)}`)
+          if (!stdout && !stderr) parts.push('（无输出）')
+          return parts.join('\n\n')
+        } catch (err) {
+          throw fail(err?.message || String(err))
+        }
+      },
+      { ownerOnly: true },
+    )
   }
 
   /** 扩展系统工具：天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 读 Word / 解压 / 表情包 / 图片·视频理解 / 邮件 */

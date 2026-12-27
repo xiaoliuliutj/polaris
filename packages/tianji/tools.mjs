@@ -11,10 +11,12 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { screenshot, mouseControl, keyboardControl, inputSession, browserControl } from './desktop.mjs'
+import { adminSetup, adminStatus, adminExec } from './admin.mjs'
 
 export const TIANJI_CAPS = [
   'echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run',
   'screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control',
+  'admin.exec', 'admin.setup', 'admin.status',
 ]
 
 function hashOf(buf) {
@@ -148,6 +150,9 @@ export function createTools({ workspace, limits }) {
     if (tool === 'keyboard_control') return keyboardControl(args)
     if (tool === 'input_session') return inputSession(args)
     if (tool === 'browser_control') return browserControl(args)
+    if (tool === 'admin.exec') return adminExec(args)
+    if (tool === 'admin.setup') return adminSetup(args)
+    if (tool === 'admin.status') return adminStatus(args)
     throw new Error('UNKNOWN_TOOL')
   }
 

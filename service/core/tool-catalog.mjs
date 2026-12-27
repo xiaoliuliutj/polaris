@@ -47,6 +47,7 @@ export const BUILTIN_TOOL_META = Object.freeze({
   'persona.update': { summary: '修改人设', icon: '🎭', category: '设置', risk: 'low' },
   my_location: { summary: '自动检测主人当前位置', icon: '📍', category: '状态', risk: 'low' },
   restart: { summary: '重启天枢服务（等回合结束后执行）', icon: '🔄', category: '系统', risk: 'medium' },
+  admin_request: { summary: '管理员权限远程授权（手机批准后在 PC 上提权执行命令）', icon: '🔐', category: '系统', risk: 'high' },
   echo: { summary: '回显参数（连通性测试）', icon: '🔧', category: '设备', risk: 'low' },
   'sys.info': { summary: '读取设备系统信息', icon: '🔧', category: '设备', risk: 'low' },
   'fs.list': { summary: '列出工作区目录', icon: '📁', category: '文件', risk: 'low' },
