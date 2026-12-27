@@ -651,11 +651,12 @@ export class ToolRegistry {
 
       add(
         'schedule.list',
-        '列出当前用户自己还活着的日程。默认只看未完成的未来日程；includePast=true 看历史，includeDone=true 包含已完成，includeCancelled=true 包含已取消。已归档的完成/取消记录不在这里：最近 30 条在长期记忆「日程」区，更早的在日程历史里（用户问起过去的日程时按关键词查长期记忆）。',
+        '列出当前用户自己还活着的日程。默认只看未完成的未来日程；includePast=true 看历史，includeDone=true 包含已完成，includeCancelled=true 包含已取消；days 可筛选现在起未来 N 天内开始的日程。已归档的完成/取消记录不在这里：最近 30 条在长期记忆「日程」区，更早的在日程历史里（用户问起过去的日程时按关键词查长期记忆）。',
         {
           includePast: { type: 'boolean', description: '是否包含已经开始的日程，默认 false' },
           includeDone: { type: 'boolean', description: '是否包含已完成（status=done）的日程，默认 false' },
           includeCancelled: { type: 'boolean', description: '是否包含已取消（status=cancelled）的日程，默认 false' },
+          days: { type: 'number', description: '筛选现在起未来 N 天内开始的日程；仅正数生效' },
         },
         [],
         async (args = {}, ctx) => {
@@ -666,6 +667,10 @@ export class ToolRegistry {
             includeCancelled: !!args.includeCancelled,
           })
           if (!includePast) items = items.filter((item) => Date.parse(item.startAt) >= nowMs)
+          if (Number(args.days) > 0) {
+            const endMs = nowMs + Number(args.days) * 86400000
+            items = items.filter((item) => Date.parse(item.startAt) <= endMs)
+          }
           if (!items.length) return '📅 暂无日程'
           return `📅 你的日程（${items.length}）\n\n${items.map((item, i) => formatScheduleLine(item, i)).join('\n\n')}`
         },
