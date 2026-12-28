@@ -12,6 +12,7 @@ import http from 'node:http'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { SubagentService } from '../service/core/subagent.mjs'
+import { SessionStore } from '../service/core/session-store.mjs'
 import { ToolRegistry } from '../service/core/tools.mjs'
 import { FileStore } from '../service/core/files.mjs'
 import { buildSystemPrompt } from '../service/core/prompt.mjs'
@@ -281,6 +282,7 @@ process.stdin.on('end', () => {
   }
   const repoAuto = mkRepo('repo-auto')
   const delivered = []
+  const sessions = new SessionStore(dataDir)
   let flushed = 0
   const autoService = new SubagentService({
     config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: true, notify: true } },
@@ -288,12 +290,41 @@ process.stdin.on('end', () => {
     env,
     logger: { error() {} },
     deliveryStore: { enqueue: (userId, item) => delivered.push({ userId, item }) },
+    sessionStore: sessions,
     flush: () => { flushed++ },
   })
   const ad = await autoService.dispatch('u3', { goal: '自动验收测试', workdir: repoAuto, acceptance: ['README 包含 updated by subagent'], waitSeconds: 15 })
   check('自动验收通过（review.auto）', ad.status === 'completed' && ad.review?.verdict === 'pass' && ad.review?.auto === true, JSON.stringify(ad))
   check('验收通过自动合并回主仓库', ad.merge?.merged === true && fs.readFileSync(path.join(repoAuto, 'README.md'), 'utf8').includes('updated by subagent'), JSON.stringify(ad.merge))
-  check('完成后写通知并 flush', delivered.length === 1 && /子代理已完成并合并/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
+  const autoHistory = sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 })
+  check('完成后写猫娘口吻通知并 flush', delivered.length === 1 && /主人/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
+  check('完成通知追加到会话时间线且不泄露任务书', autoHistory.length === 1 && autoHistory[0].role === 'assistant' && /主人/.test(autoHistory[0].text) && !autoHistory[0].text.includes('自动验收测试'), JSON.stringify(autoHistory))
+  autoService._notify('u3', ad)
+  check('同一终态通知不重复写入', delivered.length === 1 && sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 }).length === 1)
+
+  const terminalSessions = new SessionStore(dataDir)
+  const terminalDelivered = []
+  const terminalService = new SubagentService({
+    config: { subagent: { notify: true } },
+    dataDir,
+    deliveryStore: { enqueue: (userId, item) => terminalDelivered.push({ userId, item }) },
+    sessionStore: terminalSessions,
+  })
+  for (const [index, status] of ['completed', 'failed', 'cancelled', 'quota_exhausted'].entries()) {
+    const task = {
+      taskId: `sub_terminal_${status}`,
+      status,
+      profile: 'default',
+      brief: { goal: '不要把这段内部任务书推进聊天' },
+      finishedAt: `2026-12-28T00:00:0${index}Z`,
+      merge: status === 'completed' ? { merged: true } : null,
+    }
+    terminalService._save('u-terminal', task)
+    terminalService._notify('u-terminal', task)
+    terminalService._notify('u-terminal', task)
+  }
+  const terminalHistory = terminalSessions.history('u-terminal', terminalSessions.getCurrentId('u-terminal'), { limit: 0 })
+  check('四种终态都写入助手消息并保留 delivery', terminalHistory.length === 4 && terminalDelivered.length === 4 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && !m.text.includes('内部任务书')), JSON.stringify({ terminalHistory, terminalDelivered }))
 
   // 9. 自动验收 reject → 自动返工 → 2 次后失败并通知
   const repoRej = mkRepo('repo-rej')
@@ -310,7 +341,7 @@ process.stdin.on('end', () => {
   const rFinal = await waitTerminal(rejService, 'u4', rd.taskId, 20000)
   const rTask = rejService.status('u4', rd.taskId)
   check('自动验收 reject 返工 2 次后失败', rFinal === 'failed' && rTask.attempts === 2 && rTask.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify({ rFinal, attempts: rTask.attempts, err: rTask.error }))
-  check('失败也写通知', deliveredRej.length === 1 && /子代理任务失败/.test(deliveredRej[0].item.content), JSON.stringify(deliveredRej))
+  check('失败也写猫娘口吻通知', deliveredRej.length === 1 && /主人/.test(deliveredRej[0].item.content), JSON.stringify(deliveredRej))
 
   // 10. 自动验收失败重试一次 & 两次都失败记录 + 通知
   const repoRetry = mkRepo('repo-retry')
@@ -336,7 +367,7 @@ process.stdin.on('end', () => {
   })
   const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
   check('自动验收重试后仍失败 → 记录 autoReview 失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && ft.autoReview?.attempts === 2 && /internal error/i.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
-  check('自动验收失败后通知提示需手动验收', deliveredFail.length === 1 && /需手动验收/.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
+  check('自动验收失败后通知提示需手动验收', deliveredFail.length === 1 && /手动看看/.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
   const failLog = failService.status('u6', ft.taskId).log || []
   check('自动验收重试失败日志记录 2 次尝试', failLog.some((e) => e.type === 'auto_review_retry') && failLog.some((e) => e.type === 'auto_review_failed' && e.attempt === 2))
 
