@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-28 修复 sent 归档文件下载；2026-12-28 子代理状态列表支持 limit；2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -34,7 +34,7 @@
 | 子代理（方向五） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务派给子代理（默认 Codex CLI 常驻线程：同 profile 同 worktree 才复用 thread，worktree 变化自动重建线程，`executor=api` 可回退自研工具循环；git worktree 隔离）；异步派单不阻塞对话；完成后自动验收（同款模型审 diff）→ 通过自动合并回目标仓库 → delivery 通知；多档位 `subagent.profiles` 扩展接口；`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟；App 顶部「子代理运行中」标志（`subagent_task`/`subagent_status` 事件） |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
-| 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；上传保留 Content-Type，媒体接口支持 Range |
+| 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；归档到 sent 的文件仍可下载；上传保留 Content-Type，媒体接口支持 Range |
 | 多模态 | ✅ 可用 | 入站图片理解 / 语音转写自动进对话；出站 `image.generate` / `speech.generate` / `video.generate` 工具生成图片·语音·视频并作为附件消息发给用户（WS `file` 事件）；图片生成按 provider 路由：`aliyun`（DashScope）与 `openai`（OpenAI 兼容 `/images/generations`、`/images/edits`，支持 b64_json / url） |
 | 用量记账 | ✅ 可用 | 逐轮 token 记录与月度汇总（不限额） |
 | PC Web 控制台 | ✅ 可用 | 登录、会话、任务、日程、文件、审批 |
@@ -361,7 +361,7 @@ taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 ```js
 const subagent = new SubagentService({ config, dataDir, events })
 await subagent.dispatch(userId, { goal, workdir, acceptance, context, waitSeconds }) // 建任务入队并短暂等待终态
-subagent.status(userId, taskId)      // 单个任务（含日志尾部）；不传 taskId 列最近任务
+subagent.status(userId, taskId, { limit }) // 单个任务（含日志尾部）；不传 taskId 按 limit 列最近任务
 subagent.review(userId, taskId, { verdict: 'pass'|'reject', feedback }) // reject 最多返工 2 次
 subagent.cancel(userId, taskId)
 subagent.stop()                      // drain / shutdown 时取消队列并中断执行
@@ -854,6 +854,19 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - `service/core/unzip.mjs`：`countFiles` 改用 `lstatSync`，把符号链接作为叶节点计数，不递归其目标，避免自指链接造成栈溢出及目录外链接导致统计越界。
 - `scripts/smoke-extended-tools.mjs`：覆盖自指目录链接与指向解压目录外的链接。
 - 验证：`node --check` 与 `smoke:extended-tools`。
+
+### 2026-12-28 修复子代理状态列表忽略 limit
+
+- `service/core/subagent.mjs`：`status` 在未传 `taskId` 时透传并应用 `limit`，保持接口声明与实际返回数量一致。
+- `service/core/tools.mjs`：`subagent.status` 工具把调用参数 `limit` 传给服务层。
+- `scripts/smoke-subagent.mjs`：新增 `limit=1` 回归断言。
+- 验证：`node --check`、`smoke-subagent`。
+
+### 2026-12-28 修复 sent 归档文件无法下载
+
+- `service/core/files.mjs`：`FileStore.get` 按 `sent` 盒子解析 `outbox/sent` 路径，归档文件可继续读取和下载。
+- `scripts/smoke-files.mjs`：新增出站文件归档后列表与下载回归验证。
+- 验证：`node --check`、`smoke-files`。
 
 ### 2026-12-27 图片生成新增 OpenAI 兼容 provider（NeCodeX 中转站）
 

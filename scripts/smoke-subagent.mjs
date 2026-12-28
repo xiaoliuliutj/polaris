@@ -443,6 +443,9 @@ process.stdin.on('end', () => {
   const execStatus = await registry.execute('subagent.status', { taskId: d1.taskId }, { userId: 'u1', role: 'owner', media: [] })
   const statusText = typeof execStatus.data === 'string' ? execStatus.data : JSON.stringify(execStatus.data)
   check('subagent.status 工具可执行', /"status": "completed"/.test(statusText) && statusText.includes(d1.taskId), statusText.slice(0, 200))
+  const limitedStatus = await registry.execute('subagent.status', { limit: 1 }, { userId: 'u1', role: 'owner', media: [] })
+  const limitedRows = JSON.parse(typeof limitedStatus.data === 'string' ? limitedStatus.data : JSON.stringify(limitedStatus.data))
+  check('subagent.status limit 限制最近任务数量', Array.isArray(limitedRows) && limitedRows.length === 1, JSON.stringify(limitedRows))
 
   const promptText = buildSystemPrompt({
     root: ROOT,

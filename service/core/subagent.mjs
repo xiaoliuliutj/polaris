@@ -336,8 +336,8 @@ export class SubagentService {
     return task
   }
 
-  status(userId, taskId) {
-    if (!taskId) return this.list(userId)
+  status(userId, taskId, { limit = 20 } = {}) {
+    if (!taskId) return this.list(userId, { limit })
     const task = this._read(userId, taskId)
     if (!task) throw subagentErr('SUBAGENT_NOT_FOUND', '子代理任务不存在')
     return { ...this._present(task), brief: task.brief, log: this._logTail(userId, taskId) }
