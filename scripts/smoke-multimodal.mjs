@@ -35,6 +35,7 @@ const genBytes = Buffer.from('fake-generated-png')
 const ttsBytes = Buffer.from('RIFF-fake-tts-wav')
 const videoBytes = Buffer.from('fake-mp4-video-bytes')
 const requests = []
+const imageFailures = new Map()
 let videoPolls = 0
 const server = http.createServer((req, res) => {
   let body = ''
@@ -55,6 +56,13 @@ const server = http.createServer((req, res) => {
       return
     }
     if (req.method === 'POST' && req.url === '/images/generations') {
+      const remaining = imageFailures.get(json.model) || 0
+      if (remaining > 0) {
+        imageFailures.set(json.model, remaining - 1)
+        res.writeHead(503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'temporary image failure' } }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ created: 1, data: [{ b64_json: genBytes.toString('base64'), mime_type: 'image/png' }], model: json.model }))
       return
@@ -68,6 +76,13 @@ const server = http.createServer((req, res) => {
       if (json.input?.messages?.[0]?.content?.[0]?.type === 'input_audio') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ output: { text: '今天天气不错' } }))
+        return
+      }
+      const remaining = imageFailures.get(json.model) || 0
+      if (remaining > 0) {
+        imageFailures.set(json.model, remaining - 1)
+        res.writeHead(503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ code: 'TEMP_FAIL', message: 'temporary image failure' }))
         return
       }
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -182,7 +197,7 @@ try {
 
   // ---- 图片生成 ----
   const gen = await generateImage(config, { prompt: '画一只猫' })
-  check('图片生成返回图片 Buffer', gen.buffer.equals(genBytes) && gen.mimeType === 'image/png' && gen.model === 'qwen-image-smoke')
+  check('图片生成返回图片 Buffer 且主通道成功不降级', gen.buffer.equals(genBytes) && gen.mimeType === 'image/png' && gen.model === 'qwen-image-smoke' && gen.fallback === false && gen.attempts === 1)
   const r3 = requests.find((r) => r.url === '/api/v1/services/aigc/multimodal-generation/generation' && r.body.model === 'qwen-image-smoke')
   check('图片生成请求符合 DashScope 协议', r3 && r3.body.input?.messages?.[0]?.content?.[0]?.text === '画一只猫')
 
@@ -202,6 +217,26 @@ try {
   check('OpenAI 图片生成请求参数正确', rOa && rOa.auth === 'Bearer sk-smoke-img-gen-openai' && rOa.body.model === 'gpt-image-smoke' && rOa.body.prompt === '画一只猫' && rOa.body.size === '1024x1024', JSON.stringify(rOa?.body))
   const genOaEdit = await generateImage(openaiCfg, { prompt: '改成蓝色', size: '1024x1024', imageBuffer: pngBytes, imageMime: 'image/png' })
   check('OpenAI 图生图走 /images/edits 并返回图片', genOaEdit.buffer.equals(genBytes) && requests.some((r) => r.url === '/images/edits'))
+
+  const fallbackConfig = {
+    ...config,
+    multimodal: { ...config.multimodal, imageGeneration: {
+      ...config.multimodal.imageGeneration,
+      fallbacks: [{ provider: 'openai', baseUrl: base, model: 'gpt-image-fallback', apiKeyEnv: 'SMOKE_IMAGE_GEN_OPENAI_KEY' },
+        { provider: 'openai', baseUrl: base, model: 'gpt-image-no-key', apiKeyEnv: 'SMOKE_NO_SUCH_KEY' }],
+    } },
+  }
+  imageFailures.set('qwen-image-smoke', 1)
+  const retried = await generateImage(fallbackConfig, { prompt: '重试后成功' })
+  check('主通道失败一次后重试成功，不降级', retried.model === 'qwen-image-smoke' && retried.fallback === false && retried.attempts === 2)
+  imageFailures.set('qwen-image-smoke', 2)
+  const degraded = await generateImage(fallbackConfig, { prompt: '主通道失败后降级' })
+  check('主通道重试仍失败后切换备用通道，跳过未配置备用项', degraded.model === 'gpt-image-fallback' && degraded.fallback === true && degraded.attempts === 3)
+  imageFailures.set('qwen-image-smoke', 2)
+  imageFailures.set('gpt-image-fallback', 1)
+  let allFailed = ''
+  try { await generateImage(fallbackConfig, { prompt: '全部失败' }) } catch (err) { allFailed = err.message }
+  check('主通道和备用通道全部失败时抛错', /所有图片生成通道均失败/.test(allFailed) && imageFailures.get('gpt-image-fallback') === 0, allFailed)
 
   // ---- 对话入站附件说明 ----
   const fakeFiles = { get: (_userId, id) => (id === 'f-img' ? { path: picFile, name: 'cat.png', mime: 'image/png' } : null) }
@@ -245,6 +280,12 @@ try {
   check('image.generate 文件已落盘（内容一致）', !!imgFile && fs.readFileSync(imgFile.path).equals(genBytes) && imgFile.mime === 'image/png', imgFile?.mime)
   const rGen = requests.filter((r) => r.url === '/api/v1/services/aigc/multimodal-generation/generation' && r.body.model === 'qwen-image-smoke')
   check('image.generate 请求符合 DashScope 协议', rGen.length >= 2 && rGen[rGen.length - 1].body.input?.messages?.[0]?.content?.[0]?.text === '画一只柴犬', JSON.stringify(rGen.at(-1)?.body).slice(0, 200))
+
+  const fallbackTools = new ToolRegistry({ devices, memory: {}, files, config: fallbackConfig })
+  imageFailures.set('qwen-image-smoke', 2)
+  const fallbackMedia = []
+  const fallbackToolResult = await fallbackTools.execute('image.generate', { prompt: '降级提示测试' }, { userId: 'u1', role: 'owner', media: fallbackMedia })
+  check('image.generate 降级时 note 明确告知备用模型', fallbackToolResult.ok && fallbackToolResult.data.note.includes('主模型不可用，已降级到备用模型 gpt-image-fallback'))
 
   // 图生图：带参考图 imageId
   const refEntry = files.saveInbound('u1', { name: 'ref.png', buffer: pngBytes, mime: 'image/png' })

@@ -50,7 +50,25 @@ function capabilitySettings(config, capability) {
     voice: String(raw.voice || ''),
     timeoutMs: Number(raw.timeoutMs) || 0,
     apiKey: apiKeyEnv ? (process.env[apiKeyEnv] || '') : '',
+    apiKeyEnv,
   }
+}
+
+function configuredImageFallbacks(config) {
+  const providers = providersFor('imageGeneration')
+  return (Array.isArray(config?.multimodal?.imageGeneration?.fallbacks) ? config.multimodal.imageGeneration.fallbacks : [])
+    .map((raw) => {
+      const apiKeyEnv = String(raw?.apiKeyEnv || '')
+      return {
+        provider: String(raw?.provider || 'aliyun'),
+        baseUrl: String(raw?.baseUrl || '').replace(/\/+$/, ''),
+        model: String(raw?.model || ''),
+        timeoutMs: Number(raw?.timeoutMs) || 0,
+        apiKeyEnv,
+        apiKey: apiKeyEnv ? (process.env[apiKeyEnv] || '') : '',
+      }
+    })
+    .filter((s) => providers.includes(s.provider) && s.baseUrl && s.model && s.apiKey)
 }
 
 /** 各能力支持的 provider（新增 provider 时在这里登记并在对应能力里实现适配）。 */
@@ -70,6 +88,7 @@ function providersFor(capability) {
 /** 该能力是否已配置（provider 受支持、有 baseUrl 且 apiKeyEnv 环境变量有值）。 */
 export function isCapabilityConfigured(config, capability) {
   const s = capabilitySettings(config, capability)
+  if (capability === 'imageGeneration') return providersFor(capability).includes(s.provider) && !!s.apiKey && !!s.baseUrl
   return providersFor(capability).includes(s.provider) && !!s.apiKey && !!s.baseUrl
 }
 
@@ -240,12 +259,29 @@ function normalizeSize(size) {
   return s
 }
 
-/** 图片生成 / 编辑：按配置 provider 路由，返回 { buffer, mimeType, model, usage }。 */
+/** 图片生成 / 编辑：主通道失败重试一次，再依次尝试已配置的备用通道。 */
 export async function generateImage(config, opts = {}) {
-  const s = requireSettings(config, 'imageGeneration')
+  const primary = requireSettings(config, 'imageGeneration')
   if (!opts.prompt) throw new Error('prompt 不能为空')
-  if (s.provider === 'openai') return generateOpenAiImage(s, opts)
-  return generateDashScopeImage(s, opts)
+  const channels = [primary, ...configuredImageFallbacks(config)]
+  const errors = []
+  let attempts = 0
+  for (let channelIndex = 0; channelIndex < channels.length; channelIndex += 1) {
+    const channel = channels[channelIndex]
+    const retries = channelIndex === 0 ? 1 : 0
+    for (let retry = 0; retry <= retries; retry += 1) {
+      attempts += 1
+      try {
+        const result = channel.provider === 'openai'
+          ? await generateOpenAiImage(channel, opts)
+          : await generateDashScopeImage(channel, opts)
+        return { ...result, model: result.model || opts.model || channel.model, fallback: channelIndex > 0, attempts }
+      } catch (err) {
+        errors.push(`${channel.model || channel.provider}: ${err.message || err}`)
+      }
+    }
+  }
+  throw new Error(`所有图片生成通道均失败（${attempts} 次尝试）：${errors.join('；')}`)
 }
 
 /** DashScope 协议图片生成 / 编辑（文生图或带参考图编辑）。 */
