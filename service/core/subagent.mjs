@@ -934,9 +934,11 @@ export class SubagentService {
       const profile = task.profile || 'default'
       const outFile = path.join(this._dir(task.userId), `${task.taskId}.codex.out`)
       try { fs.rmSync(outFile, { force: true }) } catch {}
+      // 子代理需要在隔离 worktree 内跑本地 smoke 和 git 子进程；workspace-write 沙箱会阻止
+      // 监听端口和启动子进程。resume 自身不声明 -s，因此把同样的档位放在 exec 层。
       const args = threadId
-        ? ['exec', 'resume', '--skip-git-repo-check', '--all', '--json', '-o', outFile, threadId, '-']
-        : ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'workspace-write', '--json', '-o', outFile, '-']
+        ? ['exec', '-s', 'danger-full-access', 'resume', '--skip-git-repo-check', '--all', '--json', '-o', outFile, threadId, '-']
+        : ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'danger-full-access', '--json', '-o', outFile, '-']
       let child
       try {
         child = spawn(cfg.codexBin, args, {
