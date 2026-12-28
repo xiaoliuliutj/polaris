@@ -6,7 +6,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseLocalDateTime, cronNextRun, zonedParts, isValidTimezone } from '../service/core/tz.mjs'
-import { ScheduleStore } from '../service/core/schedule-store.mjs'
+import {
+  ScheduleStore,
+  computeFirstConfirmAtMs,
+  computeSkippedConfirmAtMs,
+} from '../service/core/schedule-store.mjs'
 import { CronStore, computeNextRun } from '../service/core/cron-store.mjs'
 import { SessionStore } from '../service/core/session-store.mjs'
 import { DeliveryStore } from '../service/core/delivery-store.mjs'
@@ -84,6 +88,19 @@ const sleepA = cronNextRun({ type: 'dailyRandom', kind: 'sleep-start' }, new Dat
 const sp = zonedParts(new Date(sleepA), tz)
 check('dailyRandom sleep-start 落在 23:00-23:30', sp.hour === 23 && sp.minute < 30, sleepA)
 
+// 日程完成确认也必须按配置时区避开深夜，并把跳过确认排到次日 10:00。
+const nyLate = computeFirstConfirmAtMs({
+  startAt: '2026-12-28T03:00:00.000Z',
+  expectedDoneAt: '2026-12-28T04:00:00.000Z',
+  remindBeforeMinutes: 0,
+}, 'America/New_York')
+const nyLateParts = zonedParts(new Date(nyLate), 'America/New_York')
+check('完成确认避开配置时区深夜', nyLateParts.year === 2026 && nyLateParts.month === 12 && nyLateParts.day === 28 && nyLateParts.hour === 8 && nyLateParts.minute === 30, new Date(nyLate).toISOString())
+
+const nySkipped = computeSkippedConfirmAtMs(Date.parse('2026-12-28T23:00:00.000Z'), 'America/New_York')
+const nySkippedParts = zonedParts(new Date(nySkipped), 'America/New_York')
+check('跳过确认排到配置时区次日 10:00', nySkippedParts.year === 2026 && nySkippedParts.month === 12 && nySkippedParts.day === 29 && nySkippedParts.hour === 10 && nySkippedParts.minute === 0, new Date(nySkipped).toISOString())
+
 // schedule-store / cron-store 用配置时区
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-tz-'))
 try {
@@ -91,6 +108,15 @@ try {
   const item = ss.create('u1', { title: '时区日程', startAt: '2026-12-28 08:50', remindBeforeMinutes: 60 })
   check('ScheduleStore 本地时间按配置时区', item.startAt === '2026-12-28T00:50:00.000Z', item.startAt)
   check('ScheduleStore remindAt 提前 60 分钟', item.remindAt === '2026-12-27T23:50:00.000Z', item.remindAt)
+
+  const nyStore = new ScheduleStore(tmp, { timezone: 'America/New_York' })
+  const nyItem = nyStore.create('u-ny', {
+    title: '纽约确认时区',
+    startAt: '2026-12-28T03:00:00.000Z',
+    expectedDoneAt: '2026-12-28T04:00:00.000Z',
+  })
+  const nyItemNext = zonedParts(new Date(nyItem.nextConfirmAt), 'America/New_York')
+  check('ScheduleStore 完成确认使用配置时区', nyItemNext.hour === 8 && nyItemNext.minute === 30, nyItem.nextConfirmAt)
 
   const cs = new CronStore(tmp, { timezone: tz })
   const job = cs.create('u1', { prompt: '测试', schedule: daily })
