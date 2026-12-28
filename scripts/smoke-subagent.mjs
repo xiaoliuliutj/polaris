@@ -52,7 +52,7 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     let json = {}
     try { json = JSON.parse(body || '{}') } catch {}
-    calls.push({ model: json.model, messages: json.messages || [] })
+    calls.push({ model: json.model, messages: json.messages || [], response_format: json.response_format })
     const send = (status, obj) => {
       try {
         res.writeHead(status, { 'content-type': 'application/json' })
@@ -83,6 +83,10 @@ const server = http.createServer((req, res) => {
           return
         }
         send(200, { choices: [{ message: { role: 'assistant', content: JSON.stringify({ verdict: 'pass', feedback: '重试后通过' }) } }] })
+        return
+      }
+      if (userText.includes('自动验收 JSON 容错测试')) {
+        send(200, { choices: [{ message: { role: 'assistant', content: '复核完成：```json\n{"verdict":"pass","feedback":"容错解析通过"}\n```' } }] })
         return
       }
       const reject = userText.includes('自动验收不通过')
@@ -306,6 +310,42 @@ process.stdin.on('end', () => {
   const autoHistory = sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 })
   check('完成后写猫娘口吻通知并 flush', delivered.length === 1 && /主人/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
   check('完成通知追加到会话时间线且不泄露任务书', autoHistory.length === 1 && autoHistory[0].role === 'assistant' && /主人/.test(autoHistory[0].text) && !autoHistory[0].text.includes('自动验收测试'), JSON.stringify(autoHistory))
+  const autoReviewCall = calls.findLast((call) => call.messages.some((m) => m.role === 'system' && String(m.content).includes('验收助手')))
+  const autoReviewInput = autoReviewCall?.messages.filter((m) => m.role === 'user').map((m) => String(m.content)).join('\n') || ''
+  check('自动验收输入包含完整分文件 diff、commit 与实际测试输出并启用 JSON mode', autoReviewInput.includes('完整 diff（按文件分块') && autoReviewInput.includes('本次 commit：') && autoReviewInput.includes('程序化测试（真实退出码与输出）') && autoReviewInput.includes('node --check') && autoReviewCall?.response_format?.type === 'json_object', autoReviewInput.slice(0, 500))
+
+  const repoChecks = mkRepo('repo-programmatic-review')
+  fs.writeFileSync(path.join(repoChecks, 'widget.mjs'), 'export const ready = true\n')
+  fs.mkdirSync(path.join(repoChecks, 'scripts'))
+  fs.writeFileSync(path.join(repoChecks, 'scripts', 'smoke-widget.mjs'), "console.log('widget smoke passed')\n")
+  execFileSync('git', ['-C', repoChecks, 'add', '-A'])
+  execFileSync('git', ['-C', repoChecks, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'add widget with smoke'])
+  const checkBase = execFileSync('git', ['-C', repoChecks, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  fs.writeFileSync(path.join(repoChecks, 'widget.mjs'), 'export const ready = true\n// changed\n')
+  execFileSync('git', ['-C', repoChecks, 'add', '-A'])
+  execFileSync('git', ['-C', repoChecks, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'verify widget'])
+  const programService = mkService('fake-gpt')
+  const programTask = { workspace: { worktree: repoChecks, baseCommit: checkBase }, result: { changedFiles: ['widget.mjs'] }, brief: {} }
+  const programPass = await programService._programmaticReview(programTask)
+  check('程序化验收运行改动 mjs 检查及匹配 smoke 并通过', programPass.ok && programPass.output.includes('node --check') && programPass.output.includes('smoke-widget.mjs') && programPass.output.includes('widget smoke passed') && programPass.commits.includes('verify widget'), JSON.stringify(programPass))
+  fs.writeFileSync(path.join(repoChecks, 'widget.mjs'), 'export const ready = {\n')
+  execFileSync('git', ['-C', repoChecks, 'add', '-A'])
+  execFileSync('git', ['-C', repoChecks, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'break widget syntax'])
+  const programFail = await programService._programmaticReview(programTask)
+  check('程序化验收以 node --check 真实失败退出码拒绝', !programFail.ok && /node --check widget\.mjs exit=/.test(programFail.summary) && programFail.output.includes('SyntaxError'), JSON.stringify(programFail))
+  const explicitTask = { ...programTask, brief: { testCommand: 'node scripts/smoke-widget.mjs' } }
+  const explicitResult = await programService._programmaticReview(explicitTask)
+  check('brief 可明确指定 smoke 测试命令', explicitResult.output.includes('node scripts/smoke-widget.mjs') && explicitResult.output.includes('widget smoke passed'), JSON.stringify(explicitResult))
+
+  const repoJsonTolerance = mkRepo('repo-json-tolerance')
+  const jsonService = new SubagentService({
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false } },
+    dataDir,
+    env,
+    logger: { error() {} },
+  })
+  const jsonTask = await jsonService.dispatch('u-json', { goal: '自动验收 JSON 容错测试', workdir: repoJsonTolerance, waitSeconds: 15 })
+  check('JSON fenced 输出加说明文字可容错解析并通过', jsonTask.status === 'completed' && jsonTask.review?.verdict === 'pass' && jsonTask.autoReview?.ok === true, JSON.stringify({ review: jsonTask.review, autoReview: jsonTask.autoReview }))
   autoService._notify('u3', ad)
   check('同一终态通知不重复写入', delivered.length === 1 && sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 }).length === 1)
 
@@ -405,7 +445,7 @@ process.stdin.on('end', () => {
     logger: { error() {} },
   })
   const rt = await retryService.dispatch('u5', { goal: '自动验收重试测试', workdir: repoRetry, waitSeconds: 15 })
-  check('自动验收首次失败重试一次后通过', rt.status === 'completed' && rt.review?.verdict === 'pass' && rt.autoReview?.ok === true && rt.autoReview?.attempts === 2, JSON.stringify({ review: rt.review, autoReview: rt.autoReview }))
+  check('JSON 解析失败重试一次后恢复并通过（需人工复核仅在两次失败时标记）', rt.status === 'completed' && rt.review?.verdict === 'pass' && rt.autoReview?.ok === true && rt.autoReview?.attempts === 2, JSON.stringify({ review: rt.review, autoReview: rt.autoReview }))
   check('验收重试写入日志', (retryService.status('u5', rt.taskId).log || []).some((e) => e.type === 'auto_review_retry' && e.attempt === 1))
 
   const repoFail = mkRepo('repo-review-fail')
