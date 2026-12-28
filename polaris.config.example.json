@@ -77,8 +77,16 @@
     "imageGeneration": {
       "provider": "aliyun",
       "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
-      "model": "qwen-image-3.0",
-      "apiKeyEnv": "POLARIS_IMAGE_GEN_KEY"
+      "model": "qwen-image-3.0-pro",
+      "apiKeyEnv": "POLARIS_IMAGE_GEN_KEY",
+      "fallbacks": [
+        {
+          "provider": "openai",
+          "baseUrl": "https://<openai-compatible-endpoint>/v1",
+          "model": "gpt-image-2.6",
+          "apiKeyEnv": "POLARIS_IMAGE_GEN_FALLBACK_KEY"
+        }
+      ]
     },
     "videoGeneration": {
       "provider": "aliyun",

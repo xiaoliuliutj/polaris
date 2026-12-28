@@ -384,7 +384,7 @@ export class ToolRegistry {
           kind: 'image',
           mode: imageBuffer ? 'edit' : 'generate',
           model: result.model,
-          note: '图片已生成并直接发给用户（会话里会出现图片消息），不需要再调用 file.write。',
+          note: `${result.fallback ? `主模型不可用，已降级到备用模型 ${result.model}。` : ''}图片已生成并直接发给用户（会话里会出现图片消息），不需要再调用 file.write。`,
         }
       },
       { ownerOnly: true },
