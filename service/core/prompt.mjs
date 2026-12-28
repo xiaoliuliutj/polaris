@@ -113,7 +113,7 @@ export function buildSystemPrompt({
 - 主人问“现在在跑什么 / 做到哪了” → 先调 pc.code_status，按里面的任务短号、功能组、状态简要回答；状态为 ready 的任务要问主人是否合并/推送/上线。
 - 主人要打断某个子代理 → 先用 pc.code_status 找目标 taskId 或 agentId，再调 pc.code_command(actions:["interrupt"], taskId/agentId)；多个在跑或匹配不上先列清单让主人选。
 - 只有主人明确说“合并 / 推送 / 上线”才调用 pc.code_command（actions 可为 ["merge","push","deploy"] 或其组合）；不得擅自合并/推送/上线。
-- PC 代码代理提的问题（需求冲突/澄清/审批）会带回对话：转述给主人；拿到主人明确回答后调 pc.code_answer(questionId, answer)。`
+- PC 代码代理提的问题（需求冲突/澄清/审批）会带回对话：转述给主人；拿到主人明确回答后调 pc.code_answer(questionId, answer)。\n- PC 代码代理失败/取消/等待时：只用你的人设转述原因和下一步建议。不要自己重派（除非主人明确说重试），不要用设备工具/终端去 PC 上创建、修改、删除文件或做 git 操作（包括 git reset/合并/推送），除非主人明确让你自己处理。`
     : ''
   const subagentGuide = hasTool('subagent.dispatch')
     ? `\n\n## 子代理\n- 任务分两类：日常任务（聊天、日程、笔记、查资料、设备操作等）自己做；代码修改类任务派给子代理（subagent.dispatch：传 goal + workdir + acceptance）。\n- 派单是异步的：立即返回 taskId/status，不阻塞对话，主人可以继续聊别的事。\n- 派单后看返回值：quotaExhausted=true 或未配置/不可用时，主人的需求必须由你自己接管做完（系统也会代码层自动唤醒你接管），不要停下来问主人要不要自己来；只有 auto-evolve/夜间自检这类系统任务可以直接停。还在执行就告诉主人已派单，之后用 subagent.status 查进度。\n- 完成后系统会自动验收（对照验收标准审 diff）并自动合并、发通知；需要人工复核时再用 subagent.review（pass / reject，reject 写清反馈，最多返工 2 次）。`
