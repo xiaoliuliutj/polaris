@@ -66,6 +66,9 @@ try {
 } catch {}
 
 const startedAt = Date.now()
+let releaseManifest = null
+try { releaseManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8')) } catch {}
+const releaseInfo = { commit: releaseManifest?.gitCommit || null, builtAt: releaseManifest?.builtAt || null }
 const auth = new AuthStore(DATA)
 const sessions = new SessionStore(DATA)
 const memory = new MemoryStore(DATA)
@@ -131,7 +134,7 @@ try { selfUpdate.reconcileOnBoot() } catch {}
 const localWorkspace = config.localExec.workspace
   ? path.resolve(config._root, config.localExec.workspace)
   : selfPaths.workspace
-const localExec = config.localExec.enabled
+const localExec = config.localExec.enabled && !config.code?.enabled
   ? new LocalExecutor({
       workspace: localWorkspace,
       limits: config.limits,
@@ -157,6 +160,7 @@ const devices = new DeviceManager({
   localExec,
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
+codeBridge.devices = devices
 const tools = new ToolRegistry({
   devices,
   memory,
@@ -169,6 +173,7 @@ const tools = new ToolRegistry({
   cronStore,
   approvals,
   subagent,
+  codeBridge,
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
 refreshUserToolSchemas(DATA)
@@ -212,8 +217,10 @@ const subagentAutopilot = new SubagentAutopilot({
   config,
   dataDir: DATA,
   subagent,
+  codeBridge,
   getConversation: () => conversation,
 })
+tools.setAutopilot(subagentAutopilot)
 subagent.setTerminalHandler((userId, task) => subagentAutopilot.onTerminal(userId, task))
 codeBridge.setOnTaskResult((userId, task, card) => subagentAutopilot.onCodeTaskResult?.(userId, task, card))
 const handleDeviceEvent = createDeviceEventHandler({
@@ -286,6 +293,7 @@ const v1 = createV1Handler({
 
 const handler = createHttpHandler({
   config,
+  releaseInfo,
   dataDir: DATA,
   webDir: path.join(ROOT, 'web'),
   runtime,

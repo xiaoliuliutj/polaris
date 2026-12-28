@@ -15,6 +15,7 @@ import path from 'node:path'
 import { userDir } from './paths.mjs'
 import { readJson, writeJson } from './json-store.mjs'
 import { zonedParts, zonedToInstant } from './tz.mjs'
+import { readAutoEvolveToggle } from './auto-evolve-toggle.mjs'
 
 const AUTO_EVOLVE_STATE_FILE = 'workspace/auto-evolve-state.json'
 const AUTOPILOT_STATE_FILE = 'workspace/subagent-autopilot-state.json'
@@ -48,11 +49,12 @@ function needsWake(task) {
 }
 
 export class SubagentAutopilot {
-  constructor({ config, dataDir, subagent, getConversation, logger = console }) {
+  constructor({ config, dataDir, subagent, getConversation, codeBridge = null, logger = console }) {
     this.config = config
     this.dataDir = dataDir
     this.subagent = subagent
     this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
+    this.codeBridge = codeBridge
     this.logger = logger
     this.timers = new Map()
   }
@@ -99,8 +101,10 @@ export class SubagentAutopilot {
       return fs.readdirSync(path.join(this.dataDir, 'users'), { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
-        // 只对参与 auto-evolve 的用户（存在 auto-evolve 状态文件）自动派单
-        .filter((userId) => fs.existsSync(this._stateFile(userId, AUTO_EVOLVE_STATE_FILE)))
+        // code 通道：只对打开 auto-evolve 开关的用户派单；旧云端子代理路径沿用“存在状态文件”的判断
+        .filter((userId) => (this.codeBridge?.enabled
+          ? readAutoEvolveToggle(this.dataDir, userId).enabled === true
+          : fs.existsSync(this._stateFile(userId, AUTO_EVOLVE_STATE_FILE))))
     } catch {
       return []
     }
@@ -242,6 +246,7 @@ export class SubagentAutopilot {
    * 条件：当天状态未标额度耗尽；自检阶段已结束（复用 dispatch 的阶段闸门）；没有在跑/排队的 auto-evolve。
    */
   async _chainNext(userId) {
+    if (this.codeBridge?.enabled && !readAutoEvolveToggle(this.dataDir, userId).enabled) return { action: 'disabled' }
     const today = this._today()
     let state = this.readAutoEvolveState(userId)
     if (state.date !== today) {
@@ -274,21 +279,36 @@ export class SubagentAutopilot {
       return { action: 'deferred', reason: gate.reason }
     }
 
-    // 避免重复派单：已有排队/运行中的 auto-evolve 任务就等它
-    const list = this.subagent.list(userId, { limit: 20 }) || []
-    if (list.some((t) => this.isAutoEvolveTask(t) && ['queued', 'running'].includes(t.status))) {
-      return { action: 'busy' }
-    }
+    let res = null
+    if (this.codeBridge?.enabled) {
+      // code 通道：已有未结束（排队/运行/待指令）的 auto-evolve 任务就等它，不叠加派单
+      const st = this.codeBridge.status(userId)
+      if ((st.activeTasks || []).some((t) => t.source === 'auto-evolve')) return { action: 'busy' }
+      if (!this.codeBridge.online(userId)) return { action: 'offline' }
+      const r = this.codeBridge.requestTask(userId, {
+        kind: 'change',
+        requirement: AUTO_EVOLVE_GOAL,
+        context: AUTO_EVOLVE_CONTEXT + '\n验收标准：' + AUTO_EVOLVE_ACCEPTANCE.join('；'),
+        source: 'auto-evolve',
+      })
+      res = r.taskId ? { taskId: r.taskId, status: 'queued' } : null
+    } else {
+      // 避免重复派单：已有排队/运行中的 auto-evolve 任务就等它
+      const list = this.subagent.list(userId, { limit: 20 }) || []
+      if (list.some((t) => this.isAutoEvolveTask(t) && ['queued', 'running'].includes(t.status))) {
+        return { action: 'busy' }
+      }
 
-    const res = await this.subagent.dispatch(userId, {
-      goal: AUTO_EVOLVE_GOAL,
-      workdir: '/opt/polaris/src',
-      acceptance: AUTO_EVOLVE_ACCEPTANCE,
-      context: AUTO_EVOLVE_CONTEXT,
-      profile: 'auto-evolve',
-      origin: 'auto-evolve',
-      waitSeconds: 0,
-    })
+      res = await this.subagent.dispatch(userId, {
+        goal: AUTO_EVOLVE_GOAL,
+        workdir: '/opt/polaris/src',
+        acceptance: AUTO_EVOLVE_ACCEPTANCE,
+        context: AUTO_EVOLVE_CONTEXT,
+        profile: 'auto-evolve',
+        origin: 'auto-evolve',
+        waitSeconds: 0,
+      })
+    }
     if (!res) return { action: 'skipped' }
     if (res.quotaExhausted) {
       this._markQuotaExhausted(userId, { taskId: res.taskId || 'unknown' })
@@ -389,6 +409,47 @@ export class SubagentAutopilot {
       this.logger?.error?.('[subagent-autopilot] wake error', err?.message || err)
       return { action: 'wake-error' }
     }
+  }
+
+  /** PC 代码代理任务结果回调（code 通道的 auto-evolve 续派/停机） */
+  async onCodeTaskResult(userId, task, card = {}) {
+    if (!this.codeBridge?.enabled) return { action: 'disabled' }
+    const isAuto = task?.source === 'auto-evolve' || task?.origin === 'auto-evolve'
+    if (!isAuto) return { action: 'ignored' }
+    const errText = [card?.error, card?.summary, task?.error?.message, task?.error].filter(Boolean).join(' ')
+    if (card?.errorKind === 'quota' || /quota_exhausted|额度耗尽|预扣费额度失败|\b403\b/i.test(errText)) {
+      this._markQuotaExhausted(userId, { taskId: task.taskId })
+      return { action: 'quota-exhausted' }
+    }
+    const today = this._today()
+    const intervalMin = this.intervalMinutes()
+    const status = String(card?.status || task?.status || '')
+    const ok = ['ready', 'done', 'merged', 'pushed', 'deployed', 'answered'].includes(status)
+    this.writeAutoEvolveState(userId, {
+      date: today,
+      status: ok ? 'ready' : 'failed',
+      lastTaskId: task.taskId,
+      nextEvolveAt: intervalMin > 0 ? new Date(Date.now() + intervalMin * 60000).toISOString() : null,
+      note: ok ? 'auto-evolve 任务已就绪/完成，等主人指令合并' : 'auto-evolve 任务未成功，按规定继续',
+    })
+    this._scheduleChain(userId, Math.max(1000, intervalMin * 60000))
+    return { action: ok ? 'scheduled' : 'failed-scheduled' }
+  }
+
+  /** 开关打开时立即检查是否该派单（owner 工具调用） */
+  kick(userId) {
+    return this._chainNext(userId)
+  }
+
+  /** 开关切换：关闭时清掉该用户待触发的续派定时器 */
+  onToggle(userId, enabled) {
+    if (!enabled) {
+      const timer = this.timers.get(userId)
+      if (timer) clearTimeout(timer)
+      this.timers.delete(userId)
+      return { action: 'disabled' }
+    }
+    return this.kick(userId)
   }
 }
 

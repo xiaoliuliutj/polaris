@@ -83,6 +83,14 @@ export function buildRelease({ source, out, log = null } = {}) {
     throw new Error('release 预检失败：\n' + detail)
   }
 
+  // 版本可追溯：记录构建来源 commit 与是否 dirty（没有 .git 时为 null）
+  let gitCommit = null
+  let gitDirty = false
+  try {
+    gitCommit = execFileSync('git', ['-C', sourceDir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || null
+    gitDirty = !!execFileSync('git', ['-C', sourceDir, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch {}
+
   const tree = computeTreeHash(outDir)
   const manifest = {
     component: 'service',
@@ -90,6 +98,8 @@ export function buildRelease({ source, out, log = null } = {}) {
     releaseId: `service-${pkg.version}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
     builtAt: new Date().toISOString(),
     node: pkg.engines?.node || '>=22',
+    gitCommit,
+    gitDirty,
     treeHash: tree.hash,
     files: COPY.filter((rel) => fs.existsSync(path.join(sourceDir, rel))),
   }

@@ -28,6 +28,7 @@ import { formatScheduleLine, formatDateTime, formatAdvance } from './schedule-st
 import { normalizeSchedule } from './cron-store.mjs'
 import { parseLocalDateTime } from './tz.mjs'
 import { isOwnerOrMaintainer } from './tool-definition.mjs'
+import { readAutoEvolveToggle, setAutoEvolveToggle } from './auto-evolve-toggle.mjs'
 import {
   listUserToolManifests,
   findUserTool,
@@ -173,7 +174,7 @@ const DEVICE_TOOL_TIMEOUTS = {
 }
 
 export class ToolRegistry {
-  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null, approvals = null, emit = null, subagent = null }) {
+  constructor({ devices, memory, files, config, selfUpdate = null, localExec = null, dataDir = null, scheduleStore = null, cronStore = null, approvals = null, emit = null, subagent = null, codeBridge = null, autopilot = null }) {
     this.devices = devices
     this.memory = memory
     this.files = files
@@ -181,6 +182,8 @@ export class ToolRegistry {
     this.selfUpdate = selfUpdate
     this.localExec = localExec
     this.subagent = subagent
+    this.codeBridge = codeBridge
+    this.autopilot = autopilot
     this.dataDir = dataDir || config?._dataDir || ''
     this.scheduleStore = scheduleStore
     this.cronStore = cronStore
@@ -200,7 +203,13 @@ export class ToolRegistry {
     this._registerAdminTools()
     this._registerMetaTools()
     this._registerExtendedTools()
-    this._registerSubagentTools()
+    this._registerAutoEvolveTool()
+    if (this.config?.code?.enabled && this.codeBridge) this._registerCodeTools()
+    else this._registerSubagentTools()
+  }
+
+  setAutopilot(autopilot) {
+    this.autopilot = autopilot || null
   }
 
   /** 由 service/index.mjs 注入：当前活跃回合数（restart 工具等回合结束再真正重启） */
@@ -272,9 +281,13 @@ export class ToolRegistry {
         expectedHash: { type: 'string', description: '可选：乐观锁，self.read 返回的 sha256' },
       },
       ['path', 'content'],
-      async (args, ctx) => su.write({ path: args.path, content: args.content, expectedHash: args.expectedHash, by: ctx.userId || null }),
+      async (args, ctx) => {
+        if (this.config?.code?.enabled) throw makeError(ERROR_CODES.TOOL_DENIED, '已启用 PC 代码执行面：云端不再手改源码（self.write 已停用）')
+        return su.write({ path: args.path, content: args.content, expectedHash: args.expectedHash, by: ctx.userId || null })
+      },
       { approval: true, ownerOnly: true },
     )
+    if (this.config?.code?.enabled) this.local.delete('self.write')
     add(
       'self.update',
       '让北极星自更新生效：action=deploy（默认；mode=local 用当前项目源码重建 release，mode=git 从 git 拉取 ref）或 action=rollback（回滚上一版）。'
@@ -287,7 +300,7 @@ export class ToolRegistry {
       [],
       async (args, ctx) => su.requestUpdate({
         action: args.action || 'deploy',
-        mode: args.mode || 'local',
+        mode: this.config?.code?.enabled ? 'git' : (args.mode || 'local'),
         ref: args.ref || '',
         runId: ctx.runId || null,
         by: ctx.userId || null,
@@ -1744,6 +1757,84 @@ export class ToolRegistry {
         }
       } catch (err) { throw fail(err) }
     })
+  }
+
+  /** auto-evolve 自动演进开关（owner）：持久化在 workspace/auto-evolve-config.json，立即生效 */
+  _registerAutoEvolveTool() {
+    this.local.set('auto_evolve', {
+      name: 'auto_evolve',
+      description: '开关 auto-evolve 自动演进（代码层按 ROADMAP 每天自动挑一步小改进，生成任务走 PC 代码代理）。action：status=查看开关状态；on=打开（立即检查是否该派单）；off=关闭（不再派新单）。仅 owner 可用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'on', 'off'], description: '默认 status' },
+        },
+        required: [],
+        additionalProperties: true,
+      },
+      exec: 'local',
+      ownerOnly: true,
+      handler: async (args, ctx) => {
+        const action = String(args?.action || 'status').toLowerCase()
+        if (!ctx.userId) throw makeError(ERROR_CODES.AUTH_UNAUTHENTICATED, '缺少用户上下文')
+        let kick = null
+        if (action === 'on') {
+          setAutoEvolveToggle(this.dataDir, ctx.userId, true)
+          try { kick = await this.autopilot?.kick?.(ctx.userId) } catch (err) { kick = { error: String(err?.message || err) } }
+        } else if (action === 'off') {
+          setAutoEvolveToggle(this.dataDir, ctx.userId, false)
+          try { this.autopilot?.onToggle?.(ctx.userId, false) } catch {}
+        }
+        const t = readAutoEvolveToggle(this.dataDir, ctx.userId)
+        return { enabled: t.enabled, updatedAt: t.updatedAt, codeChannel: !!this.config?.code?.enabled, kick }
+      },
+    })
+  }
+
+  /** PC 代码代理工具（docs/PC-CODE-WORKER-DESIGN.md §2.4）：主会话只转发原始需求/指令 */
+  _registerCodeTools() {
+    const cb = this.codeBridge
+    if (!cb) return
+    const fail = (err) => makeError(ERROR_CODES.TOOL_EXEC_FAILED, err?.message || String(err))
+    const add = (name, description, properties, required, handler, extra = {}) => {
+      this.local.set(name, {
+        name,
+        description,
+        inputSchema: { type: 'object', properties, required, additionalProperties: true },
+        exec: 'local',
+        handler,
+        ...extra,
+      })
+    }
+
+    add('pc.code_task', '把主人的代码修改 / 代码查询 / 电脑操作需求转发给 PC 代码代理（原文转发，不要自己整理成结构化任务书）。日常聊天、日程、提醒不要调用。派单是异步的：立即返回 taskId，完成后结果会由系统带回对话。', {
+      kind: { type: 'string', enum: ['change', 'query', 'computer'], description: 'change=代码修改；query=只读代码查询（某功能现在怎么实现的）；computer=操作电脑桌面' },
+      text: { type: 'string', description: '主人的原始需求原文（尽量保留原话）' },
+      context: { type: 'string', description: '可选：相关对话上下文/账本引用' },
+    }, ['kind', 'text'], async (args, ctx) => {
+      try { return JSON.stringify(cb.requestTask(ctx.userId, { kind: args.kind || 'change', requirement: args.text, context: args.context || '', source: 'manual' }), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('pc.code_command', '向 PC 代码代理发指令。actions 只能是：interrupt(打断运行中的子代理)、cancel(取消任务)、merge(合并到本地 main)、push(推送到 origin main)、deploy(上线)。merge/push/deploy 必须主人明确说出才可以调用，不得擅自调用；主人说“合并推送上线”可传 ["merge","push","deploy"]，只说一部分就只传那部分。打断前先用 pc.code_status 找到目标 taskId/agentId；多个在跑或对不上先问主人。', {
+      actions: { type: 'array', description: '动作数组：interrupt / cancel / merge / push / deploy 的组合' },
+      taskId: { type: 'string', description: '目标任务 ID（可选）' },
+      agentId: { type: 'string', description: '目标功能组/子代理 ID（可选）' },
+      epicId: { type: 'string', description: '目标 Epic ID（可选）' },
+      note: { type: 'string', description: '备注（可选）' },
+    }, ['actions'], async (args, ctx) => {
+      try { return JSON.stringify(cb.command(ctx.userId, { actions: args.actions, taskId: args.taskId || null, agentId: args.agentId || null, epicId: args.epicId || null, note: args.note || '' }), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('pc.code_answer', '回复 PC 代码代理提出的问题（需求冲突 / 澄清 / 审批）。只有主人给出明确回答后才调用，answer 写主人的决定原文。', {
+      questionId: { type: 'string', description: '问题编号' },
+      answer: { type: 'string', description: '主人的回答/决定' },
+    }, ['questionId', 'answer'], async (args, ctx) => {
+      try { return JSON.stringify(cb.answer(ctx.userId, { questionId: args.questionId, answer: args.answer }), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
+
+    add('pc.code_status', '查看 PC 代码代理状态：是否在线、运行中/排队中/待指令的任务与子代理、待主人回答的问题、最近结果、已部署 commit。主人问“在跑什么/做到哪了”或要打断前调用。', {}, [], async (_args, ctx) => {
+      try { return JSON.stringify(cb.status(ctx.userId), null, 2) } catch (err) { throw fail(err) }
+    }, { ownerOnly: true })
   }
 
   /** 子代理管理（方向五）：代码修改类任务派给子代理（云端 OpenAI 兼容模型） */
