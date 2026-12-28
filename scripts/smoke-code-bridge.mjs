@@ -1,0 +1,143 @@
+/**
+ * 云端代码控制面（CodeBridge）冒烟：不启动服务、不连设备。
+ * 覆盖：
+ *   1) 主会话 pc.code_task → 离线入 outbox；设备 hello（code.v1）后补发；原始需求原样透传
+ *   2) code.task.event / code.task.result → 云端投影 + 账本 + 唤醒主会话（ready 必须问是否合并/推送/上线）+ 去重
+ *   3) code.task.question → 待回答；pc.code_answer → code.answer 下发；重复回答幂等
+ *   4) pc.code_command merge/push/deploy → 下发 merge/push；PC 报 push ok → 云端触发 self.update git 部署 → 唤醒上线结果
+ *   5) pc.code_command interrupt → 下发；command.result 回报
+ *   6) code.heartbeat → 状态投影 + heartbeat.ack
+ *   7) pc.code_status 返回活动任务/问题/最近结果
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { CodeBridge } from '../service/core/code-bridge.mjs'
+import { EventHub } from '../service/core/events.mjs'
+import { CODE_CAP } from '../packages/shared/protocol.mjs'
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-codebridge-'))
+const dataDir = path.join(tmp, 'data')
+fs.mkdirSync(dataDir, { recursive: true })
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail = '') {
+  if (ok) { passed++; console.log(`✅ ${name}`) }
+  else { failed++; console.log(`❌ ${name} ${detail}`) }
+}
+
+const userId = 'u_owner'
+const events = new EventHub()
+const emitted = []
+events.on(userId, (ev) => emitted.push(ev))
+
+const sentToPc = []
+let deviceOnline = false
+const fakeDevice = {
+  id: 'dev_1', userId, online: true, caps: ['echo', CODE_CAP],
+  ws: { send(text) { sentToPc.push(JSON.parse(text)) } },
+}
+const devices = { devices: new Map() }
+const wakes = []
+const fakeConversation = {
+  runTurn(input) { wakes.push(input); return Promise.resolve({ ok: true }) },
+}
+const selfUpdateCalls = []
+const selfUpdate = {
+  async requestUpdate(req) {
+    selfUpdateCalls.push(req)
+    return { ok: true, current: 'rel_test', commit: 'abc1234' }
+  },
+}
+const sessionStore = { getCurrentId: () => 'default' }
+
+const cb = new CodeBridge({
+  config: { code: { enabled: true, wakeMain: true, deployRef: 'main' } },
+  dataDir,
+  events,
+  sessionStore,
+  getConversation: () => fakeConversation,
+  devices,
+  selfUpdate,
+  log: { error: (...a) => console.error('[cb]', ...a) },
+})
+
+// 1) 离线派单 → outbox → 设备上线补发
+const r1 = cb.requestTask(userId, { kind: 'change', requirement: '把首页标题改成 北极星', context: '上下文X' })
+check('离线派单返回 queued 且 pcOnline=false', r1.status === 'queued' && r1.sent === false && r1.pcOnline === false, JSON.stringify(r1))
+check('离线派单进入 outbox', (cb._load(userId).outbox || []).length === 1)
+
+devices.devices.set('dev_1', fakeDevice)
+cb.onDeviceHello(userId, 'dev_1', ['echo', CODE_CAP])
+const reqMsg = sentToPc.find((m) => m.type === 'code.task.request')
+check('设备 hello 后补发 code.task.request', !!reqMsg && reqMsg.payload.taskId === r1.taskId)
+check('原始需求原样透传', reqMsg?.payload?.requirement === '把首页标题改成 北极星' && reqMsg?.payload?.context === '上下文X')
+check('设备 hello 后请求快照', sentToPc.some((m) => m.type === 'code.snapshot.request'))
+
+// 2) 事件 + 结果 → 投影/账本/唤醒
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.event', payload: { taskId: r1.taskId, agentId: 'web', seq: 2, event: 'status', data: { status: 'running', step: 'dev' } } } })
+let t = cb._load(userId).tasks[r1.taskId]
+check('task.event 更新状态与时间线', t.status === 'running' && t.agentId === 'web' && t.timeline.length >= 2)
+
+const card = { taskId: r1.taskId, kind: 'change', status: 'ready', summary: '已改标题', commit: 'deadbeef', branch: 'work/web', tests: [{ name: 'smoke', status: 'pass' }], filesChanged: ['web/index.html'] }
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.result', payload: { taskId: r1.taskId, resultCard: card } } })
+t = cb._load(userId).tasks[r1.taskId]
+check('task.result 写回结果卡', t.status === 'ready' && t.resultCard.commit === 'deadbeef' && t.commit === 'deadbeef')
+check('task.result 进账本', cb._load(userId).ledger.some((x) => x.taskId === r1.taskId && x.status === 'ready'))
+check('ready 唤醒主会话', wakes.length === 1 && /是否要合并\/推送\/上线/.test(wakes[0].text) && /已改标题/.test(wakes[0].text), JSON.stringify(wakes.map((w) => w.text.slice(0, 80))))
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.result', payload: { taskId: r1.taskId, resultCard: card } } })
+check('重复 result 不重复唤醒', wakes.length === 1)
+check('pc.code_status 列出 ready 任务', cb.status(userId).activeTasks.some((x) => x.taskId === r1.taskId && x.status === 'ready'))
+
+// 3) 问题 / 回答
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.question', payload: { questionId: 'q1', taskId: r1.taskId, kind: 'requirement_conflict', question: '参数 maxConcurrent 取 2 还是 4？', options: ['2', '4'] } } })
+check('question 存储并置任务 waiting_user', cb._load(userId).questions.q1?.status === 'pending' && cb._load(userId).tasks[r1.taskId].status === 'waiting_user')
+check('question 唤醒主会话提问', wakes.length === 2 && /需要主人拍板/.test(wakes[1].text) && /q1/.test(wakes[1].text))
+const a1 = cb.answer(userId, { questionId: 'q1', answer: '取 4' })
+check('pc.code_answer 下发 code.answer', a1.ok && a1.sent && sentToPc.some((m) => m.type === 'code.answer' && m.payload.answer === '取 4' && m.payload.questionId === 'q1'))
+check('question 标记 answered', cb._load(userId).questions.q1.status === 'answered' && cb._load(userId).questions.q1.answer === '取 4')
+
+// 4) 合并/推送/上线
+const c1 = cb.command(userId, { taskId: r1.taskId, actions: ['merge', 'push', 'deploy'], note: '合并推送上线' })
+const cmdMsg = sentToPc.find((m) => m.type === 'code.command' && m.payload.commandId === c1.commandId)
+check('command 只下发 merge/push 给 PC（deploy 云端执行）', cmdMsg && JSON.stringify(cmdMsg.payload.actions) === JSON.stringify(['merge', 'push']))
+check('deploy 未提前触发', selfUpdateCalls.length === 0)
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: c1.commandId, ok: true, data: { commit: 'deadbeef', actions: [{ action: 'merge', ok: true }, { action: 'push', ok: true }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('push 成功后云端触发 self.update mode=git', selfUpdateCalls.length === 1 && selfUpdateCalls[0].mode === 'git' && selfUpdateCalls[0].ref === 'main', JSON.stringify(selfUpdateCalls))
+check('上线完成唤醒主会话', wakes.some((w) => /代码上线完成/.test(w.text) && /abc1234/.test(w.text)))
+const st = cb.status(userId)
+check('deployedCommit 更新', st.deployedCommit === 'abc1234')
+
+// 5) 打断
+const r2 = cb.requestTask(userId, { kind: 'change', requirement: '第二个需求' })
+const c2 = cb.command(userId, { agentId: 'web', actions: ['interrupt'] })
+const intMsg = sentToPc.find((m) => m.type === 'code.command' && m.payload.commandId === c2.commandId)
+check('interrupt 指令下发', intMsg && intMsg.payload.agentId === 'web' && intMsg.payload.actions[0] === 'interrupt')
+const wBefore = wakes.length
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: c2.commandId, ok: false, error: 'not_running' } } })
+check('command.result 失败回报并唤醒主会话', wakes.length === wBefore + 1 && /指令失败/.test(wakes[wakes.length - 1].text))
+
+// 6) 心跳
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.heartbeat', payload: { repoHead: 'aaa', originMain: 'bbb', dirty: false, activeCodex: 2, queueLen: 1, managerStatus: 'ok', computerUseStatus: 'idle', version: '0.3.1' } } })
+check('heartbeat 投影', cb._load(userId).heartbeat.activeCodex === 2 && cb.status(userId).heartbeat.queueLen === 1)
+check('heartbeat.ack 回发 deployedCommit', sentToPc.some((m) => m.type === 'code.heartbeat.ack'))
+
+// 只 deploy 指令
+const c3 = cb.command(userId, { actions: ['deploy'] })
+await new Promise((r) => setTimeout(r, 20))
+check('仅 deploy 指令直接触发云端部署', c3.deployQueued === true && selfUpdateCalls.length === 2)
+
+// 未知动作
+let bad = false
+try { cb.command(userId, { actions: ['rm-rf'] }) } catch { bad = true }
+check('非法动作被拒绝', bad)
+
+// 快照
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.snapshot', payload: { agents: { web: { agentId: 'web', topic: 'web', status: 'idle' } }, tasks: { ct_x: { kind: 'change', status: 'ready', agentId: 'web' } } } } })
+check('snapshot 更新 agents/tasks', cb.status(userId).agents.some((a) => a.agentId === 'web') && !!cb._load(userId).tasks.ct_x)
+
+console.log(`\n${failed ? '❌' : '✅'} smoke-code-bridge: ${passed} passed, ${failed} failed`)
+try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+process.exit(failed ? 1 : 0)

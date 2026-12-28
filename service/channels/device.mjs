@@ -11,7 +11,7 @@ import { PROTOCOL_VERSION, MSG } from '../../packages/shared/protocol.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent = null }) {
+export function attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent = null, onCodeMessage = null, onCodeHello = null }) {
   let authed = false
   let deviceId = null
   let userId = null

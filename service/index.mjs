@@ -31,6 +31,7 @@ import { TaskStore } from './core/task-store.mjs'
 import { TaskService } from './core/tasks.mjs'
 import { SubagentService } from './core/subagent.mjs'
 import { SubagentAutopilot } from './core/subagent-autopilot.mjs'
+import { CodeBridge } from './core/code-bridge.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
@@ -141,6 +142,16 @@ const localExec = config.localExec.enabled
     })
   : null
 console.log(`[tianshu] local-exec ${localExec ? `workspace=${localExec.workspace}` : 'disabled'}`)
+const codeBridge = new CodeBridge({
+  config,
+  dataDir: DATA,
+  events,
+  deliveryStore,
+  sessionStore: sessions,
+  getConversation: () => conversation,
+  devices: null,
+  selfUpdate,
+})
 const devices = new DeviceManager({
   locks,
   localExec,
@@ -204,6 +215,7 @@ const subagentAutopilot = new SubagentAutopilot({
   getConversation: () => conversation,
 })
 subagent.setTerminalHandler((userId, task) => subagentAutopilot.onTerminal(userId, task))
+codeBridge.setOnTaskResult((userId, task, card) => subagentAutopilot.onCodeTaskResult?.(userId, task, card))
 const handleDeviceEvent = createDeviceEventHandler({
   ledgerStore,
   deliveryStore,
@@ -307,7 +319,7 @@ attachWebSocket(server, { path: '/ws' }, (conn, req) => {
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
-  attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent: handleDeviceEvent })
+  attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent: handleDeviceEvent, onCodeMessage: (x) => codeBridge.handleDeviceMessage(x), onCodeHello: (x) => codeBridge.onDeviceHello(x.userId, x.deviceId, x.caps) })
 })
 
 server.listen(config.server.port, config.server.host, () => {
