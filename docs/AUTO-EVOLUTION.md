@@ -24,7 +24,7 @@
 2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
 3. **按路线图推进**：每轮先读 `docs/ROADMAP.md`，再对照 `docs/IMPLEMENTATION.md` 和代码核实状态；先选优先级最高的「进行中」工作包的下一条未勾选步骤，若没有进行中工作包则选优先级最高的「待办」工作包的第一条未勾选步骤。只做这一步，不跨步骤、不另挑题；步骤完成且验证通过后才勾选，并同步更新路线图状态及相关文档。若路线图确实没有任何可推进步骤（所有工作包完成或步骤均阻塞并记录原因），才允许从 `IMPLEMENTATION.md` 的真实缺口中挑一个小改进。
 4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里完成所选单一步骤；补/跑相关 smoke；运行 `node --check`；同步更新 `docs/ROADMAP.md`、`docs/IMPLEMENTATION.md` 及其他相关文档；提交信息写清「改了什么、为什么」。遇到外部条件阻塞时不要跳过勾选，记录阻塞原因后转选下一条可推进路线图步骤。
-5. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。
+5. **验收与合并**：自动验收通过后先把子代理分支 rebase 到最新目标分支（通常是 `main`），再在仓库级锁内串行合并；目标分支前进、rebase 或 merge 冲突会记录冲突文件和 git 输出，自动作为返工反馈交给子代理，返工后重新验收并合并。其它可恢复的合并错误也走同一返工队列，最多 2 次，超过上限才标记失败并记录原因。
 6. **部署**：每日汇报前（起床问候晨报前）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
 7. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
 8. **每日汇报**：原本 07:30 的 `auto-evolve-report` 独立汇报已停用，改为并入每天起床问候（`wake-greeting` 晨报）一起发：把昨天合并的改动汇总成 1-3 句（改了啥 + 提交号），没有改动就一句带过。
@@ -76,5 +76,6 @@
 
 - 子代理：`subagent.dispatch / status / review / cancel`；自动验收 + 自动合并 + 完成通知（通知同时写入会话，以 Polaris 口吻）。
 - 子代理沙箱已放开（`danger-full-access`），可在 worktree 里跑 smoke 和 git 子进程。
+- 自动合并按仓库加锁，避免并发任务同时操作同一个目标仓库的 index；合并前自动对齐最新目标分支，冲突会自动返工，不会把一次暂时性合并失败永久卡在 `completed_merge_failed`。
 - 定时任务：`auto-evolve-loop`（每 30 分钟循环派单，额度用尽即停）、`auto-evolve-report`（每天 07:30 汇报）。
 - 状态文件：`workspace/auto-evolve-state.json`（每天 taskId / 状态 / 摘要）。
