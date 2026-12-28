@@ -60,6 +60,7 @@
 
 ### 6.1 实施记录（2026-12-28）
 
+- PDF 生成仅在内容不含中日韩文字时回退 Helvetica；含中日韩文字且找不到可用 CJK 字体时明确报错。实现见 `service/core/file-writers/pdf.mjs`，行为回归见 `scripts/smoke-extended-tools.mjs`。
 - App v1 用量目录读取按错误类型区分：目录缺失表示尚无记录；权限、I/O 或路径类型错误作为 HTTP 500 显式返回。实现见 `service/compat/v1-http.mjs`，行为回归见 `scripts/smoke-app-v1.mjs`。
 - 本项已同步记入 `docs/IMPLEMENTATION.md`、`docs/JARVIS-BASELINE-v1.0.md` 与本设计文档；审计记录见 `docs/CODE-AUDIT-2026-12-28.md`。
 
