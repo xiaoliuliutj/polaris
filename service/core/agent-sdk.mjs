@@ -59,6 +59,9 @@ function buildSdkEnv(config) {
   env.ANTHROPIC_AUTH_TOKEN = key
   if (config.model.baseUrl) env.ANTHROPIC_BASE_URL = config.model.baseUrl
   if (config.model.model) env.ANTHROPIC_MODEL = config.model.model
+  // 禁用 SDK 的后台任务：命令超时后直接结束并返回错误，不再「转后台但不杀进程」。
+  // 否则长时间轮询类命令会留下僵尸后台任务，SDK 单回合等不到 result，整个回合被吊死（2026-12-28 实际事故）。
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1'
   return env
 }
 
@@ -104,6 +107,8 @@ export async function runSdkAgent({
   if (String(activeSessionId || '').startsWith('agent_')) activeSessionId = null
   let fullText = ''
   let sawDelta = false
+  // 已从流式/助手消息收到的文字（write-ahead 兜底：回合被中断/超时时随错误带回，由上层落盘，避免已写好的回复凭空蒸发）
+  let partialText = ''
 
   const schemas = (typeof tools.schemas === 'function' ? tools.schemas({ userId, role }) : []) || []
   const toolNameMap = new Map(
@@ -240,6 +245,7 @@ export async function runSdkAgent({
           runSawDelta = true
           sawDelta = true
           collected += event.delta.text
+          partialText = collected
           emit(userId, 'text.delta', { runId, sessionId, text: event.delta.text })
         }
         continue
@@ -261,6 +267,7 @@ export async function runSdkAgent({
           for (const block of (msg.message?.content || [])) {
             if (block.type === 'text' && block.text) {
               collected += block.text
+              partialText = collected
               for (let i = 0; i < block.text.length; i += 120) {
                 emit(userId, 'text.delta', { runId, sessionId, text: block.text.slice(i, i + 120) })
               }
@@ -332,7 +339,15 @@ export async function runSdkAgent({
   let prompt = String(text || '')
   let latestContext = null
   while (true) {
-    await runOnce(prompt)
+    try {
+      await runOnce(prompt)
+    } catch (err) {
+      // 回合被中断/超时/异常时把已经写好的部分文字带回去，上层可落盘，不让回复陪葬
+      if (partialText && err && typeof err === 'object' && !err.partialText) {
+        try { err.partialText = partialText } catch {}
+      }
+      throw err
+    }
     const next = drainInstructions?.() || []
     if (!next.length) break
     prompt = next.join('\n')

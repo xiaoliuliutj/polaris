@@ -1004,6 +1004,16 @@ export class ConversationService {
           ? 'interrupted'
           : 'failed'
       this.runStore?.finish(userId, runId, runStatus, { error })
+      // write-ahead 兜底：回合中断/超时时把已经写好的回复文字落盘，不让它随失败一起蒸发
+      const partialText = String(err?.partialText || '').trim()
+      if (partialText && !isSilentText(partialText)) {
+        this.sessions.append(userId, sessionId, {
+          type: 'assistant',
+          role: 'assistant',
+          text: partialText,
+          meta: { runId, engine: 'sdk', partial: true, interrupted: true },
+        })
+      }
       this.sessions.append(userId, sessionId, {
         type: 'system',
         role: 'system',
@@ -1207,6 +1217,16 @@ export class ConversationService {
           ? 'interrupted'
           : 'failed'
       this.runStore?.finish(userId, runId, runStatus, { error })
+      // write-ahead 兜底：回合中断/超时时把已经写好的回复文字落盘，不让它随失败一起蒸发
+      const partialText = String(err?.partialText || '').trim()
+      if (partialText && !isSilentText(partialText)) {
+        this.sessions.append(userId, sessionId, {
+          type: 'assistant',
+          role: 'assistant',
+          text: partialText,
+          meta: { runId, engine: 'sdk', partial: true, interrupted: true },
+        })
+      }
       this.sessions.append(userId, sessionId, {
         type: 'system',
         role: 'system',
