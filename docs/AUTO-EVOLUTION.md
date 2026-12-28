@@ -14,7 +14,7 @@
 
 - `docs/JARVIS-BASELINE-v1.0.md`（功能基线）
 - `docs/IMPLEMENTATION.md`（当前实现与缺口清单）
-- `docs/ROADMAP.md`（工作包优先级、真实状态与逐步 checklist；每轮路线图任务的唯一选步依据）
+- `docs/ROADMAP.md`（开发线工作包优先级和旧代码优化线 checklist；每轮选步依据）
 - 本文档（流程、边界、验收）
 - 代码现状（`/opt/polaris/src`，git 历史可看最近改动，避免重复）
 
@@ -22,8 +22,8 @@
 
 1. **夜间自检优先**：当天 `selfcheck-nightly` 的自检派单必须全部结束后，才允许开始 auto-evolve 派单。自检任务以 `origin: "selfcheck"` 派发；auto-evolve 任务使用 `profile: "auto-evolve"`。如果自检状态缺失、日期不是今天、状态不是 `done`，或记录的任务仍处于 queued/running（或其他非终态），派单会返回 `{ deferred: true, reason, hint }`，不会创建/排队任务或消耗并发与额度。显式 `origin: "manual"` 的派单和自检来源不受该闸门限制；省略 origin 时，仍按 profile 判断是否属于受闸门阶段。
 2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
-3. **按路线图推进**：每轮先读 `docs/ROADMAP.md`，再对照 `docs/IMPLEMENTATION.md` 和代码核实状态；先选优先级最高的「进行中」工作包的下一条未勾选步骤，若没有进行中工作包则选优先级最高的「待办」工作包的第一条未勾选步骤。只做这一步，不跨步骤、不另挑题；步骤完成且验证通过后才勾选，并同步更新路线图状态及相关文档。若路线图确实没有任何可推进步骤（所有工作包完成或步骤均阻塞并记录原因），才允许从 `IMPLEMENTATION.md` 的真实缺口中挑一个小改进。
-4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里完成所选单一步骤；补/跑相关 smoke；运行 `node --check`；同步更新 `docs/ROADMAP.md`、`docs/IMPLEMENTATION.md` 及其他相关文档；提交信息写清「改了什么、为什么」。遇到外部条件阻塞时不要跳过勾选，记录阻塞原因后转选下一条可推进路线图步骤。
+3. **两条线交替选步**：每轮先读 `docs/ROADMAP.md`，再对照 `docs/IMPLEMENTATION.md` 和代码核实状态。开发线只按路线图工作包优先级推进：优先选最高优先级「进行中」工作包的下一条未勾选步骤；若没有进行中工作包，选最高优先级「待办」工作包的第一条未勾选步骤。优化线只按审计优先级推进 `docs/ROADMAP.md` 的「旧代码优化线」清单，沿 O1、O2、O3 顺序选最高优先级、未完成且可推进工作包的下一步。两条线按固定交替规则选择：`workspace/auto-evolve-state.json` 记录 `lastSelectedTrack`（`development` 或 `optimization`）；有上次记录时本轮选另一条线，首次运行默认开发线；若轮到的线没有可推进步骤，则选另一条线，不改变该线内部优先级。若两条线都无可推进步骤，本轮不派单，先记录阻塞或完成状态，不从路线图外另挑题。每轮只做选中的一个 checklist 步骤；验证通过后才勾选并同步状态及相关文档。派单时把所选线与步骤写入任务上下文，并在成功创建派单后更新 `lastSelectedTrack`，避免 deferred 或未创建的派单消耗交替顺序。
+4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里完成所选单一步骤；补/跑相关 smoke；运行 `node --check`；同步更新 `docs/ROADMAP.md`、`docs/IMPLEMENTATION.md` 及其他相关文档；提交信息写清「改了什么、为什么」。遇到外部条件阻塞时不要跳过勾选，记录阻塞原因并在本轮按交替规则尝试另一条线；后续仍按优先级挑选该线下一条可推进步骤。
 5. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。
 6. **部署**：每日汇报前（起床问候晨报前）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
 7. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
