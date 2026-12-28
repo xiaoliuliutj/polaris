@@ -110,6 +110,12 @@ const mergedWake = wakeCalls.length
 await autopilot.onTerminal(userId, { taskId: 'sub_ok', status: 'completed', profile: 'default', outcome: { key: 'completed_merged' } })
 check('成功终态不唤醒', wakeCalls.length === mergedWake)
 
+// auto-evolve 失败单被处理后，自动续派链接回去
+const beforeResume = makes.length
+await autopilot.onTerminal(userId, { taskId: 'sub_auto_fail', status: 'failed', profile: 'auto-evolve', origin: 'auto-evolve', error: { code: 'X', message: 'x' }, outcome: { key: 'failed', detail: 'x' } })
+await new Promise((r) => setTimeout(r, 30))
+check('auto-evolve 失败单唤醒处理完后恢复自动续派', wakeCalls.length === mergedWake + 1 && makes.length === beforeResume + 1, JSON.stringify({ wakes: wakeCalls.length, makes: makes.length }))
+
 // 5. 每日开始时间（默认 09:00）：未到点不派单，安排到点再试
 {
   const h = zonedParts(new Date(), 'Asia/Shanghai').hour
