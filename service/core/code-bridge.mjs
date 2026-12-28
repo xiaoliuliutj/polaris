@@ -79,8 +79,16 @@ export class CodeBridge {
     if (this.cache.has(userId)) return this.cache.get(userId)
     const raw = readJson(this._stateFile(userId), null)
     const state = raw && typeof raw === 'object' ? { ...emptyState(userId), ...raw } : emptyState(userId)
-    // 服务重启后残留的 deploying 标记作废；已部署 commit 以当前 release manifest 为准
-    if (state.deploying && Date.now() - Date.parse(state.deploying.startedAt || 0) > 30 * 60 * 1000) state.deploying = null
+    // 服务重启后残留的 deploying 标记：若 pid 不是当前进程，说明部署已成功切到新 release —— 收尾并安排唤醒主会话
+    if (state.deploying && state.deploying.pid && state.deploying.pid !== process.pid) {
+      const cur = state.commands?.[state.deploying.commandId]
+      if (cur) { cur.status = 'deployed'; cur.updatedAt = nowIso() }
+      state._deployBootNotify = { commandId: state.deploying.commandId || null, at: nowIso() }
+      state.deploying = null
+      const mc = this._manifestCommit()
+      if (mc) state.deployedCommit = mc
+      try { writeJson(this._stateFile(userId), state) } catch {}
+    }
     this.cache.set(userId, state)
     return state
   }
@@ -92,12 +100,34 @@ export class CodeBridge {
     return state
   }
 
-  /** 当前 release 的 commit（由 manifest.json 的 gitCommit 提供；未更新核心时退回 state） */
-  deployedCommit(userId) {
+  _manifestCommit() {
     try {
       const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'))
-      if (manifest?.gitCommit) return manifest.gitCommit
-    } catch {}
+      return manifest?.gitCommit || null
+    } catch { return null }
+  }
+
+  /** 服务启动后调用：补发“上线完成”唤醒（部署重启会中断 _triggerDeploy 的 await） */
+  notifyBootDeploy() {
+    let dirs = []
+    try { dirs = fs.readdirSync(path.join(this.dataDir, 'code'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) } catch {}
+    for (const userId of dirs) {
+      const state = this._load(userId)
+      if (!state._deployBootNotify) continue
+      const commit = state.deployedCommit || this._manifestCommit()
+      delete state._deployBootNotify
+      this._save(userId)
+      this._emit(userId, 'code.deploy', { status: 'ok', commit, at: nowIso() })
+      if (this.config?.code?.wakeMain !== false) {
+        this._wakeMain(userId, `【代码上线完成】云端已部署最新 main（commit：${commit || '未知'}），服务已通过健康检查。用你的人设/口吻告诉主人已上线。`)
+      }
+    }
+  }
+
+  /** 当前 release 的 commit（由 manifest.json 的 gitCommit 提供；未更新核心时退回 state） */
+  deployedCommit(userId) {
+    const mc = this._manifestCommit()
+    if (mc) return mc
     return userId ? this._load(userId).deployedCommit || null : null
   }
 
@@ -516,7 +546,7 @@ export class CodeBridge {
   async _triggerDeploy(userId, { commandId = null, taskId = null } = {}) {
     const state = this._load(userId)
     if (state.deploying) return
-    state.deploying = { startedAt: nowIso(), commandId, taskId }
+    state.deploying = { startedAt: nowIso(), commandId, taskId, pid: process.pid }
     this._save(userId)
     this._emit(userId, 'code.deploy', { status: 'deploying', at: nowIso() })
     try {

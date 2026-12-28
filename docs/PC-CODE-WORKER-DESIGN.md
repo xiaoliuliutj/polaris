@@ -469,6 +469,7 @@ PC planner/manager 发现与决策登记表/他组冲突 → code.task.question(
 | App（天权 APK） | 安装包 | 否（产物） | 不改 | PC 从 main 的 tag 构建 → `scripts/publish-app.mjs` → 云 `app-release/latest.json` → App 升级 |
 
 - 全部代码都在 GitHub monorepo，PC 一次 clone 全量。
+- 云端 `/opt/polaris/src` 只是 GitHub main 的镜像（部署/诊断用），部署后须 fast-forward 到 origin/main；PC 上原有 `PolarisSyncCloud` 定时任务（每 5 分钟 `reset --hard cloud/main`）只在云镜像 == origin/main 时才安全，否则会把 PC 新提交回滚——已在本机停用该任务。
 - PC 不需要也不该有云端运行态/机密：云端 `data/`、真实 `polaris.config.json`、`.env` 不上 PC；测试用 `polaris.config.example.json` + 临时数据目录。
 - 工作目录约定：主工作副本 `E:\polaris`；功能组 worktree `E:\polaris-wt\<agentId>`（分支 `work/<agentId>`，从 origin/main 建）；tester worktree `E:\polaris-wt\<agentId>-tester`；Epic 集成 worktree `E:\polaris-wt\_epic\<epicId>`（分支 `epic/<epicId>`）；PC worker 状态 `E:\polaris-pc\`（daemon 配置、`data-pc/`、日志；**不在 git 仓库内**）。
 
@@ -521,7 +522,7 @@ PC planner/manager 发现与决策登记表/他组冲突 → code.task.question(
 
 - **密钥只在 PC 本地**：codex 的 `~/.codex/config.toml`（necodex token）与 manager/computer-use 的 Claude+DeepSeek key 存在 `E:\polaris-pc\config.local.json`（Windows ACL 仅当前用户可读），不进 git、不上云、不进日志（日志脱敏 `token/authorization/key`）。
 - **云 ↔ PC**：复用现有 `/ws/device` 设备 token 鉴权 + 能力声明；`code.*` 消息有严格 schema，未知 type 拒绝；**天玑现有工具（fs/exec/desktop 等）全部保留**，用哪个是 Agent 的决定。**接受不做 TLS 的风险**（用户决定）：token 走公网明文连接，靠账号/邀请码与设备 token 保护；不在 App/日志暴露 token。
-- **codex 权限**：planner/epic planner 只读 sandbox；dev/tester/conflict-fix 用 `workspace-write`（只写 worktree 与临时目录）；`approval_policy = never`；`--no-subagents`；优先使用 codex sandbox，若 Windows 下该版本不支持 sandbox，则退回受限策略：仅以任务 worktree 为 cwd + prompt 禁越界 + 回合后 `git status` 审计（越界改动不合并并告警）。
+- **codex 权限**：planner/epic planner 只读 sandbox；dev/tester/conflict-fix 用 `workspace-write`（只写 worktree 与临时目录）；`approval_policy = never`；`--no-subagents`；**Windows 实测（codex 0.180）**：默认的 read-only / workspace-write 会拦截所有 shell 命令（`CreateProcess ... rejected by policy`）；调用时带 `--enable experimental_windows_sandbox` 后沙箱生效（只读禁写、workspace-write 可在 worktree 写），仍不使用 `danger-full-access`。若未来版本移除该 feature 再评估受限兜底（worktree cwd + prompt 禁越界 + 回合后 git 审计）。
 - **manager（Claude）工具权限**：Bash 白名单（git、node、npm、gradle/gradlew、目录查看等）经 canUseTool 拦截；Read 限 repo/`data-pc`；Edit 只允许共享文档与决策登记表、代码地图分片（热文件）；不得直接改业务源码；合并/推送/上线只按用户指令执行。
 - **computer-use**：仅 owner 设备；桌面工具沿用 `input_session` 的 Esc/浮标中止；敏感动作先问用户。
 - **审批/问题**：敏感操作、需求冲突、澄清走 `code.task.question` → 主会话问用户 → `code.answer`。

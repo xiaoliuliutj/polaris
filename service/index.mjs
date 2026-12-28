@@ -201,6 +201,7 @@ const conversation = new ConversationService({
 })
 conversationRef = conversation
 tools.setActiveRuns(() => conversation.activeCount())
+try { codeBridge.notifyBootDeploy?.() } catch {}
 const scheduler = new Scheduler({
   config,
   auth,

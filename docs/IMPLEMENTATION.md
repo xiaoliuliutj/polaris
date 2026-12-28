@@ -1195,6 +1195,8 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - **版本可追溯**：`core/build-release.mjs` manifest 写 `gitCommit/gitDirty`；`/health`、`/api/version` 返回 `commit/builtAt`；`self-update` 记录 commit。
 - **主会话 warm session**：`service/core/agent-session.mjs` + `agent-sdk.mjs` 常驻会话（`agent.warmSession.enabled`，空闲 TTL / 配置变化重建；DeepSeek 实测冷启 1.9s → 热 0.62s）。
 - **PC 代码 worker**（`packages/tianji/code/*`）：`CodeDaemon`（队列 / 3 codex 槽 / 功能组串行 / writeSet 锁 / 打断 taskkill / 合并队列 + 冲突 codex 整合 / Epic / 查询 / computer-use / 心跳快照）、`codex-runner`、`git-ops`、`store`、`manager`（triage/需求冲突，Claude+DeepSeek warm 会话）、`prompts`；`packages/tianji/index.mjs` 配置存在时启动并声明 `code.v1`。
+- **Windows codex 沙箱**：`codex-runner` 在 win32 下 exec/resume 带 `--enable experimental_windows_sandbox`（否则 read-only/workspace-write 会拦截所有 shell 命令）；保持 planner 只读、dev/tester workspace-write，不使用 danger-full-access。
+- **部署重启后的上线通知**：`CodeBridge.notifyBootDeploy()` 在服务启动后补发“上线完成”唤醒（部署重启会中断 `_triggerDeploy` 的 await）。
 - **代码地图**：`scripts/build-code-map.mjs` 聚合 `docs/code-map/*.md` → `docs/CODE-MAP.md`。
 - **测试**：`scripts/smoke-code-bridge.mjs`（27）、`scripts/smoke-code-autoevolve.mjs`（16）、`scripts/smoke-code-worker.mjs`（21，fake codex + 本地 git）。
 - **暂缓/不做**：App「代码/任务」页暂缓；TLS/域名/数据备份不做；多会话改造不做。
