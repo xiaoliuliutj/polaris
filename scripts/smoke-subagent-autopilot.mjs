@@ -101,11 +101,21 @@ const before = makes.length
 const res2 = await gatedAutopilot.onTerminal(userId, { taskId: 'sub_prev2', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
 check('自检闸门未过时不续派', res2?.action === 'deferred' && makes.length === before, JSON.stringify(res2))
 
+// ── 3.5 主人需求遇到子代理额度耗尽 → 代码层唤醒 Polaris 亲自接管（不靠提示词） ──
+check('auto-evolve 额度耗尽不唤醒接管（直接停）', wakeCalls.length === 0, JSON.stringify(wakeCalls.map((c) => c.text?.slice(0, 40))))
+const userQuotaTask = { taskId: 'sub_user_quota', status: 'quota_exhausted', profile: 'default', origin: 'manual', brief: { goal: '修复 App 刷新问题', acceptance: ['页面不再刷新'], context: '来自主人反馈' } }
+const takeover = await autopilot.onTerminal(userId, userQuotaTask)
+await autopilot.onTerminal(userId, userQuotaTask)
+check('主人需求子代理额度耗尽 → 代码层自动唤醒亲自接管（去重）', takeover?.action === 'quota-takeover' && takeover?.wake?.action === 'wake' && wakeCalls.length === 1 && /亲自接管/.test(wakeCalls[0].text) && /修复 App 刷新问题/.test(wakeCalls[0].text), JSON.stringify({ takeover, wakes: wakeCalls.length }))
+// 额度耗尽会停掉当天 auto-evolve 状态，后续用例重置回可用状态继续测
+fs.writeFileSync(stateFile, JSON.stringify({ date: today, quotaExhausted: false, taskId: 'sub_prev' }))
+
 // ── 4. 失败终态唤醒（去重） ─────────────────────────────────────────────────
+const beforeFailWake = wakeCalls.length
 const failTask = { taskId: 'sub_fail', status: 'failed', profile: 'default', error: { code: 'X', message: 'boom' }, outcome: { key: 'failed', detail: 'boom' } }
 await autopilot.onTerminal(userId, failTask)
 await autopilot.onTerminal(userId, failTask)
-check('失败终态唤醒 Polaris 且同一终态只唤醒一次', wakeCalls.length === 1 && wakeCalls[0].channel === 'scheduler' && /sub_fail/.test(wakeCalls[0].text), JSON.stringify(wakeCalls.map((c) => c.text?.slice(0, 60))))
+check('失败终态唤醒 Polaris 且同一终态只唤醒一次', wakeCalls.length === beforeFailWake + 1 && wakeCalls[beforeFailWake].channel === 'scheduler' && /sub_fail/.test(wakeCalls[beforeFailWake].text), JSON.stringify(wakeCalls.map((c) => c.text?.slice(0, 60))))
 const mergedWake = wakeCalls.length
 await autopilot.onTerminal(userId, { taskId: 'sub_ok', status: 'completed', profile: 'default', outcome: { key: 'completed_merged' } })
 check('成功终态不唤醒', wakeCalls.length === mergedWake)

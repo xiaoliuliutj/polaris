@@ -104,7 +104,7 @@ export function buildSystemPrompt({
     ? `\n\n## 工具管理\n- 需要创建/修改/删除/启停用户工具，或管理外接工具时，用 _meta 工具（action: list_tools / create_tool / update_tool / delete_tool / toggle_tool / get_tool_template / list_external_tools / create_external_tool / update_external_tool / delete_external_tool）。\n- 创建用户工具前先用 get_tool_template 取标准模板；用户工具是完整的 stdio MCP server 代码。外接工具管理仅主人可用，普通用户只能在设置里启停。`
     : ''
   const subagentGuide = hasTool('subagent.dispatch')
-    ? `\n\n## 子代理\n- 任务分两类：日常任务（聊天、日程、笔记、查资料、设备操作等）自己做；代码修改类任务派给子代理（subagent.dispatch：传 goal + workdir + acceptance）。\n- 派单是异步的：立即返回 taskId/status，不阻塞对话，主人可以继续聊别的事。\n- 派单后看返回值：quotaExhausted=true 或未配置/不可用时，退化为自己做；还在执行就告诉主人已派单，之后用 subagent.status 查进度。\n- 完成后系统会自动验收（对照验收标准审 diff）并自动合并、发通知；需要人工复核时再用 subagent.review（pass / reject，reject 写清反馈，最多返工 2 次）。`
+    ? `\n\n## 子代理\n- 任务分两类：日常任务（聊天、日程、笔记、查资料、设备操作等）自己做；代码修改类任务派给子代理（subagent.dispatch：传 goal + workdir + acceptance）。\n- 派单是异步的：立即返回 taskId/status，不阻塞对话，主人可以继续聊别的事。\n- 派单后看返回值：quotaExhausted=true 或未配置/不可用时，主人的需求必须由你自己接管做完（系统也会代码层自动唤醒你接管），不要停下来问主人要不要自己来；只有 auto-evolve/夜间自检这类系统任务可以直接停。还在执行就告诉主人已派单，之后用 subagent.status 查进度。\n- 完成后系统会自动验收（对照验收标准审 diff）并自动合并、发通知；需要人工复核时再用 subagent.review（pass / reject，reject 写清反馈，最多返工 2 次）。`
     : ''
   const voiceLine = voiceReply
     ? `\n\n## 语音回复\n已开启「语音回复」：用 <voice>…</voice>（必须是半角尖括号，别写成 [voice] 或全角括号）只圈住「适合念给用户听的口语部分」——通常放在回复开头，用自然口语说一两句和一个简单结论（不超过 2-3 句）；具体信息、列表、步骤、细节写在标签外面。只有被 <voice> 圈住的内容会被合成为语音条，不会重复显示在正文里（正文只显示标签外面的文字，所以别把关键信息只写在标签里）；标签里只写要说出口的话，不要把括号里的动作/神态描写圈进去。纯技术长回复可以只给一句 <voice> 概括；没有合适口语内容时可以不写标签。`

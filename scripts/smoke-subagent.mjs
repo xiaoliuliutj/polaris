@@ -614,7 +614,7 @@ process.stdin.on('end', () => {
     userId: 'u1',
     toolHints: [{ name: 'subagent.dispatch', description: '派单' }],
   })
-  check('系统提示包含子代理路由指引', /## 子代理/.test(promptText) && /退化为自己做/.test(promptText))
+  check('系统提示包含子代理路由指引', /## 子代理/.test(promptText) && /主人的需求必须由你自己接管做完/.test(promptText))
   const promptNone = buildSystemPrompt({ root: ROOT, dataDir, userId: 'u1', toolHints: [] })
   check('无 subagent 工具时不出现子代理指引', !/## 子代理/.test(promptNone))
 } catch (err) {

@@ -1762,7 +1762,7 @@ export class ToolRegistry {
       })
     }
 
-    add('subagent.dispatch', '把「代码修改」类任务派给子代理（云端常驻 Codex 子代理，在独立 git worktree 里改代码）。日常任务自己做，不要派。异步执行：立即返回 taskId/status，不阻塞对话，可以继续和主人聊别的；完成后子代理会自动验收、自动合并并给主人发通知。参数：goal=任务目标；workdir=目标 git 仓库的云端绝对路径；acceptance=验收标准列表；context=补充上下文；profile=子代理档位（可选，默认 default）；origin=派单来源（可选，默认 manual）；waitSeconds=最多同步等待几秒（默认 8，0=不等待）。阶段闸门延后时返回 deferred/reason/hint；返回 quotaExhausted=true 说明子代理没额度/不可用，退化为自己做。', {
+    add('subagent.dispatch', '把「代码修改」类任务派给子代理（云端常驻 Codex 子代理，在独立 git worktree 里改代码）。日常任务自己做，不要派。异步执行：立即返回 taskId/status，不阻塞对话，可以继续和主人聊别的；完成后子代理会自动验收、自动合并并给主人发通知。参数：goal=任务目标；workdir=目标 git 仓库的云端绝对路径；acceptance=验收标准列表；context=补充上下文；profile=子代理档位（可选，默认 default）；origin=派单来源（可选，默认 manual）；waitSeconds=最多同步等待几秒（默认 8，0=不等待）。阶段闸门延后时返回 deferred/reason/hint；返回 quotaExhausted=true 说明子代理没额度/不可用：主人的需求（origin=manual）代码层会自动唤醒你亲自接管完成，你直接动手做完整即可；auto-evolve/selfcheck 等系统任务则自动停止、等额度恢复或次日再续。', {
       goal: { type: 'string', description: '任务目标（要改什么、为什么、完成标准）' },
       workdir: { type: 'string', description: '目标 git 仓库的云端绝对路径' },
       acceptance: { type: 'array', description: '验收标准列表（字符串数组）' },

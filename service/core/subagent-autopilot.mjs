@@ -185,12 +185,30 @@ export class SubagentAutopilot {
     return task?.origin === 'auto-evolve' || task?.profile === 'auto-evolve'
   }
 
+  /**
+   * 是否属于「主人的需求」（手动/用户派单）：
+   * 自动迭代（auto-evolve）和夜间自检（selfcheck）这类系统任务额度不足时可以直接停；
+   * 其余（默认 manual）都是主人的需求，子代理干不了必须由 Polaris 自己接管完成。
+   */
+  isUserTask(task) {
+    const origin = String(task?.origin || (task?.profile ? '' : 'manual'))
+    if (origin === 'auto-evolve' || origin === 'selfcheck') return false
+    if (!origin && (task?.profile === 'auto-evolve' || task?.profile === 'selfcheck')) return false
+    return true
+  }
+
   /** 入口：子代理任务到达终态后由 SubagentService._notify 调用 */
   async onTerminal(userId, task) {
     if (!userId || !task?.taskId) return { skipped: true }
     try {
       if (task.status === 'quota_exhausted') {
         this._markQuotaExhausted(userId, task)
+        // 代码层保证：主人的需求不因子代理没额度而搁置 → 自动唤醒 Polaris 亲自接管完成；
+        // 自动迭代/自检等系统任务则直接停止（等额度恢复或次日再续）。
+        if (this.isUserTask(task)) {
+          const wake = await this._wakeQuotaTakeover(userId, task)
+          return { action: 'quota-takeover', wake }
+        }
         return { action: 'quota-stop' }
       }
       const auto = this.isAutoEvolveTask(task)
@@ -292,6 +310,45 @@ export class SubagentAutopilot {
     return { action: 'dispatched', taskId: res.taskId }
   }
 
+  /**
+   * 子代理因额度耗尽没法执行「主人的需求」→ 代码层强制唤醒 Polaris 亲自接管（同一任务只唤醒一次）。
+   * 不依赖提示词自觉：哪怕当前回合漏了接管，下一回合也会被拉起来补做，直到需求真正实现。
+   */
+  async _wakeQuotaTakeover(userId, task) {
+    const key = `${task.taskId}:quota_takeover`
+    const state = this._readAutopilotState(userId)
+    if (state.woken[key]) return { action: 'already-woken' }
+    const conversation = this.getConversation()
+    if (!conversation?.runTurn) return { action: 'no-conversation' }
+    this._markWoken(userId, key)
+    const goal = String(task.brief?.goal || task.goal || '').trim()
+    const acceptance = Array.isArray(task.brief?.acceptance) ? task.brief.acceptance : (Array.isArray(task.acceptance) ? task.acceptance : [])
+    const context = String(task.brief?.context || task.context || '').trim()
+    const prompt = [
+      '【子代理额度耗尽｜主人需求由你亲自接管】代码层检测到子代理因额度/鉴权不可用没法执行，这是主人的需求，必须实现，不能停在这里等主人再催。',
+      `任务：${task.taskId}（档位 ${task.profile || 'default'}）`,
+      goal ? `目标：${goal}` : '',
+      acceptance.length ? `验收标准：${acceptance.map((a) => String(a)).join('；')}` : '',
+      context ? `补充上下文：${context.slice(0, 800)}` : '',
+      '先确认这个需求是否已经在当前会话里由你自己做完（最近几条回复/提交里已实现则跳过）；没做完就现在直接动手自己完成：读代码→修改→自测→按流程提交/合并（需要部署就部署）。',
+      '不要问主人「要不要我自己来」，不要只发通知就结束；只有确实遇到必须主人决定的问题才发一条简短消息说明。完成或卡住时按常规汇报。',
+    ].filter(Boolean).join('\n')
+    try {
+      conversation.runTurn({
+        userId,
+        sessionId: 'default',
+        text: prompt,
+        messageId: null,
+        sourceDevice: null,
+        channel: 'scheduler',
+      }).catch((err) => this.logger?.error?.('[subagent-autopilot] quota takeover turn failed', err?.message || err))
+      return { action: 'wake' }
+    } catch (err) {
+      this.logger?.error?.('[subagent-autopilot] quota takeover wake error', err?.message || err)
+      return { action: 'wake-error' }
+    }
+  }
+
   /** 非成功终态 → 唤醒 Polaris 内部回合（每个 taskId+outcome 只唤醒一次） */
   async _wakeOwner(userId, task) {
     const key = `${task.taskId}:${task.outcome?.key || task.status}`
@@ -300,11 +357,14 @@ export class SubagentAutopilot {
     const conversation = this.getConversation()
     if (!conversation?.runTurn) return { action: 'no-conversation' }
     this._markWoken(userId, key)
+    const isUser = this.isUserTask(task)
     const prompt = [
       '【子代理出错｜事件触发】子代理任务进入非成功终态，需要你按看门狗规则处理（不用等主人提醒）：',
       `任务：${task.taskId}（档位 ${task.profile || 'default'}，状态 ${task.status}，结果 ${task.outcome?.key || '-'}）`,
       `原因：${String(task.outcome?.detail || task.error?.message || task.merge?.error || '').slice(0, 300)}`,
-      '流程：先看它的分支/worktree 还在不在；在就自己复核 diff 并跑 node --check + 相关 smoke，通过就合并 main 并 push（有冲突就手动合并）；过不了或没产出就重派一次（带上失败原因和反馈）；都处理不了就主动发一条消息通知主人（1-3 句，说清哪单、卡在哪、你做了什么、要主人决定什么）。',
+      isUser
+        ? '流程：先看它的分支/worktree 还在不在；在就自己复核 diff 并跑 node --check + 相关 smoke，通过就合并 main 并 push（有冲突就手动合并）；过不了或没产出就重派一次（带上失败原因和反馈）；如果重派不了或子代理仍不可用，这是主人的需求，就由你自己动手做完整（读代码→修改→自测→按流程提交/合并），做完再汇报，不能搁置。'
+        : '流程：先看它的分支/worktree 还在不在；在就自己复核 diff 并跑 node --check + 相关 smoke，通过就合并 main 并 push（有冲突就手动合并）；过不了或没产出就重派一次（带上失败原因和反馈）；都处理不了就主动发一条消息通知主人（1-3 句，说清哪单、卡在哪、你做了什么、要主人决定什么）。',
       '处理完把结果记进 workspace/subagent-watchdog-state.json 的 handled；全部处理好就只输出 [SILENT]。',
     ].join('\n')
     try {
