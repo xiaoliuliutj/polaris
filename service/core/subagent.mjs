@@ -321,7 +321,9 @@ export class SubagentService {
     const profiles = base.profiles && typeof base.profiles === 'object' ? base.profiles : {}
     const key = String(profileName || 'default')
     const profile = key !== 'default' && profiles[key] && typeof profiles[key] === 'object' ? profiles[key] : {}
-    const sc = { ...base, ...profile }
+    // 内置 reviewer 职能代理：不配置也能用（独立 profile/线程，继承默认模型配置），
+    // 需要单独模型时在 subagent.profiles.reviewer 里覆盖即可。
+    const sc = key === 'reviewer' ? { ...base, role: 'reviewer', ...profile } : { ...base, ...profile }
     const env = this.env || {}
     const baseUrl = String(sc.baseUrl || env.SUBAGENT_BASE_URL || '').trim().replace(/\/+$/, '')
     const model = String(sc.model || env.SUBAGENT_MODEL || '').trim()
@@ -354,6 +356,7 @@ export class SubagentService {
 
   hasProfile(profileName) {
     if (!profileName || profileName === 'default') return true
+    if (profileName === 'reviewer') return true
     const profiles = this.config.subagent?.profiles
     return !!(profiles && typeof profiles === 'object' && profiles[profileName])
   }
@@ -1116,7 +1119,7 @@ export class SubagentService {
     const profiles = this.config.subagent?.profiles || {}
     const reviewerProfile = cfg.reviewerProfile
       || Object.keys(profiles).find((name) => String(profiles[name]?.role || '').toLowerCase() === 'reviewer')
-      || ''
+      || 'reviewer'
     const reviewerCfg = reviewerProfile && this.hasProfile(reviewerProfile) ? this.resolveConfig(reviewerProfile) : null
     const reviewerReady = !!(reviewerCfg && reviewerCfg.role === 'reviewer'
       && !(reviewerCfg.executor === 'api' && (!reviewerCfg.baseUrl || !reviewerCfg.model || !reviewerCfg.apiKey || !this.fetchImpl)))
