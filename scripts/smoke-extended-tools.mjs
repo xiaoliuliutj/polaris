@@ -24,6 +24,7 @@ import { videoUnderstandingAvailable } from '../service/core/video-understanding
 import { unzipArchive } from '../service/core/unzip.mjs'
 import { TIANJI_CAPS } from '../packages/tianji/tools.mjs'
 import { parseCombo } from '../packages/tianji/win32-input.mjs'
+import { pickFont } from '../service/core/file-writers/pdf.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-exttools-'))
@@ -245,6 +246,9 @@ try {
   const pdfRes = await registry.execute('file_builder', { format: 'pdf', title: '测试 PDF', blocks, fileName: '测试.pdf' }, ownerCtx)
   const pdfBuf = fs.readFileSync(files.get('u1', pdfRes.data.fileId).path)
   check('file_builder pdf 是合法 PDF', pdfBuf.subarray(0, 5).toString('latin1') === '%PDF-' && pdfBuf.includes('%EOF'), `${pdfBuf.length} bytes`)
+  const noFontDoc = { registerFont: () => { throw new Error('font unavailable') } }
+  check('PDF 英文内容无 CJK 字体时使用 Helvetica', pickFont(noFontDoc, 'English only', []) === 'Helvetica')
+  check('PDF 中日韩内容无可用字体时明确报错', await rejects(() => pickFont(noFontDoc, { blocks: [{ type: 'paragraph', text: '中文内容' }] }, []), /需要可用的中文字体/))
   check('file_builder 不支持的格式报错', await rejects(() => registry.execute('file_builder', { format: 'pptx', content: 'x' }, ownerCtx), /不支持的格式/))
 
   // ── read_word ───────────────────────────────────────────────────────────────

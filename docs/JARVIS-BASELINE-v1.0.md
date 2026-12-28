@@ -141,6 +141,7 @@
 - 收件箱自动解析 txt/md/docx/pdf/xlsx；`file_builder` 生成 md/docx/xlsx/pdf；发件箱自动发送归档；归档 30 天、截图 7 天清理；workspace 永不清理
 - `image_gen` 文生图/图生图（provider 可配）；`abstract_image` 抽象表情包 + 家庭共享库；`image_understand` 图片理解；`video_understand` 抽帧+视觉模型；`video_gen`；`speech_gen` 语音合成（主人复刻音色 + 按状态调语速/音调/音量）
 - `image-feedback.json` 图片反馈
+- PDF 生成需可用 CJK 字体才能正确呈现中日韩文字；缺少字体时明确报错，纯英文内容可使用内置 Helvetica
 
 ### 3.11 浏览器控制与键鼠
 
@@ -190,5 +191,6 @@
 | 2026-12-27 | 工具补齐 | 北极星补齐模型工具：cron.* / persona.* / my_location / restart / admin_request（天玑管理员桥：PolarisAdminBridge 计划任务 + 审批） |
 | 2026-12-27 | 心情结算 / 技能 / 子代理 | 每回合自动心情结算；迁移 17 个自定义 skill；子代理常驻线程按 worktree 重置 |
 | 2026-12-28 | 用量目录错误处理 | App v1 将缺失用量目录作为空记录，其它目录读取故障明确返回 HTTP 500 |
+| 2026-12-28 | PDF CJK 字体缺失诊断 | 生成含中日韩文字的 PDF 时缺少字体会明确失败，避免生成缺字文档 |
 
 > 维护约定：Jarvis 的功能/规则有改动时，同步更新本文档对应小节并在上表补一行；北极星对齐完成某项时，同步更新 §4 状态。

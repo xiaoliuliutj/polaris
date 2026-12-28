@@ -3,7 +3,7 @@
  *   1. 环境变量 POLARIS_PDF_FONT 指定的字体文件
  *   2. Linux 常见 CJK 字体（Noto Sans CJK / 文泉驿）
  *   3. Windows 常见中文字体（黑体 / 雅黑 / 宋体）
- * 都没有时退回内置 Helvetica（仅英文可用）。
+ * 都没有时仅对不含中日韩文字的内容退回内置 Helvetica。
  */
 import fs from 'node:fs'
 import PDFDocument from 'pdfkit'
@@ -35,8 +35,8 @@ const TTC_FAMILIES = [
   'SimSun',
 ].filter(Boolean)
 
-function pickFont(doc) {
-  for (const file of FONT_CANDIDATES) {
+export function pickFont(doc, content, candidates = FONT_CANDIDATES) {
+  for (const file of candidates) {
     if (!fs.existsSync(file)) continue
     const families = file.toLowerCase().endsWith('.ttc') ? TTC_FAMILIES : ['']
     for (const family of families) {
@@ -45,6 +45,9 @@ function pickFont(doc) {
         return 'cjk'
       } catch {}
     }
+  }
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(JSON.stringify(content ?? ''))) {
+    throw new Error('生成包含中日韩文字的 PDF 需要可用的中文字体；请安装 CJK 字体或设置 POLARIS_PDF_FONT')
   }
   return 'Helvetica'
 }
@@ -61,7 +64,7 @@ export default {
       doc.on('error', reject)
     })
 
-    doc.font(pickFont(doc))
+    doc.font(pickFont(doc, { title, blocks, content }))
 
     if (title) {
       doc.fontSize(20).text(String(title), { align: 'center' })

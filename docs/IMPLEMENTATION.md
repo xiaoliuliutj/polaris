@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-28 修复 sent 归档文件下载；2026-12-28 子代理状态列表支持 limit；2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-28 PDF 缺少 CJK 字体时明确报错；2026-12-28 修复 sent 归档文件下载；2026-12-28 子代理状态列表支持 limit；2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -963,7 +963,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ### 2026-12-26 部署与字体修复（批次 3 收尾）
 
 - `core/deploy-source.mjs`：`package-lock.json` 变化执行 `npm ci` 前，把源码 `package.json` 同步到稳定根目录（此前只同步 lock，新增依赖不会安装）
-- `file-writers/pdf.mjs`：PDF 中文字体优先单字体 OTF（`/opt/polaris/fonts/NotoSansCJKsc-Regular.otf`，从 Noto CJK TTC 提取；pdfkit 不支持 TTC 集合）
+- `file-writers/pdf.mjs`：PDF 中文字体优先单字体 OTF（`/opt/polaris/fonts/NotoSansCJKsc-Regular.otf`，从 Noto CJK TTC 提取；pdfkit 不支持 TTC 集合）；没有可用 CJK 字体时，中日韩文字内容明确报错，纯英文内容仍可用 Helvetica
 - 云端：安装 `google-noto-sans-cjk-ttc-fonts` 并提取 SC 单字体；rpmfusion 阿里云镜像安装 ffmpeg/ffprobe；`npm ci` 补装批次 3 依赖
 
 ### 2026-12-26 批次 3：扩展系统工具（天气 / 高德 / 日历节日 / 笔记 / 文件生成 / 表情包 / 图片·视频理解 / 解压 / 读 Word / 邮件 / PC 桌面工具）
@@ -971,6 +971,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - 新增 `weather.mjs`（Open-Meteo，中英文地名，实时 + 1~7 天预报）、`calendar.mjs`（cn_calendar 多镜像容错 + 离线降级；festival_query 20 国公共假日 + 国际纪念日）
 - 新增 `notes.mjs`：`data/users/<uid>/notes/`（tasks.md / schedule.md / <tag>.md）；工具 `notes.add / notes.read / notes.task_done`
 - 新增 `file-writers/`（txt/md/docx/xlsx/pdf；docx→docx、xlsx→xlsx、pdf→pdfkit；PDF 字体按 POLARIS_PDF_FONT → Linux Noto CJK/文泉驿 → Windows 黑体/雅黑 查找）；工具 `file_builder` 生成后作为文件附件消息发给用户
+- 2026-12-28 PDF 字体缺失处理：`pdf.mjs` 仅在内容不含中日韩文字时回退 Helvetica；含中日韩文字但未找到可用 CJK 字体时返回清晰错误，`smoke-extended-tools.mjs` 覆盖两种情况
 - 新增 `word-reader.mjs`（mammoth；工具 `read_word`）、`unzip.mjs`（7zip-min；工具 `unzip_file`，仅限用户目录）
 - 新增 `sticker-library.mjs` + `abstract-image.mjs`：个人表情库 + 家庭共享库（疑似个人信息强制私有）；工具 `abstract_image`（generate/list/send/unshare，generate 仅主人）
 - 新增 `amap.mjs`（regeo/poi/route/traffic/weather/setup，支持数字签名；每用户工具配置或 env）、`email.mjs`（imapflow + mailparser：list/search/read/setup）
