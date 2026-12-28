@@ -17,14 +17,14 @@
 - 本文档（流程、边界、验收）
 - 代码现状（`/opt/polaris/src`，git 历史可看最近改动，避免重复）
 
-## 3. 每日流程（固定）
+## 3. 持续迭代流程（循环，直到额度用尽）
 
-1. **02:30 派单**：定时任务 `auto-evolve-daily` 触发本喵调用 `subagent.dispatch`（workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并把 taskId 记到 `workspace/auto-evolve-state.json`。
-2. **子代理自主决策**：读文档与代码，自己决定今天做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
-3. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；提交信息写清「改了什么、为什么」。
-4. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败。
+1. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
+2. **子代理自主决策**：每单读文档与代码现状，自己决定做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
+3. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；同步更新相关文档；提交信息写清「改了什么、为什么」。
+4. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。
 5. **部署**：每日汇报前（07:30）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
-6. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → 记 `quota_exhausted`，当天停止，不重试。
+6. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
 7. **每日汇报**：07:30 定时任务 `auto-evolve-report` 把昨天合并的改动汇总成简短消息发主人（改了啥 + 提交号），没有改动就一句带过。
 
 ## 4. 红线与约束（子代理必须遵守）
@@ -47,5 +47,5 @@
 
 - 子代理：`subagent.dispatch / status / review / cancel`；自动验收 + 自动合并 + 完成通知（通知同时写入会话，以 Polaris 口吻）。
 - 子代理沙箱已放开（`danger-full-access`），可在 worktree 里跑 smoke 和 git 子进程。
-- 定时任务：`auto-evolve-daily`（02:30）、`auto-evolve-report`（07:30）。
+- 定时任务：`auto-evolve-loop`（每 30 分钟循环派单，额度用尽即停）、`auto-evolve-report`（每天 07:30 汇报）。
 - 状态文件：`workspace/auto-evolve-state.json`（每天 taskId / 状态 / 摘要）。
