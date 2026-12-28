@@ -152,6 +152,9 @@ try {
     acceptance: ['README.md 包含 updated by subagent'],
     waitSeconds: 10,
   })
+  const codingPrompt = calls.find((call) => call.messages.some((m) => m.role === 'system' && String(m.content || '').includes('隔离的 git worktree')))?.messages.find((m) => m.role === 'system')?.content || ''
+  check('子代理系统提示包含编码纪律', /最小改动/.test(codingPrompt) && /严守任务范围/.test(codingPrompt)
+    && /不写空 catch/.test(codingPrompt) && /不按单个样例/.test(codingPrompt) && /未完成项/.test(codingPrompt), codingPrompt)
   check('dispatch 返回 taskId 且完成', /^sub_/.test(d1.taskId || '') && d1.status === 'completed', JSON.stringify(d1))
   check('子代理走独立分支 + worktree', String(d1.branch || '').startsWith('subagent/') && !!d1.worktree && /worktrees/.test(d1.worktree), JSON.stringify({ branch: d1.branch, worktree: d1.worktree }))
   check('README 已改并 commit', fs.readFileSync(path.join(d1.worktree, 'README.md'), 'utf8').includes('updated by subagent') && !!d1.result?.commit && /README\.md/.test(d1.result.diffStat || ''), JSON.stringify(d1.result))
