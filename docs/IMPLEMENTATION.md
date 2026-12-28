@@ -387,7 +387,7 @@ subagent.stop(reason)                // drain / shutdown 取消任务并记录�
 - 任务存储：`data/users/<uid>/subagents/<taskId>.json` + `<taskId>.log.jsonl`
 - 失败语义：401/402/403/429 或余额类 → `quota_exhausted`（主模型退化为自己做）；未配置 → `SUBAGENT_NOT_CONFIGURED`；路径越界 / 受保护文件（.env、credentials、*.pem/key）拦截；危险命令拦截
 - 工具：`subagent.dispatch / status / review / cancel`（ownerOnly）；系统提示在存在 `subagent.dispatch` 时注入「## 子代理」路由指引（代码修改派子代理、日常任务自己做、没额度退化）
-- 自动驾驶员（`service/core/subagent-autopilot.mjs`，事件驱动、不靠定时 AI 轮询）：终态事件经 `subagent.setTerminalHandler(onTerminal)` 钩子触发——① auto-evolve 任务成功合并后自动续派下一单（仍受自检优先闸门与额度停机约束；有续派冷却，默认 30 分钟一次，`subagent.autopilotIntervalMinutes` 可调，0 为不冷却）；② 任务 `quota_exhausted`（含 Codex `--json` 错误事件里的额度/鉴权失败）→ 代码层写 `workspace/auto-evolve-state.json` 的 `quotaExhausted=true`，当天 auto-evolve 派单直接被 `dispatch()` 拦下（跨天自动失效）；③ 任意非成功终态 → 唤醒 Polaris 一个内部回合按看门狗流程处理，同一 `taskId+终态` 只唤醒一次（记录在 `workspace/subagent-autopilot-state.json`）。
+- 自动驾驶员（`service/core/subagent-autopilot.mjs`，事件驱动、不靠定时 AI 轮询）：终态事件经 `subagent.setTerminalHandler(onTerminal)` 钩子触发——① auto-evolve 任务成功合并后自动续派下一单（仍受自检优先闸门与额度停机约束；有续派冷却，默认 30 分钟一次，`subagent.autopilotIntervalMinutes` 可调，0 为不冷却；每日开始时间默认 09:00，`subagent.autopilotStartHour` 可调，未到点不续派并顺延到点，另由 `SubagentAutopilot.start()` 每天到点在代码层触发首单）；② 任务 `quota_exhausted`（含 Codex `--json` 错误事件里的额度/鉴权失败）→ 代码层写 `workspace/auto-evolve-state.json` 的 `quotaExhausted=true`，当天 auto-evolve 派单直接被 `dispatch()` 拦下（跨天自动失效）；③ 任意非成功终态 → 唤醒 Polaris 一个内部回合按看门狗流程处理，同一 `taskId+终态` 只唤醒一次（记录在 `workspace/subagent-autopilot-state.json`）。
 - Codex `--json` 输出的 `{"type":"error"}` / `turn.failed` 事件会汇总进退出尾巴一起做额度/鉴权判定，不再因为 stderr 为空漏识别。
 - 冒烟：`scripts/smoke-subagent.mjs`、`scripts/smoke-subagent-autopilot.mjs`
 

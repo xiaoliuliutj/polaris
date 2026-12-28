@@ -10,9 +10,11 @@
  *   auto-evolve-state.json          （auto-evolve 轮次状态：date / taskId / quotaExhausted …）
  *   subagent-autopilot-state.json   （已唤醒记录，避免同一终态重复唤醒）
  */
+import fs from 'node:fs'
 import path from 'node:path'
 import { userDir } from './paths.mjs'
 import { readJson, writeJson } from './json-store.mjs'
+import { zonedParts, zonedToInstant } from './tz.mjs'
 
 const AUTO_EVOLVE_STATE_FILE = 'workspace/auto-evolve-state.json'
 const AUTOPILOT_STATE_FILE = 'workspace/subagent-autopilot-state.json'
@@ -60,6 +62,68 @@ export class SubagentAutopilot {
     const raw = this.config?.subagent?.autopilotIntervalMinutes
     const n = Number(raw)
     return Number.isFinite(n) && n >= 0 ? n : 30
+  }
+
+  /** 每日自动更新开始小时（配置时区，默认 9 点）：防止半夜自动跑 */
+  startHour() {
+    const raw = this.config?.subagent?.autopilotStartHour
+    const n = Number(raw)
+    return Number.isInteger(n) && n >= 0 && n <= 23 ? n : 9
+  }
+
+  _tz() {
+    return this.config?.scheduler?.timezone || 'Asia/Shanghai'
+  }
+
+  /** 当前是否还没到每日开始时间 */
+  _beforeStartHour(now = new Date()) {
+    const p = zonedParts(now, this._tz())
+    return p.hour < this.startHour()
+  }
+
+  /** 距下一个开始时刻的毫秒数（今天还没到点就是今天，否则明天） */
+  _msUntilStart(now = new Date()) {
+    const tz = this._tz()
+    const p = zonedParts(now, tz)
+    let day = { year: p.year, month: p.month, day: p.day }
+    let start = zonedToInstant({ ...day, hour: this.startHour(), minute: 0, second: 0 }, tz)
+    if (start.getTime() <= now.getTime()) {
+      const next = new Date(Date.UTC(day.year, day.month - 1, day.day + 1))
+      start = zonedToInstant({ year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate(), hour: this.startHour(), minute: 0, second: 0 }, tz)
+    }
+    return Math.max(1000, start.getTime() - now.getTime())
+  }
+
+  _users() {
+    try {
+      return fs.readdirSync(path.join(this.dataDir, 'users'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+    } catch {
+      return []
+    }
+  }
+
+  /** 启动每日定时：每天到开始时刻（默认 09:00）代码层触发一次 auto-evolve 首单（不叫醒 AI） */
+  start() {
+    if (this.dailyTimer) return
+    const arm = () => {
+      const delay = this._msUntilStart(new Date())
+      this.dailyTimer = setTimeout(async () => {
+        this.dailyTimer = null
+        for (const userId of this._users()) {
+          try { await this._chainNext(userId) } catch (err) { this.logger?.error?.('[subagent-autopilot] daily kick failed', err?.message || err) }
+        }
+        arm()
+      }, delay)
+      this.dailyTimer.unref?.()
+    }
+    arm()
+  }
+
+  stop() {
+    if (this.dailyTimer) clearTimeout(this.dailyTimer)
+    this.dailyTimer = null
+    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
   }
 
   _scheduleChain(userId, delayMs) {
@@ -160,6 +224,13 @@ export class SubagentAutopilot {
     }
     if (state.quotaExhausted === true) return { action: 'stop-quota' }
 
+    // 每日开始时间（默认 09:00）：没到点就顺延到点再触发，避免半夜自动跑
+    if (this._beforeStartHour(new Date())) {
+      const waitMs = this._msUntilStart(new Date())
+      this._scheduleChain(userId, waitMs)
+      return { action: 'wait-start', waitMs }
+    }
+
     // 续派冷却：不让刚合并完就立刻连轴派下一单（默认 30 分钟）
     const intervalMin = this.intervalMinutes()
     const nextAt = Date.parse(state.nextEvolveAt || '') || 0
@@ -170,7 +241,11 @@ export class SubagentAutopilot {
     }
 
     const gate = this.subagent._dispatchGate(userId, 'auto-evolve', 'auto-evolve', false)
-    if (gate) return { action: 'deferred', reason: gate.reason }
+    if (gate) {
+      // 闸门未过（如自检还没跑完）→ 30 分钟后代码层再试一次，不叫醒 AI
+      this._scheduleChain(userId, 30 * 60000)
+      return { action: 'deferred', reason: gate.reason }
+    }
 
     // 避免重复派单：已有排队/运行中的 auto-evolve 任务就等它
     const list = this.subagent.list(userId, { limit: 20 }) || []

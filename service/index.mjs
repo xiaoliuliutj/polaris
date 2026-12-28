@@ -318,6 +318,7 @@ server.listen(config.server.port, config.server.host, () => {
   }
   scheduler.start()
   subagent.start()
+  subagentAutopilot.start()
   emailWatcher.start()
   taskService.start()
 })
