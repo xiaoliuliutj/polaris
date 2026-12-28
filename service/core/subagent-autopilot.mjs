@@ -19,7 +19,7 @@ import { zonedParts, zonedToInstant } from './tz.mjs'
 const AUTO_EVOLVE_STATE_FILE = 'workspace/auto-evolve-state.json'
 const AUTOPILOT_STATE_FILE = 'workspace/subagent-autopilot-state.json'
 
-const AUTO_EVOLVE_GOAL = '按 docs/AUTO-EVOLUTION.md 的要求，从 docs/ROADMAP.md 里选「进行中」或优先级最高的「待办」工作包的下一步（只做一步，范围小、一次提交能完成、可验证）；做完同步更新 ROADMAP.md 的状态与步骤勾选，以及相关文档（docs/IMPLEMENTATION.md、功能基线、设计文档）。遵守文档红线。测试全绿、不留半成品。仅当 ROADMAP 没有可推进步骤时，才从 docs/IMPLEMENTATION.md 缺口里挑一项小改进。'
+const AUTO_EVOLVE_GOAL = '按 docs/AUTO-EVOLUTION.md 的两条线交替规则（开发线按 ROADMAP 优先级、优化线按旧代码优化线优先级；state 里 lastSelectedTrack 记录上一条线，轮换选另一条线）选下一步，只做一步：范围小、一次提交能完成、可验证。做完同步更新 docs/ROADMAP.md 的状态与步骤勾选、lastSelectedTrack，以及相关文档（docs/IMPLEMENTATION.md、基线、设计文档）。遵守文档红线，测试全绿、不留半成品。仅当路线图没有可推进步骤时，才从 docs/IMPLEMENTATION.md 缺口里挑一项小改进。'
 const AUTO_EVOLVE_ACCEPTANCE = [
   '相关测试通过（node --check + 相关 smoke）',
   'ROADMAP.md 与相关文档已同步更新',
@@ -96,7 +96,11 @@ export class SubagentAutopilot {
 
   _users() {
     try {
-      return fs.readdirSync(path.join(this.dataDir, 'users'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+      return fs.readdirSync(path.join(this.dataDir, 'users'), { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        // 只对参与 auto-evolve 的用户（存在 auto-evolve 状态文件）自动派单
+        .filter((userId) => fs.existsSync(this._stateFile(userId, AUTO_EVOLVE_STATE_FILE)))
     } catch {
       return []
     }
@@ -117,6 +121,11 @@ export class SubagentAutopilot {
       this.dailyTimer.unref?.()
     }
     arm()
+    // 启动时恢复：若服务重启丢了定时器（如刚合并完就的重启），立刻补一次续派检查；
+    // 各项闸门（开始时间、冷却、自检、额度）照常生效，不会乱派。
+    for (const userId of this._users()) {
+      try { Promise.resolve(this._chainNext(userId)).catch((err) => this.logger?.error?.('[subagent-autopilot] boot resume failed', err?.message || err)) } catch (err) { this.logger?.error?.('[subagent-autopilot] boot resume error', err?.message || err) }
+    }
   }
 
   stop() {

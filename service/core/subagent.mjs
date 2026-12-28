@@ -27,7 +27,7 @@ const PROTECTED_PATTERN = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'quota_exhausted'])
 const DISPATCH_STAGE_CHAIN = [
-  { name: 'selfcheck', stateFile: 'workspace/selfcheck-state.json', requiredStatus: 'done', taskIdsField: 'taskIds', terminalStatuses: ['completed', 'failed', 'cancelled'] },
+  { name: 'selfcheck', stateFile: 'workspace/selfcheck-state.json', requiredStatus: 'done', taskIdsField: 'taskIds', terminalStatuses: ['completed', 'failed', 'cancelled', 'quota_exhausted'] },
   { name: 'auto-evolve', profiles: ['auto-evolve'] },
 ]
 const OUTCOME_RULES = [
@@ -1117,10 +1117,9 @@ export class SubagentService {
     const reviewerProfile = cfg.reviewerProfile
       || Object.keys(profiles).find((name) => String(profiles[name]?.role || '').toLowerCase() === 'reviewer')
       || ''
-    if (!reviewerProfile || !this.hasProfile(reviewerProfile)) return { failed: true, attempts: 0, error: '未配置 reviewer-role profile' }
-    const reviewerCfg = this.resolveConfig(reviewerProfile)
-    if (reviewerCfg.role !== 'reviewer') return { failed: true, attempts: 0, error: `profile ${reviewerProfile} 的 role 不是 reviewer` }
-    if (reviewerCfg.executor === 'api' && (!reviewerCfg.baseUrl || !reviewerCfg.model || !reviewerCfg.apiKey || !this.fetchImpl)) return { failed: true, attempts: 0, error: '审核代理未配置完整' }
+    const reviewerCfg = reviewerProfile && this.hasProfile(reviewerProfile) ? this.resolveConfig(reviewerProfile) : null
+    const reviewerReady = !!(reviewerCfg && reviewerCfg.role === 'reviewer'
+      && !(reviewerCfg.executor === 'api' && (!reviewerCfg.baseUrl || !reviewerCfg.model || !reviewerCfg.apiKey || !this.fetchImpl)))
     const diff = await this._workspaceDiff(task)
     const b = task.brief || {}
     const lines = [
@@ -1139,6 +1138,11 @@ export class SubagentService {
       `diffStat：\n${String(task.result?.diffStat || '')}`,
       '完整 diff（按文件分块，含每文件变更摘要；每个文件块均为完整内容）：', formatReviewDiffEvidence(diff),
     ]
+    if (!reviewerReady) {
+      // 未配置独立 reviewer 档位时的通用回退：用任务自身模型做一次文字复核（老行为），不让验收直接卡死
+      this._log(userId, task.taskId, { type: 'reviewer_profile_missing_fallback', reviewerProfile })
+      return await this._inlineModelReview(userId, task, cfg, lines)
+    }
     const reviewTask = {
       ...task,
       taskId: `${task.taskId}-review`,
@@ -1158,6 +1162,36 @@ export class SubagentService {
     } catch (err) {
       return { failed: true, attempts: 1, error: String(err?.message || err).slice(0, 300) }
     }
+  }
+
+  /** 模型内联复核（未配置独立 reviewer 档位时的回退；与老实现一致） */
+  async _inlineModelReview(userId, task, cfg, lines) {
+    if (!cfg.baseUrl || !cfg.model || !cfg.apiKey || !this.fetchImpl) {
+      return { failed: true, attempts: 0, error: '审核代理未配置，且任务模型未配置完整' }
+    }
+    const handle = { controller: new AbortController(), cancelled: false }
+    let lastErr = ''
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const data = await this._chat(cfg, {
+          model: cfg.model,
+          messages: [
+            { role: 'system', content: '你是 Polaris 的代码验收助手。程序化测试已通过，请结合完整材料复核；只在发现明确问题时 reject，不确定时 pass 并提示人工关注。严格只输出符合 JSON schema 的对象。' },
+            { role: 'user', content: lines.join('\n') },
+          ],
+          response_format: { type: 'json_object' },
+          temperature: 0,
+        }, handle)
+        const text = String(data?.choices?.[0]?.message?.content || '')
+        const parsed = parseReviewerVerdict(text)
+        if (parsed) return { ...parsed, attempts: attempt, profile: '' }
+        lastErr = `验收模型返回无法解析：${text.slice(0, 150)}`
+      } catch (err) {
+        lastErr = String(err?.message || err).slice(0, 300)
+      }
+      this._log(userId, task.taskId, { type: attempt < 2 ? 'inline_review_retry' : 'inline_review_failed', attempt, error: lastErr })
+    }
+    return { failed: true, attempts: 2, error: lastErr }
   }
 
   async _workspaceDiff(task) {

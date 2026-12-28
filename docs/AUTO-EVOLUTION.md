@@ -21,17 +21,17 @@
 ## 3. 持续迭代流程（循环，直到额度用尽）
 
 1. **夜间自检优先**：当天 `selfcheck-nightly` 的自检派单必须全部结束后，才允许开始 auto-evolve 派单。自检任务以 `origin: "selfcheck"` 派发；auto-evolve 任务使用 `profile: "auto-evolve"`。如果自检状态缺失、日期不是今天、状态不是 `done`，或记录的任务仍处于 queued/running（或其他非终态），派单会返回 `{ deferred: true, reason, hint }`，不会创建/排队任务或消耗并发与额度。显式 `origin: "manual"` 的派单和自检来源不受该闸门限制；省略 origin 时，仍按 profile 判断是否属于受闸门阶段。
-2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
+2. **自动派单（subagent-autopilot，代码层）**：每天 `subagent.autopilotStartHour`（默认 09:00）由代码层触发当天第一单；之后每单成功合并 → 冷却 `subagent.autopilotIntervalMinutes`（默认 30 分钟）后自动续派下一单（`subagent.dispatch`，profile/origin=`auto-evolve`，goal/acceptance/context 内置在 `service/core/subagent-autopilot.mjs`，同时写 `workspace/auto-evolve-state.json`）。失败终态 → 唤醒 Polaris 按 3.1 处理，处理完代码层自动续上；额度耗尽 → 代码层写 `quotaExhausted=true` 停派（跨天自动重置）。定时任务 `auto-evolve-loop` 已停用，不再做定时 AI 轮询。
 3. **两条线交替选步**：每轮先读 `docs/ROADMAP.md`，再对照 `docs/IMPLEMENTATION.md` 和代码核实状态。开发线只按路线图工作包优先级推进：优先选最高优先级「进行中」工作包的下一条未勾选步骤；若没有进行中工作包，选最高优先级「待办」工作包的第一条未勾选步骤。优化线只按审计优先级推进 `docs/ROADMAP.md` 的「旧代码优化线」清单，沿 O1、O2、O3 顺序选最高优先级、未完成且可推进工作包的下一步。两条线按固定交替规则选择：`workspace/auto-evolve-state.json` 记录 `lastSelectedTrack`（`development` 或 `optimization`）；有上次记录时本轮选另一条线，首次运行默认开发线；若轮到的线没有可推进步骤，则选另一条线，不改变该线内部优先级。若两条线都无可推进步骤，本轮不派单，先记录阻塞或完成状态，不从路线图外另挑题。每轮只做选中的一个 checklist 步骤；验证通过后才勾选并同步状态及相关文档。派单时把所选线与步骤写入任务上下文，并在成功创建派单后更新 `lastSelectedTrack`，避免 deferred 或未创建的派单消耗交替顺序。
 4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里完成所选单一步骤；补/跑相关 smoke；运行 `node --check`；同步更新 `docs/ROADMAP.md`、`docs/IMPLEMENTATION.md` 及其他相关文档；提交信息写清「改了什么、为什么」。遇到外部条件阻塞时不要跳过勾选，记录阻塞原因并在本轮按交替规则尝试另一条线；后续仍按优先级挑选该线下一条可推进步骤。
 5. **验收与合并**：程序化测试通过后，将产出交给独立 reviewer-role profile/线程审核。审核代理接收任务书、验收标准、worktree、base commit 和测试结果，自行查看 diff、运行相关测试，并输出 `{ verdict: "pass|reject", feedback }`。pass 后自动合并；reject 将反馈交回产出代理返工，最多 2 次，仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。合并前先把子代理分支 rebase 到最新目标分支（通常是 `main`），再在仓库级锁内串行合并；rebase/merge 冲突或其他可恢复合并错误会记录冲突文件和 git 输出，自动作为返工反馈交给子代理，返工后重新验收并合并；达到返工上限才进入失败终态。审核角色直接采纳其结论，不触发递归验收或合并。
 6. **部署**：每日汇报前（起床问候晨报前）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
-7. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
+7. **额度耗尽**：任务返回 `quotaExhausted=true` 或 Codex `--json` 错误里识别出额度/鉴权失败（`quota_exhausted`）→ 代码层（autopilot）写 `auto-evolve-state.json` 的 `quotaExhausted: true`，`dispatch` 直接拦下当日 auto-evolve 派单，不再重试。
 8. **每日汇报**：原本 07:30 的 `auto-evolve-report` 独立汇报已停用，改为并入每天起床问候（`wake-greeting` 晨报）一起发：把昨天合并的改动汇总成 1-3 句（改了啥 + 提交号），没有改动就一句带过。
 
 ### 3.0.1 自检状态与通用阶段顺序
 
-自检收尾写入用户工作区 `workspace/selfcheck-state.json`，格式为 `{"date":"YYYY-MM-DD","status":"done","taskIds":[...]}`。`date` 按 `scheduler.timezone`（缺省 `Asia/Shanghai`）计算；`status` 只有在当日自检派单流程结束后为 `done`。每个 `taskIds` 对应子代理任务都必须是 `completed`、`failed` 或 `cancelled` 终态，闸门才会放行后续阶段。
+自检收尾写入用户工作区 `workspace/selfcheck-state.json`，格式为 `{"date":"YYYY-MM-DD","status":"done","taskIds":[...]}`。`date` 按 `scheduler.timezone`（缺省 `Asia/Shanghai`）计算；`status` 只有在当日自检派单流程结束后为 `done`。每个 `taskIds` 对应子代理任务都必须是 `completed`、`failed`、`cancelled` 或 `quota_exhausted` 终态，闸门才会放行后续阶段。
 
 阶段顺序由 `subagent.dispatchStages` 配置（阶段名、匹配 profile、前序阶段状态文件及终态契约）；默认链为 `selfcheck → auto-evolve`。后续阶段派单会检查所有前序状态，不依赖某个定时任务名称。
 
