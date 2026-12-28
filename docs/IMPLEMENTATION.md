@@ -849,6 +849,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-28 定时任务 hourly/every 支持安静时段（quietHours）
+
+- `service/core/cron-store.mjs`：`hourly`、`every` 的 schedule 支持可选 `quietHours {start,end}`（跨午夜支持，如 23→7 不触发）。
+- `service/core/tz.mjs`：`cronNextRun` 计算下次触发时跳过安静时段整点。
+- `service/core/tools.mjs`：cron 工具说明补充 `quietHours`。
+- `scripts/smoke-scheduler-tz.mjs`：新增 quietHours 归一化与顺延断言（45 项通过）。
+- 用途：`context-probe` 改为每小时探测但夜间 23:00–07:00 不生效。
+
 ### 2026-12-28 子代理事件驱动自动驾驶员（替代定时轮询）
 
 - 新增 `service/core/subagent-autopilot.mjs`：auto-evolve 成功后代码层自动续派下一单；额度耗尽代码层停机；非成功终态事件唤醒 Polaris（同一终态只唤醒一次）。

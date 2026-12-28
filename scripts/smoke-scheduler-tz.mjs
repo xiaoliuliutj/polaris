@@ -11,7 +11,7 @@ import {
   computeFirstConfirmAtMs,
   computeSkippedConfirmAtMs,
 } from '../service/core/schedule-store.mjs'
-import { CronStore, computeNextRun } from '../service/core/cron-store.mjs'
+import { CronStore, computeNextRun, normalizeSchedule } from '../service/core/cron-store.mjs'
 import { SessionStore } from '../service/core/session-store.mjs'
 import { DeliveryStore } from '../service/core/delivery-store.mjs'
 import { Scheduler } from '../service/core/scheduler.mjs'
@@ -43,6 +43,17 @@ const d2 = cronNextRun(daily, new Date('2026-12-26T01:00:01Z'), tz)
 check('daily 过点后顺延次日', d2 === '2026-12-27T01:00:00.000Z', d2)
 const d3 = cronNextRun(daily, new Date('2026-12-26T01:00:00Z'), tz)
 check('daily 恰好在触发点 → 次日', d3 === '2026-12-27T01:00:00.000Z', d3)
+
+// hourly + quietHours：安静时段（如 23-7）内不触发，顺延到次日第一个非安静整点
+const quietHourly = { type: 'hourly', minute: 23, quietHours: { start: 23, end: 7 } }
+const q1 = cronNextRun(quietHourly, new Date('2026-12-28T22:50:00+08:00'), tz)
+check('hourly 安静时段跨午夜顺延（22:50 → 次日 07:23）', q1 === '2026-12-28T23:23:00.000Z', q1)
+const q2 = cronNextRun(quietHourly, new Date('2026-12-29T06:50:00+08:00'), tz)
+check('hourly 安静时段尾段顺延（06:50 → 07:23）', q2 === '2026-12-28T23:23:00.000Z', q2)
+const q3 = cronNextRun(quietHourly, new Date('2026-12-28T14:44:00+08:00'), tz)
+check('hourly 非安静时段照常（14:44 → 15:23）', q3 === '2026-12-28T07:23:00.000Z', q3)
+const qn = normalizeSchedule({ type: 'hourly', minute: 23, quietHours: { start: 23, end: 7 } })
+check('hourly quietHours 归一化保留', qn.quietHours?.start === 23 && qn.quietHours?.end === 7, JSON.stringify(qn))
 
 // weekly 周一 09:00，从周六出发
 const weekly = { type: 'weekly', dayOfWeek: 1, hour: 9, minute: 0 }
