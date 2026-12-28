@@ -362,7 +362,7 @@ taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 
 ```js
 const subagent = new SubagentService({ config, dataDir, events })
-await subagent.dispatch(userId, { goal, workdir, acceptance, context, waitSeconds }) // 建任务入队并短暂等待终态
+await subagent.dispatch(userId, { goal, workdir, acceptance, context, profile, origin, waitSeconds }) // origin 默认 manual；受阶段闸门阻止时返回 { deferred, reason, hint }
 subagent.status(userId, taskId, { limit }) // 单个任务（含日志尾部）；不传 taskId 按 limit 列最近任务
 subagent.review(userId, taskId, { verdict: 'pass'|'reject', feedback }) // reject 最多返工 2 次
 subagent.cancel(userId, taskId, { reason }) // 用户主动取消并记录原因
@@ -374,6 +374,7 @@ subagent.stop(reason)                // drain / shutdown 取消任务并记录�
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
 - 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收模型调用/JSON 解析失败重试 1 次，两次失败记录需人工验收；响应使用 JSON mode，并容忍 fenced JSON / JSON 前后说明文本。程序化测试失败直接 reject，不调用模型。`scripts/smoke-subagent.mjs` 覆盖程序化 pass/fail、逐文件完整 diff 输入、JSON mode、fenced JSON 容错和解析失败后重试。
 - 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
+- 阶段派单闸门：`subagent.dispatchStages` 可配置阶段链（阶段 `name`、`profiles`、`stateFile`、`requiredStatus`、`taskIdsField`、`terminalStatuses`）；默认 `selfcheck → auto-evolve`。后续阶段派单检查前序阶段状态；默认要求 `workspace/selfcheck-state.json` 日期为 scheduler 时区当天、`status=done`，且 `taskIds` 全部为 `completed` / `failed` / `cancelled`。未满足时返回 `{ deferred: true, reason, hint }`，不创建任务、不入队。`origin` 默认 `manual`；manual 与链内首阶段（当前 selfcheck）来源跳过前序闸门。
 - 图片生成要求能力配置或调用参数提供模型名；不会在运行时代替配置选择某个 provider 的特定模型。
 - 事件：`subagent.task.created/updated`（EventHub）→ `/ws` 转发 `subagent_task`；连接时补发 `subagent_status`（`active` 列表）
 - 执行体（`subagent.executor`，默认 `codex`）：
