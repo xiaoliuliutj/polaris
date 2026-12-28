@@ -124,17 +124,30 @@ export class TaskService {
   }
 
   _finalize(userId, taskId, prompt, result) {
-    const status = result.ok ? 'completed' : 'failed'
+    // cancel() marks the task before the aborted Run unwinds. Preserve that
+    // terminal state instead of letting the late Run result turn cancellation
+    // into a misleading failure.
+    const current = this.taskStore.get(userId, taskId)
+    const cancelled = current?.status === 'cancelled'
+    const status = cancelled ? 'cancelled' : result.ok ? 'completed' : 'failed'
     const next = this.taskStore.update(userId, taskId, {
       runId: result.runId || null,
       status,
-      result: result.ok ? { messageId: result.message?.id || null, text: String(result.message?.text || '').slice(0, 2000) } : null,
-      error: result.ok ? null : result.error,
+      result: cancelled
+        ? current.result
+        : result.ok
+          ? { messageId: result.message?.id || null, text: String(result.message?.text || '').slice(0, 2000) }
+          : null,
+      error: cancelled ? current.error : result.ok ? null : result.error,
       lease: null,
     })
     const task = this.taskStore.get(userId, taskId)
-    this.events.emit(userId, status === 'completed' ? 'task.finished' : 'task.failed', { task: next })
-    if (task?.notify) {
+    // cancel() already emitted task.cancelled synchronously; do not duplicate
+    // that event when the aborted Run finishes asynchronously.
+    if (status !== 'cancelled') {
+      this.events.emit(userId, status === 'completed' ? 'task.finished' : 'task.failed', { task: next })
+    }
+    if (task?.notify && status !== 'cancelled') {
       this.deliveryStore.enqueue(userId, {
         kind: 'task-result',
         content: status === 'completed'
@@ -155,7 +168,9 @@ export class TaskService {
     const cancelled = task.runId ? this.conversation.cancelRun(userId, task.runId) : false
     const next = this.taskStore.update(userId, taskId, { status: 'cancelled', lease: null })
     this.events.emit(userId, 'task.cancelled', { task: next })
-    return { ok: true, cancelled: cancelled || task.status === 'queued' }
+    // A running task can reach this point before _run has stored runId. The
+    // task cancellation is still accepted and _finalize will preserve it.
+    return { ok: true, cancelled: cancelled || ['queued', 'running'].includes(task.status) }
   }
 
   list(userId, { status = null, limit = 50 } = {}) {

@@ -353,7 +353,7 @@ taskService.cancel/list/get
 taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 ```
 
-当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。
+当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。取消任务会先写入 `cancelled`，回合中断后收尾仍保留该终态，不会被改写成 `failed` 或重复投递失败通知。
 跨设备续跑与步骤级恢复尚未实现；`autoResume` 仅对手动恢复生效。
 
 ### 3.8.1 子代理（service/core/subagent.mjs，方向五骨架）
@@ -835,6 +835,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-28 修复后台任务取消状态被覆盖
+
+- `service/core/tasks.mjs`：`_finalize` 检查任务是否已被取消，保留 `cancelled` 终态，并避免取消任务产生失败投递。
+- `scripts/smoke-promote.mjs`：新增运行中后台任务取消及收尾竞态回归验证。
+- 验证：`node --check`、`smoke-promote`。
 
 ### 2026-12-28 明确动态回合上下文与用户消息边界
 
