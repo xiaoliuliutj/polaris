@@ -83,11 +83,15 @@ export class CodexRunner {
     const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : this.timeoutFor(profile)
     const sandbox = profile === 'planner' || profile === 'epic-planner' ? 'read-only' : 'workspace-write'
     const outFile = path.join(os.tmpdir(), `polaris-codex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`)
+    // Windows 下 codex 0.180 的旧沙箱默认拦截所有 shell 命令（CreateProcess rejected by policy）；
+    // 启用 codex 自带的 experimental_windows_sandbox 后 read-only / workspace-write 才能正常跑命令（实测：只读禁写、可写模式可写）。
+    // 这里仍保持各 profile 的沙箱模式，不使用 danger-full-access。
+    const winSandbox = process.platform === 'win32' ? ['--enable', 'experimental_windows_sandbox'] : []
     const args = ['exec']
     if (threadId) {
-      args.push('resume', '--all', '--skip-git-repo-check', '--json', '-o', outFile, String(threadId), '-')
+      args.push('resume', '--all', '--skip-git-repo-check', '--json', '-o', outFile, ...winSandbox, String(threadId), '-')
     } else {
-      args.push('--skip-git-repo-check', '--no-subagents', '-s', sandbox, '-C', wd, '--json', '-o', outFile, '-')
+      args.push('--skip-git-repo-check', '--no-subagents', ...winSandbox, '-s', sandbox, '-C', wd, '--json', '-o', outFile, '-')
     }
     const { cmd, prefix, shell } = resolveCodexCommand(this.bin, this.env)
 
