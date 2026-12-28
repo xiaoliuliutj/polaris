@@ -11,7 +11,7 @@ import { PROTOCOL_VERSION, MSG } from '../../packages/shared/protocol.mjs'
 
 const AUTH_TIMEOUT_MS = 5000
 
-export function attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent = null }) {
+export function attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent = null, onCodeMessage = null, onCodeHello = null }) {
   let authed = false
   let deviceId = null
   let userId = null
@@ -83,6 +83,16 @@ export function attachDeviceChannel({ conn, auth, devices, events, config, onDev
         minSupportedProtocol: min,
       })
       events.emit(userId, MSG.DEVICE_LIST, { devices: devices.list(userId) })
+      try { onCodeHello?.({ userId, deviceId, caps: Array.isArray(msg.caps) ? msg.caps : [] }) } catch {}
+      return
+    }
+
+    // 代码通道（PC code worker）：统一信封 { v:1, id, type, ts, payload }
+    if (typeof msg.type === 'string' && msg.type.startsWith('code.')) {
+      devices.touch(conn)
+      if (typeof onCodeMessage === 'function') {
+        try { onCodeMessage({ userId, deviceId, msg }) } catch (err) { console.error('[device] code message handler error:', err?.message || err) }
+      }
       return
     }
 

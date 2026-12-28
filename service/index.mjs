@@ -31,6 +31,7 @@ import { TaskStore } from './core/task-store.mjs'
 import { TaskService } from './core/tasks.mjs'
 import { SubagentService } from './core/subagent.mjs'
 import { SubagentAutopilot } from './core/subagent-autopilot.mjs'
+import { CodeBridge } from './core/code-bridge.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
@@ -49,6 +50,7 @@ import { createDeviceEventHandler } from './core/device-events.mjs'
 import { createEmailWatcher } from './core/email-watcher.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
+import { killAllWarmSessions } from './core/agent-sdk.mjs'
 
 const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
@@ -65,6 +67,9 @@ try {
 } catch {}
 
 const startedAt = Date.now()
+let releaseManifest = null
+try { releaseManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8')) } catch {}
+const releaseInfo = { commit: releaseManifest?.gitCommit || null, builtAt: releaseManifest?.builtAt || null }
 const auth = new AuthStore(DATA)
 const sessions = new SessionStore(DATA)
 const memory = new MemoryStore(DATA)
@@ -130,7 +135,7 @@ try { selfUpdate.reconcileOnBoot() } catch {}
 const localWorkspace = config.localExec.workspace
   ? path.resolve(config._root, config.localExec.workspace)
   : selfPaths.workspace
-const localExec = config.localExec.enabled
+const localExec = config.localExec.enabled && !config.code?.enabled
   ? new LocalExecutor({
       workspace: localWorkspace,
       limits: config.limits,
@@ -141,11 +146,22 @@ const localExec = config.localExec.enabled
     })
   : null
 console.log(`[tianshu] local-exec ${localExec ? `workspace=${localExec.workspace}` : 'disabled'}`)
+const codeBridge = new CodeBridge({
+  config,
+  dataDir: DATA,
+  events,
+  deliveryStore,
+  sessionStore: sessions,
+  getConversation: () => conversation,
+  devices: null,
+  selfUpdate,
+})
 const devices = new DeviceManager({
   locks,
   localExec,
   onDevicesChanged: (userId) => events.emit(userId, 'device_list', { devices: devices.list(userId) }),
 })
+codeBridge.devices = devices
 const tools = new ToolRegistry({
   devices,
   memory,
@@ -158,6 +174,7 @@ const tools = new ToolRegistry({
   cronStore,
   approvals,
   subagent,
+  codeBridge,
   emit: (userId, type, data) => events.emit(userId, type, data),
 })
 refreshUserToolSchemas(DATA)
@@ -201,9 +218,12 @@ const subagentAutopilot = new SubagentAutopilot({
   config,
   dataDir: DATA,
   subagent,
+  codeBridge,
   getConversation: () => conversation,
 })
+tools.setAutopilot(subagentAutopilot)
 subagent.setTerminalHandler((userId, task) => subagentAutopilot.onTerminal(userId, task))
+codeBridge.setOnTaskResult((userId, task, card) => subagentAutopilot.onCodeTaskResult?.(userId, task, card))
 const handleDeviceEvent = createDeviceEventHandler({
   ledgerStore,
   deliveryStore,
@@ -274,6 +294,7 @@ const v1 = createV1Handler({
 
 const handler = createHttpHandler({
   config,
+  releaseInfo,
   dataDir: DATA,
   webDir: path.join(ROOT, 'web'),
   runtime,
@@ -307,7 +328,7 @@ attachWebSocket(server, { path: '/ws' }, (conn, req) => {
 })
 
 attachWebSocket(server, { path: '/ws/device' }, (conn) => {
-  attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent: handleDeviceEvent })
+  attachDeviceChannel({ conn, auth, devices, events, config, onDeviceEvent: handleDeviceEvent, onCodeMessage: (x) => codeBridge.handleDeviceMessage(x), onCodeHello: (x) => codeBridge.onDeviceHello(x.userId, x.deviceId, x.caps) })
 })
 
 server.listen(config.server.port, config.server.host, () => {
@@ -325,6 +346,7 @@ server.listen(config.server.port, config.server.host, () => {
 
 function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
+  try { killAllWarmSessions(signal) } catch {}
   scheduler.stop()
   taskService.stop()
   subagent.stop(`${signal} 服务停止或部署重启，任务被系统取消`)

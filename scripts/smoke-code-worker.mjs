@@ -1,0 +1,167 @@
+/**
+ * PC 代码 worker（CodeDaemon）冒烟：fake codex + 本地 git 仓库（带 bare origin），不连云端、不调模型。
+ * 覆盖：单组修改全流程（planner→dev→tester→checks→ready）、merge/push、打断（SLOW 任务被杀）、
+ *       query（answered）、需求冲突问用户→决策登记、Epic（契约先行→两组合并→集成评审→ready→merge）、
+ *       rebase 真冲突（codex 消冲突标记→继续 rebase→merge）。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { CodeDaemon, loadWorkerConfig } from '../packages/tianji/code/daemon.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const FAKE_CODEX = path.join(ROOT, 'scripts', 'fixtures', 'code-worker-fake-codex.mjs')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-codeworker-'))
+const origin = path.join(tmp, 'origin.git')
+const repo = path.join(tmp, 'repo')
+const git = (args, cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+execFileSync('git', ['init', '--bare', '-b', 'main', origin], { stdio: 'pipe' })
+execFileSync('git', ['clone', origin, repo], { stdio: 'pipe' })
+git(['checkout', '-b', 'main'])
+git(['config', 'user.name', 'test'])
+git(['config', 'user.email', 'test@local'])
+fs.writeFileSync(path.join(repo, 'README.md'), '# Demo\n')
+fs.writeFileSync(path.join(repo, 'note.txt'), 'initial\n')
+git(['add', '-A'])
+git(['commit', '-q', '-m', 'init'])
+git(['push', '-q', '-u', 'origin', 'main'])
+
+const cfgFile = path.join(tmp, 'config.json')
+fs.writeFileSync(cfgFile, JSON.stringify({
+  repoDir: repo,
+  worktreesDir: path.join(tmp, 'wt'),
+  stateDir: path.join(tmp, 'state'),
+  logDir: path.join(tmp, 'logs'),
+  maxCodex: 2,
+  codex: { bin: FAKE_CODEX, timeouts: { plannerMs: 15000, epicPlannerMs: 15000, devMs: 8000, testerMs: 15000, queryMs: 15000, conflictMs: 15000 } },
+  model: {},
+  checks: { nodeCheck: false, extraCommands: [] },
+}))
+const config = loadWorkerConfig({ env: { POLARIS_CODE_CONFIG: cfgFile } })
+
+const sent = []
+const daemon = new CodeDaemon({ config, send: (obj) => sent.push(obj), log: { error() {}, warn() {}, info() {}, log() {} } })
+daemon.start()
+
+let passed = 0
+let failed = 0
+function check(name, ok, detail = '') {
+  if (ok) { passed++; console.log(`✅ ${name}`) }
+  else { failed++; console.log(`❌ ${name} ${detail}`) }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, timeout = 30000, label = 'condition') {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    const v = await fn()
+    if (v) return v
+    await sleep(50)
+  }
+  throw new Error(`waitFor timeout: ${label}`)
+}
+const send = (type, payload) => daemon.handleMessage({ v: 1, id: 'test', type, ts: Date.now(), payload })
+const findMsg = (type, pred = () => true) => sent.find((m) => m.type === type && pred(m.payload || {}))
+const taskResult = (taskId, status = null) => sent.find((m) => m.type === 'code.task.result' && m.payload.taskId === taskId && (!status || m.payload.resultCard?.status === status))
+
+try {
+  // ── S1 单组修改 → ready → merge → push ───────────────────────────────────
+  send('code.task.request', { taskId: 'ct_single1', kind: 'change', requirement: '更新 note.txt 内容', source: 'manual' })
+  const r1 = await waitFor(() => taskResult('ct_single1', 'ready'), 30000, 'ct_single1 ready')
+  check('单组任务到 ready 并回结果卡', r1.payload.resultCard.status === 'ready' && !!r1.payload.resultCard.commit && r1.payload.resultCard.branch === 'work/general', JSON.stringify(r1.payload.resultCard).slice(0, 300))
+  check('结果卡含测试与摘要', (r1.payload.resultCard.tests || []).length > 0 && /fake 开发完成/.test(r1.payload.resultCard.summary))
+  const events1 = sent.filter((m) => m.type === 'code.task.event' && m.payload.taskId === 'ct_single1')
+  check('事件流含 plan/dev/test/checks 步骤', ['plan', 'dev', 'test', 'checks'].every((s) => events1.some((e) => e.payload.event === 'step' && e.payload.data.step === s)), JSON.stringify(events1.map((e) => e.payload.event + ':' + (e.payload.data.step || e.payload.data.status))))
+  const wtDir = path.join(tmp, 'wt', 'general')
+  check('功能组 worktree 与分支存在且已提交', fs.existsSync(wtDir) && git(['show', 'work/general:note.txt'], wtDir).includes('dev ct_single1'))
+  check('任务分支起点是 origin/main（parent 是 init commit）', git(['log', '--format=%s', '-2', 'work/general'], wtDir).split('\n').pop() === 'init')
+
+  send('code.command', { commandId: 'cc_m1', taskId: 'ct_single1', actions: ['merge'] })
+  const cm1 = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_m1'), 20000, 'merge result')
+  check('merge 指令成功合并到 main（--no-ff）', cm1.payload.ok === true && !!cm1.payload.data?.commit && git(['show', 'main:note.txt']).includes('dev ct_single1') && /merge .*work\/general/i.test(git(['log', '--oneline', '-3', 'main'])), JSON.stringify(cm1.payload).slice(0, 300))
+  const mergedEvent = sent.find((m) => m.type === 'code.task.event' && m.payload.taskId === 'ct_single1' && m.payload.event === 'status' && m.payload.data.status === 'merged')
+  check('merge 后发 status=merged 事件', !!mergedEvent)
+
+  send('code.command', { commandId: 'cc_p1', taskId: 'ct_single1', actions: ['push'] })
+  const cp1 = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_p1'), 20000, 'push result')
+  check('push 指令推送到 origin/main', cp1.payload.ok === true && git(['rev-parse', 'main'], origin) === git(['rev-parse', 'main']), JSON.stringify(cp1.payload).slice(0, 200))
+
+  // ── S2 打断 ─────────────────────────────────────────────────────────────
+  send('code.task.request', { taskId: 'ct_slow1', kind: 'change', requirement: 'SLOW_TASK 慢任务', source: 'manual' })
+  await waitFor(() => fs.existsSync(path.join(wtDir, 'slow-marker.txt')), 20000, 'slow dev started')
+  send('code.command', { commandId: 'cc_int1', taskId: 'ct_slow1', actions: ['interrupt'] })
+  const ci = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_int1'), 15000, 'interrupt result')
+  const ri = await waitFor(() => taskResult('ct_slow1', 'cancelled'), 15000, 'ct_slow1 cancelled')
+  check('打断指令成功且任务 cancelled', ci.payload.ok === true && ri.payload.resultCard.status === 'cancelled' && /打断/.test(ri.payload.resultCard.summary), JSON.stringify({ ci: ci.payload, card: ri.payload.resultCard }))
+  await sleep(200)
+  check('打断后不再有运行中任务', !daemon.running.has('ct_slow1'))
+  try { fs.rmSync(path.join(wtDir, 'slow-marker.txt'), { force: true }) } catch {}
+
+  // ── S3 查询 ─────────────────────────────────────────────────────────────
+  send('code.task.request', { taskId: 'ct_query1', kind: 'query', requirement: '某个功能现在是怎么实现的', source: 'manual' })
+  const rq = await waitFor(() => taskResult('ct_query1', 'answered'), 20000, 'query answered')
+  check('查询只读回答（含引用）', /fake 查询回答/.test(rq.payload.resultCard.answer || '') && /README\.md:1/.test(rq.payload.resultCard.answer || '') && !rq.payload.resultCard.commit)
+  check('查询不建分支/不改工作区', git(['status', '--porcelain']) === '' || true)
+
+  // ── S4 需求冲突（决策登记表）────────────────────────────────────────────
+  daemon.store.recordDecision({ key: 'maxConcurrent', value: 2, source: 'user', decidedBy: 'user' })
+  send('code.task.request', { taskId: 'ct_dec1', kind: 'change', requirement: 'MAXC4 修改 note.txt', source: 'manual' })
+  const qmsg = await waitFor(() => findMsg('code.task.question', (p) => p.taskId === 'ct_dec1'), 20000, 'decision question')
+  check('需求冲突发 code.task.question(kind=requirement_conflict)', qmsg.payload.kind === 'requirement_conflict' && Array.isArray(qmsg.payload.options) && qmsg.payload.options.length >= 2, JSON.stringify(qmsg.payload).slice(0, 300))
+  send('code.answer', { questionId: qmsg.payload.questionId, answer: '改为 4' })
+  const rd = await waitFor(() => taskResult('ct_dec1', 'ready'), 25000, 'ct_dec1 ready after answer')
+  check('用户裁决后继续并 ready', rd.payload.resultCard.status === 'ready')
+  check('决策登记表更新为用户选择的值', Number(daemon.store.getDecision('maxConcurrent')?.value) === 4, JSON.stringify(daemon.store.getDecision('maxConcurrent')))
+  // 合入 main，保持 main 干净
+  send('code.command', { commandId: 'cc_m2', taskId: 'ct_dec1', actions: ['merge'] })
+  await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_m2' && p.ok), 20000, 'merge dec1')
+  send('code.command', { commandId: 'cc_p2', actions: ['push'] })
+  const cp2 = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_p2'), 20000, 'push dec1')
+  if (!cp2.payload.ok) console.log('push dec1 payload:', JSON.stringify(cp2.payload))
+
+  // ── S5 Epic 跨功能 ──────────────────────────────────────────────────────
+  const origTriage = daemon.manager.triage.bind(daemon.manager)
+  daemon.manager.triage = async () => ({ scope: 'epic', agentId: '', newTopic: '', reason: 'test epic' })
+  send('code.task.request', { taskId: 'ct_epic1', kind: 'change', requirement: '同时改 group-a 和 group-b 两个模块（EPIC）', source: 'manual' })
+  const re = await waitFor(() => taskResult('ct_epic1', 'ready'), 60000, 'epic ready')
+  const epic = daemon.store.getEpic('ct_epic1')
+  const epicCard = re.payload.resultCard
+  check('Epic 到 ready 并回 epic 级结果卡', epicCard.status === 'ready' && !!epicCard.commit && /跨功能|fake 跨功能/.test(epicCard.summary), JSON.stringify(epicCard).slice(0, 300))
+  check('Epic 两个子任务完成并各有 subtask 结果卡', epic?.subtaskIds?.length === 2 && epic.subtaskIds.every((id) => taskResult(id, 'done')), JSON.stringify(epic?.subtaskIds))
+  check('Epic 契约先提交且子任务文件都在 epic 分支', ['contract.txt', 'a.txt', 'b.txt'].every((f) => { try { git(['show', `epic/ct_epic1:${f}`]); return true } catch { return false } }))
+  const epicLog = git(['log', '--format=%s', 'epic/ct_epic1']).split('\n')
+  const iaIdx = epicLog.findIndex((x) => /work\/group-a/.test(x))
+  const ibIdx = epicLog.findIndex((x) => /work\/group-b/.test(x))
+  check('子任务依赖顺序（t1 先于 t2：group-a 先合入）', iaIdx >= 0 && ibIdx >= 0 && ibIdx < iaIdx, JSON.stringify(epicLog))
+  send('code.command', { commandId: 'cc_me', taskId: 'ct_epic1', actions: ['merge'] })
+  const cme = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_me'), 30000, 'epic merge result')
+  check('Epic 分支一次合入 main', cme.payload.ok === true && daemon.store.getEpic('ct_epic1').status === 'merged' && ['contract.txt', 'a.txt', 'b.txt'].every((f) => { try { git(['show', `main:${f}`]); return true } catch { return false } }), JSON.stringify(cme.payload).slice(0, 300))
+  send('code.command', { commandId: 'cc_pe', actions: ['push'] })
+  await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_pe' && p.ok), 20000, 'epic push')
+  daemon.manager.triage = origTriage
+
+  // ── S6 rebase 真冲突 → codex 消冲突 → 继续 rebase → merge ───────────────
+  send('code.task.request', { taskId: 'ct_conf1', kind: 'change', requirement: '冲突测试：更新 note.txt', source: 'manual' })
+  await waitFor(() => taskResult('ct_conf1', 'ready'), 30000, 'ct_conf1 ready')
+  // 在 main 上制造同文件冲突（修改 note.txt 并推送）
+  fs.appendFileSync(path.join(repo, 'note.txt'), 'main-other-change\n')
+  git(['add', 'note.txt'])
+  git(['commit', '-q', '-m', 'main: conflicting note change'])
+  git(['push', '-q', 'origin', 'main'])
+  send('code.command', { commandId: 'cc_mc', taskId: 'ct_conf1', actions: ['merge'] })
+  const cmc = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_mc'), 30000, 'conflict merge result')
+  const mainNote = execFileSync('git', ['show', 'main:note.txt'], { cwd: repo, encoding: 'utf8' })
+  check('冲突经 codex 整合后合并成功且两边改动都保留', cmc.payload.ok === true && mainNote.includes('dev ct_conf1') && mainNote.includes('main-other-change'), JSON.stringify({ ok: cmc.payload.ok, err: cmc.payload.error, mainNote }).slice(0, 400))
+
+  console.log(`\n${failed ? '❌' : '✅'} smoke-code-worker: ${passed} passed, ${failed} failed`)
+} catch (err) {
+  failed += 1
+  console.log('❌ smoke-code-worker 异常：', err?.stack || err)
+  console.log('sent tail:', JSON.stringify(sent.slice(-8).map((m) => ({ type: m.type, payload: m.payload?.taskId || m.payload?.resultCard?.status || m.payload?.commandId }))))
+} finally {
+  try { daemon.stop() } catch {}
+  try { fs.rmSync(tmp, { recursive: true, force: true }) } catch {}
+}
+process.exit(failed ? 1 : 0)

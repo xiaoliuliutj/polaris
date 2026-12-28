@@ -76,6 +76,7 @@ const STATIC_FILES = {
 }
 
 export function createHttpHandler({
+  releaseInfo = null,
   config,
   dataDir,
   webDir,
@@ -157,6 +158,8 @@ export function createHttpHandler({
           ok: true,
           name: 'tianshu',
           version,
+          commit: releaseInfo?.commit || null,
+          builtAt: releaseInfo?.builtAt || null,
           protocol: PROTOCOL_VERSION,
           pid: process.pid,
           uptime: Math.round((Date.now() - startedAt) / 1000),
@@ -171,6 +174,8 @@ export function createHttpHandler({
           protocol: PROTOCOL_VERSION,
           minSupportedProtocol: config.compat.minSupportedProtocol,
           service: version,
+          commit: releaseInfo?.commit || null,
+          builtAt: releaseInfo?.builtAt || null,
         })
       }
 

@@ -1187,3 +1187,14 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - **系统任务遇到 `quota_exhausted`**：只把当天 `workspace/auto-evolve-state.json` 标记 `quotaExhausted=true`，停止当天 auto-evolve 派单（`dispatch` 闸门拦截），不唤醒主助手；额度恢复或跨天后自动重置。
 - **其他失败终态**（`failed` / 非用户取消的 `cancelled` / 未完成合并的 `completed`）：仍由 `_wakeOwner` 唤醒 Polaris 按看门狗流程处理；对主人需求额外要求重派不了时由自己动手做完。
 - **验证**：`scripts/smoke-subagent-autopilot.mjs` 覆盖「主人需求额度耗尽 → 代码层自动唤醒亲自接管（去重）」与「auto-evolve 额度耗尽不唤醒」等用例；`scripts/smoke-subagent.mjs` 校验系统提示包含对应指引。
+
+### 2026-12-29 PC 代码端与多子代理（docs/PC-CODE-WORKER-DESIGN.md）
+
+- **云端代码控制面**：`service/core/code-bridge.mjs` + `/ws/device` 的 `code.*` 消息（`code.task.request/command/answer/snapshot/task.event/task.result/task.question/command.result/heartbeat`）；主会话工具 `pc.code_task / pc.code_command / pc.code_answer / pc.code_status` 与路由提示词（`config.code.enabled=true` 时启用，隐藏旧 `subagent.*`；云端不再手改源码，`self.write` 隐藏、`self.update` 仅 git 模式、云端本地 local-exec 停用）。
+- **auto-evolve**：开关 `workspace/auto-evolve-config.json`（默认关；owner 工具 `auto_evolve` action=on/off/status，立即生效）；`code.enabled` 时 autopilot 经 CodeBridge 派 `source=auto-evolve` 任务，续派/冷却/自检闸门/额度停机沿用；到 ready 需主人明确指令合并/推送/上线。
+- **版本可追溯**：`core/build-release.mjs` manifest 写 `gitCommit/gitDirty`；`/health`、`/api/version` 返回 `commit/builtAt`；`self-update` 记录 commit。
+- **主会话 warm session**：`service/core/agent-session.mjs` + `agent-sdk.mjs` 常驻会话（`agent.warmSession.enabled`，空闲 TTL / 配置变化重建；DeepSeek 实测冷启 1.9s → 热 0.62s）。
+- **PC 代码 worker**（`packages/tianji/code/*`）：`CodeDaemon`（队列 / 3 codex 槽 / 功能组串行 / writeSet 锁 / 打断 taskkill / 合并队列 + 冲突 codex 整合 / Epic / 查询 / computer-use / 心跳快照）、`codex-runner`、`git-ops`、`store`、`manager`（triage/需求冲突，Claude+DeepSeek warm 会话）、`prompts`；`packages/tianji/index.mjs` 配置存在时启动并声明 `code.v1`。
+- **代码地图**：`scripts/build-code-map.mjs` 聚合 `docs/code-map/*.md` → `docs/CODE-MAP.md`。
+- **测试**：`scripts/smoke-code-bridge.mjs`（27）、`scripts/smoke-code-autoevolve.mjs`（16）、`scripts/smoke-code-worker.mjs`（21，fake codex + 本地 git）。
+- **暂缓/不做**：App「代码/任务」页暂缓；TLS/域名/数据备份不做；多会话改造不做。

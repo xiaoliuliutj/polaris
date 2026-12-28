@@ -19,6 +19,8 @@ export const TIANJI_CAPS = [
   'echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run',
   'screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control',
   'admin.exec', 'admin.setup', 'admin.status',
+  // PC 代码 worker 能力（仅当本机配置了代码 worker 时由 index.mjs 追加到 hello.caps）
+  'code.v1',
 ]
 
 function hashOf(buf) {

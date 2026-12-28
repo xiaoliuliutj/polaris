@@ -1,5 +1,11 @@
 # 北极星自主迭代（Auto-Evolve）设计方案
 
+> **2026-12-29 迁移到 PC 代码 worker**（实现见 docs/PC-CODE-WORKER-DESIGN.md / docs/IMPLEMENTATION.md）：
+> - 由云端 autopilot 生成 `source=auto-evolve` 任务经 CodeBridge 下发 PC 队列，不再由云端 codex 直接改 `/opt/polaris/src`；
+> - 开关：`workspace/auto-evolve-config.json`（owner 工具 `auto_evolve` on/off/status，默认关闭，立即生效）；
+> - 不再自动合并/推送/上线：任务到 `ready` 后需主人明确指令；
+> - 每日开始时间 / 续派冷却 / 自检闸门 / 额度停机沿用；本文档下列旧流程中与上述冲突处以上述为准。
+
 > 2026-12-28 主人提出：让 AI 子代理每天照着北极星的设计方案，自主慢慢更新。
 > 方案由子代理在自己判断范围内确定；本喵负责派单、验收、部署与每日汇报。
 

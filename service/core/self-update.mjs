@@ -389,6 +389,7 @@ export class SelfUpdateManager {
     if (!['deploy', 'rollback'].includes(act)) throw new Error('action 只能是 deploy 或 rollback')
     const md = String(mode || 'local').toLowerCase()
     if (act === 'deploy' && !['local', 'git'].includes(md)) throw new Error('mode 只能是 local 或 git')
+    if (act === 'deploy' && md === 'local' && this.config?.code?.enabled) throw new Error('已启用 PC 代码执行面：仅允许从 git 部署（mode=git）')
     const refValue = String(ref || '').trim()
     const meta = { action: act, mode: act === 'deploy' ? md : null, ref: refValue || null, by: by || null }
     const job = () => (act === 'rollback' ? this._deployRollback(meta) : this._deployVersion({ ...meta, mode: md, ref: refValue }))
@@ -425,7 +426,7 @@ export class SelfUpdateManager {
     try {
       const result = await job()
       // 正常 deploy 成功时本进程会被 supervisor 重启，走不到这里；未重启场景（测试/模拟）补记
-      this._finishMeta(meta, { ok: true, release: result?.current || result?.release || null })
+      this._finishMeta(meta, { ok: true, release: result?.current || result?.release || null, commit: result?.commit || null })
       return result
     } catch (err) {
       this._finishMeta(meta, { ok: false, error: String(err?.message || err).slice(0, 500) })

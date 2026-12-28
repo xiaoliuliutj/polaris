@@ -42,6 +42,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     autoCompactPercent: 50,
     requireApprovalTools: ['exec.run'],
     approvalTimeoutMs: 300000,
+    // 主会话常驻会话（streaming-input 保活；空闲 TTL 回收；配置/系统提示/工具变化时重建）
+    warmSession: { enabled: false, idleMs: 300000 },
   },
   model: {
     provider: 'mock',
