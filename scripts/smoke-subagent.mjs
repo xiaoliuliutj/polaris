@@ -527,10 +527,10 @@ process.stdin.on('end', () => {
     flush: () => {},
   })
   const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
-  check('没有配置 reviewer role 时回退到内联模型复核', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && /验收模型/.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
-  check('自动验收失败后通知说明需手动验收', deliveredFail.length === 1 && /手动检查|subagent\.review/.test(deliveredFail[0].item.content) && deliveredFail[0].item.meta?.outcome?.stage === 'auto_review', JSON.stringify(deliveredFail))
+  check('未配置 reviewer profile 时使用内置 reviewer 职能代理（独立线程，不用单独配模型）', ft.status === 'completed' && ft.review?.verdict === 'pass' && ft.autoReview?.ok === true && ft.autoReview?.profile === 'reviewer', JSON.stringify({ review: ft.review, autoReview: ft.autoReview }))
+  check('内置 reviewer 通过后通知走验收通过文案', deliveredFail.length === 1 && /验收/.test(deliveredFail[0].item.content) && deliveredFail[0].item.meta?.outcome?.stage === 'auto_review', JSON.stringify(deliveredFail))
   const failLog = failService.status('u6', ft.taskId).log || []
-  check('未配置审核代理时写入回退与自动验收失败日志', failLog.some((e) => e.type === 'reviewer_profile_missing_fallback') && failLog.some((e) => e.type === 'auto_review_failed'))
+  check('内置 reviewer 审核日志记录 profile/role', failLog.some((e) => e.type === 'reviewer_dispatched' && e.profile === 'reviewer' && e.role === 'reviewer') && failService.resolveConfig('reviewer').role === 'reviewer' && failService.hasProfile('reviewer'))
 
   // 11. 常驻线程空闲 2 小时自动刷新
   const profFile2 = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
