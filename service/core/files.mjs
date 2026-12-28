@@ -99,7 +99,11 @@ export class FileStore {
   get(userId, fileId) {
     const entry = this._read(userId).items.find((item) => item.id === fileId)
     if (!entry) return null
-    const dir = entry.box === 'outbox' ? outboxDir(this.dataDir, userId) : inboxDir(this.dataDir, userId)
+    const dir = entry.box === 'outbox'
+      ? outboxDir(this.dataDir, userId)
+      : entry.box === 'sent'
+        ? sentDir(this.dataDir, userId)
+        : inboxDir(this.dataDir, userId)
     const abs = path.join(dir, entry.stored)
     if (!fs.existsSync(abs)) return null
     return { ...entry, path: abs }

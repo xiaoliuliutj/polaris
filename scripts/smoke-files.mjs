@@ -96,6 +96,16 @@ try {
 
   const outbox = await api('/api/files?box=outbox', { token })
   check('outbox 有生成文件', (outbox.json.data?.files || []).some((f) => f.name === 'note.md'))
+  const generated = (outbox.json.data?.files || []).find((f) => f.name === 'note.md')
+  const archive = generated
+    ? await api(`/api/files/${generated.id}/archive`, { method: 'POST', token })
+    : { status: 0, json: {} }
+  check('归档 outbox 文件', !!generated && archive.status === 200 && archive.json?.ok === true, JSON.stringify(archive.json))
+  const sent = await api('/api/files?box=sent', { token })
+  const archived = (sent.json.data?.files || []).find((f) => f.id === generated?.id)
+  const sentDownload = archived ? await api(`/api/files/${archived.id}/download`, { token }) : { status: 0, res: { text: async () => '' } }
+  const sentContent = await sentDownload.res.text()
+  check('归档后 sent 文件仍可下载', !!archived && sentDownload.status === 200 && sentContent.includes('这是 Agent 生成的文件'), sentContent.slice(0, 120))
 
   console.log(`\n结果：${passed} passed, ${failed} failed`)
   if (failed) {
