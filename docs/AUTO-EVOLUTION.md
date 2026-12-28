@@ -37,6 +37,11 @@
 - 循环派单任务每轮也要检查最近是否有失败的 auto-evolve 任务：有则先按上面兜底处理，处理完再派下一单。
 - 失败与介入结果在每日 07:30 汇报里如实说明。
 
+## 3.2 子代理编码规范（必读）
+
+- 所有子代理任务必须遵守 `docs/SUBAGENT-CODING-GUIDELINES.md`（从 Polaris skills 迁移的纪律：最小改动、范围纪律、反防御性编程、通用设计不针对特例打补丁、交付报告规范）。
+- 子代理系统提示中内置该规范核心规则，任务书不必重复粘贴；发现代码中的妥协/硬编码/未适配/单 case 补丁应优先用通用方案修复，修不完的写进审计报告。
+
 ## 4. 红线与约束（子代理必须遵守）
 
 - 不改受保护文件：`.env`、`polaris.config.json`、`/opt/polaris/core/`、`supervisor.mjs`、`polaris.mjs`、`package.json`、`config/rules.md`；不读取/不写入任何凭证。注意：`service/core/`、`service/`、`packages/`、`web/`、`docs/`、`scripts/` 是正常代码区，可以修改（别和只读的 `/opt/polaris/core/` 混淆）。
