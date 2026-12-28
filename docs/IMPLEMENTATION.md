@@ -374,7 +374,8 @@ subagent.stop(reason)                // drain / shutdown 取消任务并记录�
 - 子代理系统提示内置 `docs/SUBAGENT-CODING-GUIDELINES.md` 的核心纪律：最小改动、范围控制、避免吞错和无依据兜底、通用修复不针对单 case 打补丁，以及如实报告未完成项与交付文件。
 - 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id` 与对应 `worktree`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程；**worktree 变了就丢弃旧线程重新起线程**（`codex exec resume` 会沿用线程最初的 cwd 且不支持 `-C`，旧 worktree 已删会把改动写歪，日志 `codex_thread_worktree_reset`）
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
-- 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收先保留程序化测试前置门槛；通过后委派给独立 reviewer-role profile，审核代理收到任务书、验收标准、worktree、base commit、程序化结果和 diff，并自行检查/运行相关测试，返回 `{ verdict: "pass|reject", feedback }`。pass 自动合并；reject 反馈进入产出代理返工，最多 2 次。审核角色直接采纳其结论，不递归验收/合并。`scripts/smoke-subagent.mjs` 覆盖 reviewer profile、pass 合并、reject 返工、非递归和程序化 pass/fail。
+- 合并前会把子代理分支 rebase 到目标仓库当前分支（通常为 `main`）；同一仓库的自动合并使用仓库级进程锁串行化。rebase/merge 冲突或其他可恢复合并错误会记录 git 冲突文件与输出，自动带反馈返工并重新验收，达到返工上限才进入失败终态。
+- 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收先保留程序化测试前置门槛；通过后委派给独立 reviewer-role profile，审核代理收到任务书、验收标准、worktree、base commit、程序化结果和 diff，并自行检查/运行相关测试，返回 `{ verdict: "pass|reject", feedback }`。pass 自动合并；reject 反馈进入产出代理返工，最多 2 次。审核角色直接采纳其结论，不递归验收/合并。`scripts/smoke-subagent.mjs` 覆盖 reviewer profile、pass 合并、reject 返工、非递归、程序化 pass/fail 及分支落后 main / 并发合并互斥 / 冲突返工。
 - 多子代理接口：`subagent.profiles = { name: { role, executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`role` 通用配置（默认 `developer`，审核配置使用 `reviewer`）；`subagent.reviewerProfile` 可显式指定审核 profile，否则使用首个 `role: "reviewer"` 的 profile。`subagent.dispatch` 传 `profile` 选择（默认 `default`）。
 - 阶段派单闸门：`subagent.dispatchStages` 可配置阶段链（阶段 `name`、`profiles`、`stateFile`、`requiredStatus`、`taskIdsField`、`terminalStatuses`）；默认 `selfcheck → auto-evolve`。后续阶段派单检查前序阶段状态；默认要求 `workspace/selfcheck-state.json` 日期为 scheduler 时区当天、`status=done`，且 `taskIds` 全部为 `completed` / `failed` / `cancelled`。未满足时返回 `{ deferred: true, reason, hint }`，不创建任务、不入队。`origin` 默认 `manual`；显式传入 `origin: "manual"` 与链内首阶段（当前 selfcheck）来源跳过前序闸门。省略 origin 时按 profile 匹配阶段，因此 auto-evolve profile 仍受闸门控制。
 - 图片生成要求能力配置或调用参数提供模型名；不会在运行时代替配置选择某个 provider 的特定模型。
@@ -857,6 +858,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - `service/compat/v1-http.mjs`：用量目录不存在时保持空结果；其它读取错误附带目录上下文并以 HTTP 500 返回。
 - `scripts/smoke-app-v1.mjs`：覆盖缺失目录与目录路径异常两种行为。
 - 验证：`node --check`、`smoke-app-v1`。
+
+### 2026-12-28 子代理合并对齐、互斥与冲突返工
+
+- `service/core/subagent.mjs`：任务启动与自动合并前将 worktree rebase 到目标分支；按仓库串行化自动合并；冲突和其他合并错误进入统一可恢复返工队列，反馈包含冲突文件与 git 输出，返工后重新验收合并。
+- `scripts/smoke-subagent.mjs`：新增分支落后 main 自动对齐、同仓库并发合并互斥、冲突自动返工三项覆盖。
+- 验证：`node --check service/core/subagent.mjs`、`node --check scripts/smoke-subagent.mjs`、`node scripts/smoke-subagent.mjs`（71 项通过）。
 
 ### 2026-12-28 修复日程完成确认的配置时区偏差
 

@@ -309,6 +309,9 @@ export class SubagentService {
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     this.queue = []
     this.running = new Map()
+    // 合并会同时改动目标仓库的 index/HEAD；同一进程内按仓库串行，避免并发
+    // 任务互相覆盖合并状态。不同仓库仍可并行合并。
+    this.mergeLocks = new Map()
     this.cleanupTimer = null
     this.cleanupBootTimer = null
   }
@@ -693,31 +696,90 @@ export class SubagentService {
     const repo = task.workspace?.repo
     const branch = task.workspace?.branch
     if (!repo || !branch) return task
-    try {
-      const target = String((await execFileAsync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
-      const dirty = String((await execFileAsync('git', ['-C', repo, 'status', '--porcelain'], { timeout: 15000 })).stdout || '').trim()
-      if (dirty) {
-        task = this._save(userId, { ...task, merge: { merged: false, into: target, error: '目标仓库工作区不干净，未自动合并', at: nowIso() } })
-        this._log(userId, task.taskId, { type: 'auto_merge_skipped', reason: 'dirty' })
-        return task
-      }
+    const lockKey = path.resolve(repo)
+    return this._withMergeLock(lockKey, async () => {
+      let target = String(task.workspace?.targetBranch || '').trim()
       try {
+        target = target || String((await execFileAsync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+        const dirty = String((await execFileAsync('git', ['-C', repo, 'status', '--porcelain'], { timeout: 15000 })).stdout || '').trim()
+        if (dirty) throw new Error('目标仓库工作区不干净，未自动合并')
+
+        // main 可能在子代理执行期间前进；先把子代理分支对齐当前目标分支，
+        // 再合并，确保落后的分支不会把旧版本带回主线。
+        await execFileAsync('git', ['-c', 'user.name=Polaris Subagent', '-c', 'user.email=subagent@local', '-C', task.workspace.worktree, 'rebase', target], { timeout: 60000 })
         await execFileAsync('git', [
           '-c', 'user.name=Polaris Subagent', '-c', 'user.email=subagent@local',
           '-C', repo, 'merge', '--no-ff', branch, '-m', `merge ${branch}: ${String(task.brief?.goal || '').slice(0, 60).replace(/\s+/g, ' ')}`,
         ], { timeout: 60000 })
         const commit = String((await execFileAsync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
-        task = this._save(userId, { ...task, merge: { merged: true, into: target, commit, at: nowIso() } })
-        this._log(userId, task.taskId, { type: 'auto_merged', into: target, commit })
+        task = this._save(userId, { ...task, merge: { merged: true, into: target, commit, aligned: true, at: nowIso() } })
+        this._log(userId, task.taskId, { type: 'auto_merged', into: target, commit, aligned: true })
+        return task
       } catch (err) {
+        const detail = String(err?.stderr || err?.message || err).trim().slice(0, 500)
+        let conflictFiles = []
+        try {
+          conflictFiles = String((await execFileAsync('git', ['-C', task.workspace.worktree, 'diff', '--name-only', '--diff-filter=U'], { timeout: 15000 })).stdout || '')
+            .split('\n').map((f) => f.trim()).filter(Boolean)
+        } catch {}
         try { await execFileAsync('git', ['-C', repo, 'merge', '--abort'], { timeout: 15000 }) } catch {}
-        task = this._save(userId, { ...task, merge: { merged: false, into: target, error: String(err?.stderr || err?.message || err).slice(0, 300), at: nowIso() } })
-        this._log(userId, task.taskId, { type: 'auto_merge_failed', error: task.merge.error })
+        try { await execFileAsync('git', ['-C', task.workspace.worktree, 'rebase', '--abort'], { timeout: 15000 }) } catch {}
+        const conflict = conflictFiles.length > 0 || /conflict|merge|rebase/i.test(detail)
+        const feedback = [
+          `自动合并前已尝试将 ${branch} 对齐 ${target || 'main'}，${conflict ? '发生冲突' : '未完成'}`,
+          conflictFiles.length ? `冲突文件：${conflictFiles.join(', ')}` : '',
+          detail ? `git 信息：${detail}` : '',
+          '请在当前 worktree 解决冲突并重新提交，之后会重新验收并合并。',
+        ].filter(Boolean).join('；')
+        const failed = this._save(userId, {
+          ...task,
+          merge: { merged: false, into: target, recoverable: true, conflict, conflictFiles, error: feedback, at: nowIso() },
+        })
+        this._log(userId, task.taskId, { type: conflict ? 'auto_merge_conflict' : 'auto_merge_failed', error: feedback, conflictFiles })
+        return this._queueMergeRework(userId, failed, feedback)
       }
-    } catch (err) {
-      this._log(userId, task.taskId, { type: 'auto_merge_failed', error: String(err?.message || err).slice(0, 300) })
+    })
+  }
+
+  async _withMergeLock(repo, fn) {
+    const previous = this.mergeLocks.get(repo) || Promise.resolve()
+    let release
+    const current = new Promise((resolve) => { release = resolve })
+    this.mergeLocks.set(repo, current)
+    await previous
+    try { return await fn() } finally {
+      release()
+      if (this.mergeLocks.get(repo) === current) this.mergeLocks.delete(repo)
     }
-    return task
+  }
+
+  _queueMergeRework(userId, task, feedback) {
+    if ((task.attempts || 0) < (task.maxAttempts || 2)) {
+      const next = this._save(userId, {
+        ...task,
+        status: 'queued',
+        error: null,
+        postProcessing: false,
+        finishedAt: null,
+        review: { verdict: 'reject', feedback, auto: true, at: nowIso() },
+        brief: { ...task.brief, reviewNotes: [...(task.brief?.reviewNotes || []), feedback] },
+      })
+      this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
+      // 自动验收收尾仍在当前执行槽时，交给 _runTask.finally() 再泵队列，
+      // 避免同一 task 在旧 handle 尚未释放前被重复启动；手动 review 则立即泵队列。
+      if (!this.running.has(task.taskId)) this._pump()
+      return next
+    }
+    const failed = this._save(userId, {
+      ...task,
+      status: 'failed',
+      error: { code: 'SUBAGENT_MERGE_FAILED', message: feedback },
+      postProcessing: false,
+      finishedAt: nowIso(),
+    })
+    this._emit(userId, 'subagent.task.updated', { task: this._present(failed) })
+    this._notify(userId, failed)
+    return failed
   }
 
   _cleanupStateFile() {
@@ -925,6 +987,7 @@ export class SubagentService {
       if (!task.workspace) {
         task = this._save(userId, { ...task, workspace: await this._prepareWorkspace(userId, task) })
       }
+      task = await this._alignWorkspace(userId, task)
       const loop = cfg.executor === 'codex'
         ? await this._codexLoop(task, cfg, handle)
         : await this._agentLoop(task, cfg, handle)
@@ -1138,6 +1201,10 @@ export class SubagentService {
       throw subagentErr('SUBAGENT_NOT_GIT', `workdir 不是 git 仓库：${repo}`)
     }
     if (!top) throw subagentErr('SUBAGENT_NOT_GIT', `workdir 不是 git 仓库：${repo}`)
+    let targetBranch = ''
+    try {
+      targetBranch = String((await execFileAsync('git', ['-C', top, 'symbolic-ref', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
+    } catch {}
     const branch = `subagent/${task.taskId}`
     const worktree = path.join(this._dir(userId), 'worktrees', task.taskId)
     ensureDir(path.dirname(worktree))
@@ -1151,8 +1218,37 @@ export class SubagentService {
     try {
       baseCommit = String((await execFileAsync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { timeout: 15000 })).stdout || '').trim()
     } catch {}
-    this._log(userId, task.taskId, { type: 'worktree', repo: top, branch, worktree, baseCommit })
-    return { repo: top, branch, worktree, baseCommit }
+    this._log(userId, task.taskId, { type: 'worktree', repo: top, branch, worktree, baseCommit, targetBranch })
+    return { repo: top, branch, worktree, baseCommit, targetBranch }
+  }
+
+  async _alignWorkspace(userId, task) {
+    const workspace = task.workspace
+    if (!workspace?.worktree || !workspace?.repo) return task
+    let target = String(workspace.targetBranch || '').trim()
+    if (!target) {
+      try { target = String((await execFileAsync('git', ['-C', workspace.repo, 'symbolic-ref', '--short', 'HEAD'], { timeout: 15000 })).stdout || '').trim() } catch {}
+    }
+    if (!target) return task
+    try {
+      await execFileAsync('git', ['-c', 'user.name=Polaris Subagent', '-c', 'user.email=subagent@local', '-C', workspace.worktree, 'rebase', target], { timeout: 60000 })
+      if (workspace.targetBranch !== target) {
+        task = this._save(userId, { ...task, workspace: { ...workspace, targetBranch } })
+      }
+      return task
+    } catch (err) {
+      const detail = String(err?.stderr || err?.message || err).trim().slice(0, 400)
+      let files = []
+      try {
+        files = String((await execFileAsync('git', ['-C', workspace.worktree, 'diff', '--name-only', '--diff-filter=U'], { timeout: 15000 })).stdout || '')
+          .split('\n').map((f) => f.trim()).filter(Boolean)
+      } catch {}
+      try { await execFileAsync('git', ['-C', workspace.worktree, 'rebase', '--abort'], { timeout: 15000 }) } catch {}
+      const feedback = [`任务开始时尝试对齐 ${target} 发生冲突`, files.length ? `冲突文件：${files.join(', ')}` : '', detail ? `git 信息：${detail}` : '', '请在当前 worktree 解决后再提交。']
+        .filter(Boolean).join('；')
+      this._log(userId, task.taskId, { type: 'workspace_rebase_conflict', target, files, error: detail })
+      return this._save(userId, { ...task, workspace: { ...workspace, targetBranch: target }, brief: { ...task.brief, reviewNotes: [...(task.brief?.reviewNotes || []), feedback] } })
+    }
   }
 
   async _finalizeWorkspace(userId, task) {

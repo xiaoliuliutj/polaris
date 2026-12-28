@@ -24,7 +24,7 @@
 2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
 3. **两条线交替选步**：每轮先读 `docs/ROADMAP.md`，再对照 `docs/IMPLEMENTATION.md` 和代码核实状态。开发线只按路线图工作包优先级推进：优先选最高优先级「进行中」工作包的下一条未勾选步骤；若没有进行中工作包，选最高优先级「待办」工作包的第一条未勾选步骤。优化线只按审计优先级推进 `docs/ROADMAP.md` 的「旧代码优化线」清单，沿 O1、O2、O3 顺序选最高优先级、未完成且可推进工作包的下一步。两条线按固定交替规则选择：`workspace/auto-evolve-state.json` 记录 `lastSelectedTrack`（`development` 或 `optimization`）；有上次记录时本轮选另一条线，首次运行默认开发线；若轮到的线没有可推进步骤，则选另一条线，不改变该线内部优先级。若两条线都无可推进步骤，本轮不派单，先记录阻塞或完成状态，不从路线图外另挑题。每轮只做选中的一个 checklist 步骤；验证通过后才勾选并同步状态及相关文档。派单时把所选线与步骤写入任务上下文，并在成功创建派单后更新 `lastSelectedTrack`，避免 deferred 或未创建的派单消耗交替顺序。
 4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里完成所选单一步骤；补/跑相关 smoke；运行 `node --check`；同步更新 `docs/ROADMAP.md`、`docs/IMPLEMENTATION.md` 及其他相关文档；提交信息写清「改了什么、为什么」。遇到外部条件阻塞时不要跳过勾选，记录阻塞原因并在本轮按交替规则尝试另一条线；后续仍按优先级挑选该线下一条可推进步骤。
-5. **验收与合并**：程序化测试通过后，将产出交给独立 reviewer-role profile/线程审核。审核代理接收任务书、验收标准、worktree、base commit 和测试结果，自行查看 diff、运行相关测试，并输出 `{ verdict: "pass|reject", feedback }`。pass 后自动合并；reject 将反馈交回产出代理返工，最多 2 次，仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。审核角色直接采纳其结论，不触发递归验收或合并。
+5. **验收与合并**：程序化测试通过后，将产出交给独立 reviewer-role profile/线程审核。审核代理接收任务书、验收标准、worktree、base commit 和测试结果，自行查看 diff、运行相关测试，并输出 `{ verdict: "pass|reject", feedback }`。pass 后自动合并；reject 将反馈交回产出代理返工，最多 2 次，仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。合并前先把子代理分支 rebase 到最新目标分支（通常是 `main`），再在仓库级锁内串行合并；rebase/merge 冲突或其他可恢复合并错误会记录冲突文件和 git 输出，自动作为返工反馈交给子代理，返工后重新验收并合并；达到返工上限才进入失败终态。审核角色直接采纳其结论，不触发递归验收或合并。
 6. **部署**：每日汇报前（起床问候晨报前）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
 7. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
 8. **每日汇报**：原本 07:30 的 `auto-evolve-report` 独立汇报已停用，改为并入每天起床问候（`wake-greeting` 晨报）一起发：把昨天合并的改动汇总成 1-3 句（改了啥 + 提交号），没有改动就一句带过。
@@ -76,5 +76,6 @@
 
 - 子代理：`subagent.dispatch / status / review / cancel`；profile 可通过 `role` 分配职能（默认 developer；配置 reviewer-role profile 并由 `reviewerProfile` 指定，或自动选择 reviewer role）；程序化检查后独立审核 + 自动合并 + 带反馈返工 + 完成通知（通知同时写入会话，以 Polaris 口吻）。
 - 子代理沙箱已放开（`danger-full-access`），可在 worktree 里跑 smoke 和 git 子进程。
+- 自动合并按仓库加锁，避免并发任务同时操作同一个目标仓库的 index；合并前自动对齐最新目标分支，冲突会自动返工，不会把一次暂时性合并失败永久卡在 `completed_merge_failed`。
 - 定时任务：`auto-evolve-loop`（每 30 分钟循环派单，额度用尽即停）、`auto-evolve-report`（每天 07:30 汇报）。
 - 状态文件：`workspace/auto-evolve-state.json`（每天 taskId / 状态 / 摘要）。

@@ -320,6 +320,55 @@ process.stdin.on('end', () => {
   const ad = await autoService.dispatch('u3', { goal: '自动验收测试', workdir: repoAuto, acceptance: ['README 包含 updated by subagent'], waitSeconds: 15 })
   check('自动验收通过（review.auto）', ad.status === 'completed' && ad.review?.verdict === 'pass' && ad.review?.auto === true, JSON.stringify(ad))
   check('验收通过自动合并回主仓库', ad.merge?.merged === true && fs.readFileSync(path.join(repoAuto, 'README.md'), 'utf8').includes('updated by subagent'), JSON.stringify(ad.merge))
+
+  // 8.1 合并前自动对齐落后的分支、同仓库合并互斥、冲突自动返工
+  const mergeService = new SubagentService({ config: { subagent: { autoMerge: true } }, dataDir, env, logger: { error() {} } })
+  const makeMergeBranch = (name, files = {}) => {
+    const dir = mkRepo(name)
+    execFileSync('git', ['-C', dir, 'branch', '-M', 'main'])
+    const wt = path.join(tmp, `${name}-wt`)
+    const branch = `subagent/${name}`
+    execFileSync('git', ['-C', dir, 'worktree', 'add', '-q', '-b', branch, wt, 'main'])
+    for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(wt, file), content)
+    execFileSync('git', ['-C', wt, 'add', '-A'])
+    execFileSync('git', ['-C', wt, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', `change ${name}`])
+    return { dir, wt, branch, task: { taskId: `sub_merge_${name}`, userId: 'u-merge', status: 'completed', attempts: 1, maxAttempts: 2, profile: 'default', brief: { goal: `merge ${name}` }, workspace: { repo: dir, worktree: wt, branch, targetBranch: 'main' } } }
+  }
+  const lagging = makeMergeBranch('merge-lagging', { 'feature.txt': 'feature\n' })
+  fs.writeFileSync(path.join(lagging.dir, 'main.txt'), 'main advanced\n')
+  execFileSync('git', ['-C', lagging.dir, 'add', '-A'])
+  execFileSync('git', ['-C', lagging.dir, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'advance main'])
+  const lagResult = await mergeService._autoMerge('u-merge', lagging.task)
+  check('分支落后 main 时合并前自动 rebase 对齐', lagResult.merge?.merged === true && lagResult.merge?.aligned === true && fs.existsSync(path.join(lagging.dir, 'main.txt')), JSON.stringify(lagResult.merge))
+
+  const concurrentRepo = mkRepo('merge-concurrent')
+  execFileSync('git', ['-C', concurrentRepo, 'branch', '-M', 'main'])
+  const makeConcurrentBranch = (name, file, content) => {
+    const wt = path.join(tmp, `${name}-wt`)
+    const branch = `subagent/${name}`
+    execFileSync('git', ['-C', concurrentRepo, 'worktree', 'add', '-q', '-b', branch, wt, 'main'])
+    fs.writeFileSync(path.join(wt, file), content)
+    execFileSync('git', ['-C', wt, 'add', '-A'])
+    execFileSync('git', ['-C', wt, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', `change ${name}`])
+    return { taskId: `sub_merge_${name}`, userId: 'u-merge', status: 'completed', attempts: 1, maxAttempts: 2, profile: 'default', brief: { goal: `merge ${name}` }, workspace: { repo: concurrentRepo, worktree: wt, branch, targetBranch: 'main' } }
+  }
+  const concurrentA = { task: makeConcurrentBranch('merge-concurrent-a', 'a.txt', 'a\n') }
+  const concurrentB = { task: makeConcurrentBranch('merge-concurrent-b', 'b.txt', 'b\n') }
+  const [concurrentResultA, concurrentResultB] = await Promise.all([
+    mergeService._autoMerge('u-merge', concurrentA.task),
+    mergeService._autoMerge('u-merge', concurrentB.task),
+  ])
+  check('同一仓库并发合并由仓库级锁串行化', concurrentResultA.merge?.merged === true && concurrentResultB.merge?.merged === true && fs.existsSync(path.join(concurrentRepo, 'a.txt')) && fs.existsSync(path.join(concurrentRepo, 'b.txt')), JSON.stringify({ a: concurrentResultA.merge, b: concurrentResultB.merge }))
+
+  const conflict = makeMergeBranch('merge-conflict', { 'README.md': '# subagent\n' })
+  fs.writeFileSync(path.join(conflict.dir, 'README.md'), '# main\n')
+  execFileSync('git', ['-C', conflict.dir, 'add', '-A'])
+  execFileSync('git', ['-C', conflict.dir, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'conflicting main'])
+  const conflictService = new SubagentService({ config: { subagent: { autoMerge: true } }, dataDir, env, logger: { error() {} } })
+  conflictService._pump = () => {}
+  const conflictResult = await conflictService._autoMerge('u-merge-conflict', conflict.task)
+  check('合并冲突自动打回子代理并携带冲突信息返工', conflictResult.status === 'queued' && conflictResult.merge?.conflict === true && conflictResult.brief?.reviewNotes?.some((note) => /README\.md|冲突/.test(note)), JSON.stringify(conflictResult))
+
   const autoHistory = sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 })
   check('完成后写猫娘口吻通知并 flush', delivered.length === 1 && /主人/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
   check('完成通知追加到会话时间线且不泄露任务书', autoHistory.length === 1 && autoHistory[0].role === 'assistant' && /主人/.test(autoHistory[0].text) && !autoHistory[0].text.includes('自动验收测试'), JSON.stringify(autoHistory))
