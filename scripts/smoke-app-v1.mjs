@@ -553,6 +553,20 @@ try {
   const umd = await api(`/api/v1/usage/message?turnId=${encodeURIComponent(turnId || '')}`, { token })
   check('v1 单轮用量明细', Array.isArray(umd.json.records) && umd.json.records.length === 1)
 
+  const usagePath = path.join(tmp, 'data', 'users', me.json.userId, 'app', 'usage')
+  const usageBackup = `${usagePath}.backup`
+  fs.renameSync(usagePath, usageBackup)
+  try {
+    const missingUsage = await api(`/api/v1/usage/summary?${range}`, { token })
+    check('v1 用量目录不存在时返回空汇总', missingUsage.status === 200 && missingUsage.json.summary?.messageTotal === 0, JSON.stringify(missingUsage.json))
+    fs.writeFileSync(usagePath, 'not a directory')
+    const unreadableUsage = await api(`/api/v1/usage/summary?${range}`, { token })
+    check('v1 用量目录读取故障返回 500', unreadableUsage.status === 500 && /读取用量目录失败/.test(unreadableUsage.json.error), JSON.stringify(unreadableUsage.json))
+  } finally {
+    fs.rmSync(usagePath, { force: true })
+    fs.renameSync(usageBackup, usagePath)
+  }
+
   // ---- 附件上传 / 媒体 / 带附件消息 ----
   const fileBuffer = Buffer.from('v1 附件内容 hello', 'utf8')
   const up = await api('/api/v1/upload', {

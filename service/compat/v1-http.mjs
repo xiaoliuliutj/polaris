@@ -142,10 +142,16 @@ function tokenTotal(tokens) {
 
 /** 读取区间内的用量记录（按 usage 目录里实际存在的月份文件遍历，避免「全部」区间空转几百年） */
 function readUsageRows(usageStore, dataDir, userId, { fromMs = 0, toMs = Infinity } = {}) {
+  const dir = usageDir(dataDir, userId)
   let names = []
   try {
-    names = fs.readdirSync(usageDir(dataDir, userId)).filter((n) => /^\d{4}-\d{2}\.jsonl$/.test(n))
-  } catch {}
+    names = fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}\.jsonl$/.test(n))
+  } catch (err) {
+    if (err.code === 'ENOENT') return []
+    const failure = new Error(`读取用量目录失败（${dir}）：${err.message}`, { cause: err })
+    failure.status = 500
+    throw failure
+  }
   const rows = []
   for (const name of names) {
     const month = name.slice(0, 7)
