@@ -306,6 +306,7 @@ export class SubagentService {
       enabled: sc.enabled !== false,
       baseUrl,
       model,
+      reasoningEffort: String(sc.reasoningEffort || 'high'),
       apiKeyEnv,
       apiKey,
       maxConcurrent: Math.max(1, Number(sc.maxConcurrent) || 2),
@@ -1141,9 +1142,12 @@ export class SubagentService {
       try { fs.rmSync(outFile, { force: true }) } catch {}
       // 子代理需要在隔离 worktree 内跑本地 smoke 和 git 子进程；workspace-write 沙箱会阻止
       // 监听端口和启动子进程。resume 自身不声明 -s，因此把同样的档位放在 exec 层。
+      // 模型与推理强度按档位配置传给 codex（不依赖全局 config.toml 的默认模型）
+      const modelArgs = cfg.model ? ['-m', cfg.model] : []
+      const effortArgs = cfg.reasoningEffort ? ['--effort', cfg.reasoningEffort] : []
       const args = threadId
-        ? ['exec', '-s', 'danger-full-access', 'resume', '--skip-git-repo-check', '--all', '--json', '-o', outFile, threadId, '-']
-        : ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'danger-full-access', '--json', '-o', outFile, '-']
+        ? ['exec', '-s', 'danger-full-access', ...modelArgs, ...effortArgs, 'resume', '--skip-git-repo-check', '--all', '--json', '-o', outFile, threadId, '-']
+        : ['exec', '--skip-git-repo-check', '-C', wt, '-s', 'danger-full-access', ...modelArgs, ...effortArgs, '--json', '-o', outFile, '-']
       let child
       try {
         child = spawn(cfg.codexBin, args, {
