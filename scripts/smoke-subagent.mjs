@@ -318,13 +318,39 @@ process.stdin.on('end', () => {
       brief: { goal: '不要把这段内部任务书推进聊天' },
       finishedAt: `2026-12-28T00:00:0${index}Z`,
       merge: status === 'completed' ? { merged: true } : null,
+      error: status === 'failed' ? { message: '执行器超时，未能完成修改' } : null,
     }
     terminalService._save('u-terminal', task)
     terminalService._notify('u-terminal', task)
     terminalService._notify('u-terminal', task)
   }
+  const mergeFailedTask = {
+    taskId: 'sub_terminal_merge-failed',
+    status: 'completed',
+    profile: 'default',
+    brief: { goal: '自动合并失败原因' },
+    merge: { merged: false, error: '目标分支存在冲突，自动合并已回滚' },
+  }
+  const reviewFailedTask = {
+    taskId: 'sub_terminal_review-failed',
+    status: 'completed',
+    profile: 'default',
+    brief: { goal: '自动验收失败原因' },
+    autoReview: { ok: false, error: '验收服务暂时不可用' },
+  }
+  for (const task of [mergeFailedTask, reviewFailedTask]) {
+    terminalService._save('u-terminal', task)
+    terminalService._notify('u-terminal', task)
+    terminalService._notify('u-terminal', task)
+  }
   const terminalHistory = terminalSessions.history('u-terminal', terminalSessions.getCurrentId('u-terminal'), { limit: 0 })
-  check('四种终态都写入助手消息并保留 delivery', terminalHistory.length === 4 && terminalDelivered.length === 4 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && !m.text.includes('内部任务书')), JSON.stringify({ terminalHistory, terminalDelivered }))
+  const terminalFailedText = terminalHistory.find((m) => m.text.includes('执行器超时'))?.text || ''
+  const terminalMergeFailedText = terminalHistory.find((m) => m.text.includes('目标分支存在冲突'))?.text || ''
+  const terminalReviewFailedText = terminalHistory.find((m) => m.text.includes('验收服务暂时不可用'))?.text || ''
+  check('终态都写入助手消息并保留 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && !m.text.includes('内部任务书')), JSON.stringify({ terminalHistory, terminalDelivered }))
+  check('失败通知带具体原因且不是笼统文案', /执行器超时/.test(terminalFailedText) && !terminalFailedText.includes('没做成，晚点一起看看喵'), terminalFailedText)
+  check('自动合并失败通知带错误摘要', /目标分支存在冲突/.test(terminalMergeFailedText), terminalMergeFailedText)
+  check('自动验收失败通知带错误摘要', /验收服务暂时不可用/.test(terminalReviewFailedText), terminalReviewFailedText)
 
   // 9. 自动验收 reject → 自动返工 → 2 次后失败并通知
   const repoRej = mkRepo('repo-rej')
@@ -341,7 +367,7 @@ process.stdin.on('end', () => {
   const rFinal = await waitTerminal(rejService, 'u4', rd.taskId, 20000)
   const rTask = rejService.status('u4', rd.taskId)
   check('自动验收 reject 返工 2 次后失败', rFinal === 'failed' && rTask.attempts === 2 && rTask.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify({ rFinal, attempts: rTask.attempts, err: rTask.error }))
-  check('失败也写猫娘口吻通知', deliveredRej.length === 1 && /主人/.test(deliveredRej[0].item.content), JSON.stringify(deliveredRej))
+  check('失败通知带验收反馈且写猫娘口吻', deliveredRej.length === 1 && /主人/.test(deliveredRej[0].item.content) && /README 里没看到要求的那行/.test(deliveredRej[0].item.content) && !deliveredRej[0].item.content.includes('没做成，晚点一起看看喵'), JSON.stringify(deliveredRej))
 
   // 10. 自动验收失败重试一次 & 两次都失败记录 + 通知
   const repoRetry = mkRepo('repo-retry')
@@ -367,7 +393,7 @@ process.stdin.on('end', () => {
   })
   const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
   check('自动验收重试后仍失败 → 记录 autoReview 失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && ft.autoReview?.attempts === 2 && /internal error/i.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
-  check('自动验收失败后通知提示需手动验收', deliveredFail.length === 1 && /手动看看/.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
+  check('自动验收失败后通知带错误摘要并提示需手动验收', deliveredFail.length === 1 && /手动看看/.test(deliveredFail[0].item.content) && /internal error/i.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
   const failLog = failService.status('u6', ft.taskId).log || []
   check('自动验收重试失败日志记录 2 次尝试', failLog.some((e) => e.type === 'auto_review_retry') && failLog.some((e) => e.type === 'auto_review_failed' && e.attempt === 2))
 
