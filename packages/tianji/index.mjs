@@ -18,6 +18,8 @@ import { PROTOCOL_VERSION } from '../shared/protocol.mjs'
 import { createTools, TIANJI_CAPS } from './tools.mjs'
 import { ExecSessions } from './exec.mjs'
 import { loadConfig } from '../shared/config.mjs'
+import { loadWorkerConfig } from './code/daemon.mjs'
+import { CodeDaemon } from './code/daemon.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
 const config = loadConfig(ROOT)
@@ -31,6 +33,10 @@ const WORKSPACE_NAME = path.basename(WORKSPACE)
 const CAPS = TIANJI_CAPS
 
 const tools = createTools({ workspace: WORKSPACE, limits: config.limits })
+// PC 代码 worker（docs/PC-CODE-WORKER-DESIGN.md）：配置存在时启用；不存在时保持纯天玑执行器
+const workerConfig = loadWorkerConfig()
+let codeDaemon = null
+let sendForDaemon = null
 const execs = new ExecSessions({
   safePath: tools.safePath,
   killTree: tools.killTree,
@@ -55,6 +61,11 @@ function clearDevice() {
 }
 function send(obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj))
+}
+if (workerConfig) {
+  codeDaemon = new CodeDaemon({ config: workerConfig, send: (obj) => send(obj), log: console })
+  codeDaemon.start()
+  console.log('[tianji] code worker enabled:', JSON.stringify({ repoDir: workerConfig.repoDir, stateDir: workerConfig.stateDir, maxCodex: workerConfig.maxCodex }))
 }
 
 async function pair() {
@@ -138,7 +149,7 @@ function connect() {
         type: 'hello',
         deviceId: device.deviceId,
         name: DEVICE_NAME,
-        caps: CAPS,
+        caps: codeDaemon ? CAPS : CAPS.filter((c) => c !== 'code.v1'),
         platform: `${process.platform}-${process.arch}`,
         workspaceId: WORKSPACE_ID,
         workspaceName: WORKSPACE_NAME,
@@ -149,10 +160,16 @@ function connect() {
 
     if (msg.type === 'hello_ack') {
       console.log('[tianji] registered as', msg.deviceId, 'protocol=', msg.protocol)
+      try { codeDaemon?.onConnected() } catch (err) { console.log('[tianji] code daemon onConnected error:', err.message) }
       return
     }
 
     if (msg.type === 'heartbeat_ack') return
+
+    if (typeof msg.type === 'string' && msg.type.startsWith('code.')) {
+      if (codeDaemon) codeDaemon.handleMessage(msg)
+      return
+    }
 
     if (msg.type === 'call') {
       const { callId, tool } = msg
@@ -211,6 +228,7 @@ async function start() {
 
 process.on('SIGINT', () => {
   closedByUser = true
+  try { codeDaemon?.stop() } catch {}
   clearInterval(heartbeat)
   execs.killAll()
   try { ws?.close() } catch {}
