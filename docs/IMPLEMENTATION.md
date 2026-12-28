@@ -1175,3 +1175,15 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 | 主文档 §19 P0 契约 | errors/config/model/tools 已按契约落地 |
 | 功能文档 §1/§8 Android | `packages/tianquan/android`（会话/任务/日程/审批/设置/设备） |
 | 任务系统方案 | Run/Step + Task 基础已实现；租约/promote 未实现 |
+
+---
+
+## 12. 子代理额度耗尽时的接管规则
+
+代码层在 `service/core/subagent-autopilot.mjs` 的 `onTerminal(userId, task)` 中按任务来源区分处理：
+
+- **任务分类**：`origin` 为 `auto-evolve` / `selfcheck` 的属于系统任务；其余（缺省为 `manual`，即主人提出的需求）属于主人需求。
+- **主人需求遇到 `quota_exhausted`**：`_wakeQuotaTakeover` 在 `workspace/subagent-autopilot-state.json` 的 `woken` 下写入 `<taskId>:quota_takeover` 去重记录，并调用 `conversation.runTurn`（`channel=scheduler`）唤醒 Polaris 接管回合，携带原任务的 taskId、档位、目标、验收标准与上下文；回合中先确认需求是否已完成，未完成则由 Polaris 自己动手实现，不依赖提示词自觉。
+- **系统任务遇到 `quota_exhausted`**：只把当天 `workspace/auto-evolve-state.json` 标记 `quotaExhausted=true`，停止当天 auto-evolve 派单（`dispatch` 闸门拦截），不唤醒主助手；额度恢复或跨天后自动重置。
+- **其他失败终态**（`failed` / 非用户取消的 `cancelled` / 未完成合并的 `completed`）：仍由 `_wakeOwner` 唤醒 Polaris 按看门狗流程处理；对主人需求额外要求重派不了时由自己动手做完。
+- **验证**：`scripts/smoke-subagent-autopilot.mjs` 覆盖「主人需求额度耗尽 → 代码层自动唤醒亲自接管（去重）」与「auto-evolve 额度耗尽不唤醒」等用例；`scripts/smoke-subagent.mjs` 校验系统提示包含对应指引。
