@@ -1,0 +1,45 @@
+# 北极星自主迭代（Auto-Evolve）设计方案
+
+> 2026-12-28 主人提出：让 AI 子代理每天照着北极星的设计方案，自主慢慢更新。
+> 方案由子代理在自己判断范围内确定；本喵负责派单、验收、部署与每日汇报。
+
+## 1. 目标
+
+- 每天由代码子代理（Codex）自主挑一项对北极星有价值的小改进，完成后提交管理（分支 → 测试 → 提交 → 验收通过合并 main）。
+- 不逐次打断主人；每天早上统一汇报「昨天改了什么」。
+- 额度/配额用完就停，不重试、不硬撑。
+- 主人在意的是：纯让 AI 代理自主构建，能做出什么样子。
+
+## 2. 输入文档（子代理每次必须读）
+
+- `docs/JARVIS-BASELINE-v1.0.md`（功能基线）
+- `docs/IMPLEMENTATION.md`（当前实现与缺口清单）
+- 本文档（流程、边界、验收）
+- 代码现状（`/opt/polaris/src`，git 历史可看最近改动，避免重复）
+
+## 3. 每日流程（固定）
+
+1. **02:30 派单**：定时任务 `auto-evolve-daily` 触发本喵调用 `subagent.dispatch`（workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并把 taskId 记到 `workspace/auto-evolve-state.json`。
+2. **子代理自主决策**：读文档与代码，自己决定今天做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
+3. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；提交信息写清「改了什么、为什么」。
+4. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败。
+5. **部署**：每日汇报前（07:30）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
+6. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → 记 `quota_exhausted`，当天停止，不重试。
+7. **每日汇报**：07:30 定时任务 `auto-evolve-report` 把昨天合并的改动汇总成简短消息发主人（改了啥 + 提交号），没有改动就一句带过。
+
+## 4. 红线与约束（子代理必须遵守）
+
+- 不改受保护文件：`.env`、`polaris.config.json`、`polaris.config.example.json` 之外的示例可以更新但不得写真实密钥；不读取/不写入任何凭证；不碰 `core/`、`supervisor.mjs`、`polaris.mjs`、`package.json`。
+- 不改 `config/rules.md`、全局规则、人设。
+- 不碰主人隐私数据（用户会话、记忆、工作区），除非是修该功能的代码且仅做只读测试数据。
+- 不做被主人否决的方向（旧聊天渠道等一律不提）。
+- 改动要小、可回滚、可验证；优先补 `docs/IMPLEMENTATION.md` 里列出的缺口和已知 bug。
+- 每次提交只做一件事，commit 信息规范；不 force push，不改写历史。
+- 不把子代理原始内部信息直接推给主人（聊天里的通知由本喵口吻表达）。
+
+## 5. 与现有机制的关系
+
+- 子代理：`subagent.dispatch / status / review / cancel`；自动验收 + 自动合并 + 完成通知（通知同时写入会话，以 Polaris 口吻）。
+- 子代理沙箱已放开（`danger-full-access`），可在 worktree 里跑 smoke 和 git 子进程。
+- 定时任务：`auto-evolve-daily`（02:30）、`auto-evolve-report`（07:30）。
+- 状态文件：`workspace/auto-evolve-state.json`（每天 taskId / 状态 / 摘要）。
