@@ -836,6 +836,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-28 修复日程完成确认的配置时区偏差
+
+- `service/core/schedule-store.mjs`：完成确认的深夜顺延与“次日 10:00”计算统一使用 `ScheduleStore` 的 `scheduler.timezone`，避免服务器本地时区导致跨时区日程错时。
+- `scripts/smoke-scheduler-tz.mjs`：新增 America/New_York 的深夜顺延与次日 10:00 回归断言。
+- 验证：`node --check`、`smoke-scheduler-tz`。
+
 ### 2026-12-28 修复后台任务取消状态被覆盖
 
 - `service/core/tasks.mjs`：`_finalize` 检查任务是否已被取消，保留 `cancelled` 终态，并避免取消任务产生失败投递。

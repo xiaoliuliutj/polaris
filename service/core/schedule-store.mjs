@@ -18,7 +18,7 @@ import path from 'node:path'
 import { userDir, ensureUserDirs } from './paths.mjs'
 import { readJson, writeJson } from './json-store.mjs'
 import { newId } from '../../packages/shared/ids.mjs'
-import { parseLocalDateTime } from './tz.mjs'
+import { parseLocalDateTime, zonedParts, zonedToInstant } from './tz.mjs'
 
 export const MAX_CONFIRM_ASKS = 3
 export const MAX_CONFIRM_SKIPS = 3
@@ -40,24 +40,34 @@ function nowIso() {
 }
 
 /** 询问落在 23:00–08:30 就顺延到 08:30，避免半夜追问 */
-function shiftOutOfQuietHours(ms) {
-  const d = new Date(ms)
-  const minutesOfDay = d.getHours() * 60 + d.getMinutes()
+function shiftOutOfQuietHours(ms, timezone = 'Asia/Shanghai') {
+  const parts = zonedParts(new Date(ms), timezone)
+  const minutesOfDay = parts.hour * 60 + parts.minute
   const quietEndMinutes = CONFIRM_QUIET_END_HOUR * 60 + CONFIRM_QUIET_END_MINUTE
   if (minutesOfDay >= CONFIRM_QUIET_START * 60) {
-    d.setDate(d.getDate() + 1)
-    d.setHours(CONFIRM_QUIET_END_HOUR, CONFIRM_QUIET_END_MINUTE, 0, 0)
-    return d.getTime()
+    const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1))
+    return zonedToInstant({
+      year: nextDay.getUTCFullYear(),
+      month: nextDay.getUTCMonth() + 1,
+      day: nextDay.getUTCDate(),
+      hour: CONFIRM_QUIET_END_HOUR,
+      minute: CONFIRM_QUIET_END_MINUTE,
+    }, timezone).getTime()
   }
   if (minutesOfDay < quietEndMinutes) {
-    d.setHours(CONFIRM_QUIET_END_HOUR, CONFIRM_QUIET_END_MINUTE, 0, 0)
-    return d.getTime()
+    return zonedToInstant({
+      year: parts.year,
+      month: parts.month,
+      day: parts.day,
+      hour: CONFIRM_QUIET_END_HOUR,
+      minute: CONFIRM_QUIET_END_MINUTE,
+    }, timezone).getTime()
   }
   return ms
 }
 
 /** 首次确认询问时间（毫秒）：max(预计完成时间, 提醒时间 + 30 分钟冷却)，再避开 23:00–08:30。autoComplete 直接在 expectedDoneAt 触发。 */
-export function computeFirstConfirmAtMs(schedule) {
+export function computeFirstConfirmAtMs(schedule, timezone = 'Asia/Shanghai') {
   if (!schedule) return null
   const start = Date.parse(schedule.startAt)
   if (!Number.isFinite(start)) return null
@@ -69,23 +79,27 @@ export function computeFirstConfirmAtMs(schedule) {
   if (schedule.autoComplete) return expected
   const remindAt = start - (Number(schedule.remindBeforeMinutes) || 0) * 60_000
   const at = Math.max(expected, remindAt + REMINDER_CONFIRM_COOLDOWN_MS)
-  return shiftOutOfQuietHours(at)
+  return shiftOutOfQuietHours(at, timezone)
 }
 
 /** 一次询问后的下次触发时间：confirmCount=1 → +4h；=2 → +12h；>=3 → +24h（超时检查） */
-export function computeNextConfirmAtMs(schedule, nowMs = Date.now()) {
+export function computeNextConfirmAtMs(schedule, nowMs = Date.now(), timezone = 'Asia/Shanghai') {
   const count = Number(schedule?.confirmCount) || 0
   if (count >= MAX_CONFIRM_ASKS) return nowMs + CONFIRM_TIMEOUT_AFTER_LAST_ASK_MS
   const idx = Math.max(0, Math.min(CONFIRM_INTERVAL_AFTER_ASK_MS.length - 1, count - 1))
-  return shiftOutOfQuietHours(nowMs + CONFIRM_INTERVAL_AFTER_ASK_MS[idx])
+  return shiftOutOfQuietHours(nowMs + CONFIRM_INTERVAL_AFTER_ASK_MS[idx], timezone)
 }
 
 /** 已知还没完成被跳过后的下次确认：次日 10:00 */
-export function computeSkippedConfirmAtMs(nowMs = Date.now()) {
-  const d = new Date(nowMs)
-  d.setDate(d.getDate() + 1)
-  d.setHours(CONFIRM_SKIP_DEFER_HOUR, 0, 0, 0)
-  return d.getTime()
+export function computeSkippedConfirmAtMs(nowMs = Date.now(), timezone = 'Asia/Shanghai') {
+  const parts = zonedParts(new Date(nowMs), timezone)
+  const nextDay = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1))
+  return zonedToInstant({
+    year: nextDay.getUTCFullYear(),
+    month: nextDay.getUTCMonth() + 1,
+    day: nextDay.getUTCDate(),
+    hour: CONFIRM_SKIP_DEFER_HOUR,
+  }, timezone).getTime()
 }
 
 function normalizeEstimatedMinutes(value) {
@@ -106,7 +120,7 @@ function defaultExpectedDoneAt(startAt, estimatedMinutes) {
 }
 
 /** 兼容旧数据与补齐派生字段（不写盘，只返回规范化对象） */
-function normalizeSchedule(raw) {
+function normalizeSchedule(raw, timezone = 'Asia/Shanghai') {
   const item = { ...raw }
   const startMs = Date.parse(item.startAt)
   const est = normalizeEstimatedMinutes(item.estimatedMinutes) || null
@@ -131,7 +145,7 @@ function normalizeSchedule(raw) {
   item.confirmStoppedAt = item.confirmStoppedAt || null
   item.nextConfirmAt = item.nextConfirmAt || null
   if (['pending', 'unconfirmed'].includes(item.status) && !item.confirmStoppedAt && !item.nextConfirmAt) {
-    const first = computeFirstConfirmAtMs(item)
+    const first = computeFirstConfirmAtMs(item, timezone)
     item.nextConfirmAt = first ? new Date(first).toISOString() : null
   }
   if (item.status === 'done' || item.status === 'cancelled') item.nextConfirmAt = null
@@ -159,7 +173,7 @@ export class ScheduleStore {
   _read(userId) {
     const data = readJson(this._file(userId), { version: 1, items: [] })
     const items = Array.isArray(data.items) ? data.items : []
-    return { version: 1, items: items.map(normalizeSchedule) }
+    return { version: 1, items: items.map((item) => normalizeSchedule(item, this.timezone)) }
   }
 
   _write(userId, data) {
@@ -236,7 +250,7 @@ export class ScheduleStore {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     }
-    const first = computeFirstConfirmAtMs(item)
+    const first = computeFirstConfirmAtMs(item, this.timezone)
     item.nextConfirmAt = first ? new Date(first).toISOString() : null
     const data = this._read(userId)
     data.items.push(item)
@@ -357,7 +371,7 @@ export class ScheduleStore {
       if (timingChanged || !item.nextConfirmAt) {
         const deferredBySkip = !timingChanged && (Number(item.confirmSkipCount) || 0) > 0 && !!item.nextConfirmAt
         if (!deferredBySkip) {
-          const first = computeFirstConfirmAtMs(item)
+          const first = computeFirstConfirmAtMs(item, this.timezone)
           item.nextConfirmAt = first ? new Date(first).toISOString() : null
         }
       }
@@ -438,7 +452,7 @@ export class ScheduleStore {
     item.confirmCount = (Number(item.confirmCount) || 0) + 1
     item.confirmSkipCount = 0
     item.lastConfirmAt = iso
-    item.nextConfirmAt = new Date(computeNextConfirmAtMs(item, now.getTime())).toISOString()
+    item.nextConfirmAt = new Date(computeNextConfirmAtMs(item, now.getTime(), this.timezone)).toISOString()
     item.updatedAt = iso
     this._write(userId, data)
     return item
@@ -461,7 +475,7 @@ export class ScheduleStore {
       item.nextConfirmAt = null
       if (!item.outcome) item.outcome = `连续 ${MAX_CONFIRM_SKIPS} 次到点确认时已知未完成，已停止询问`
     } else {
-      item.nextConfirmAt = new Date(computeSkippedConfirmAtMs(now.getTime())).toISOString()
+      item.nextConfirmAt = new Date(computeSkippedConfirmAtMs(now.getTime(), this.timezone)).toISOString()
     }
     this._write(userId, data)
     return item
