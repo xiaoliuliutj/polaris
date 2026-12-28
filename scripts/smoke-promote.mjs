@@ -63,6 +63,14 @@ try {
   const setup = await api('/api/setup', { method: 'POST', body: { username: 'owner', password: 'test1234' } })
   const token = setup.json.data.token
 
+  const badHistoryLimit = await api('/api/session/history?limit=-2', { token })
+  const badRunsLimit = await api('/api/runs?limit=NaN', { token })
+  const badTasksLimit = await api('/api/tasks?limit=-2', { token })
+  check('列表 limit 非法值回退到安全范围',
+    badHistoryLimit.json.ok && (badHistoryLimit.json.data?.messages || []).length <= 1 &&
+    badRunsLimit.json.ok && (badRunsLimit.json.data?.runs || []).length === 0 &&
+    badTasksLimit.json.ok && (badTasksLimit.json.data?.tasks || []).length === 0)
+
   const sendPromise = api('/api/session/send', {
     method: 'POST',
     token,
