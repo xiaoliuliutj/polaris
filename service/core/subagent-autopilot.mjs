@@ -1,0 +1,215 @@
+/**
+ * 子代理自动驾驶员（subagent-autopilot）
+ *
+ * 在服务端代码层完成「事件驱动」的后续动作，不依赖任何定时 AI 轮询：
+ *   1) auto-evolve 任务成功合并后，自动续派下一单（自检优先闸门、额度耗尽、当天条件都在代码层判断）
+ *   2) 子代理额度耗尽（quota_exhausted）→ 当天 auto-evolve 自动停止并写状态
+ *   3) 任意任务进入非成功终态 → 唤醒 Polaris 的内部回合去按看门狗流程处理（同一 taskId+终态只唤醒一次）
+ *
+ * 数据侧状态文件均在用户工作区 workspace/ 下：
+ *   auto-evolve-state.json          （auto-evolve 轮次状态：date / taskId / quotaExhausted …）
+ *   subagent-autopilot-state.json   （已唤醒记录，避免同一终态重复唤醒）
+ */
+import path from 'node:path'
+import { userDir } from './paths.mjs'
+import { readJson, writeJson } from './json-store.mjs'
+
+const AUTO_EVOLVE_STATE_FILE = 'workspace/auto-evolve-state.json'
+const AUTOPILOT_STATE_FILE = 'workspace/subagent-autopilot-state.json'
+
+const AUTO_EVOLVE_GOAL = '按 docs/AUTO-EVOLUTION.md 的要求，从 docs/ROADMAP.md 里选「进行中」或优先级最高的「待办」工作包的下一步（只做一步，范围小、一次提交能完成、可验证）；做完同步更新 ROADMAP.md 的状态与步骤勾选，以及相关文档（docs/IMPLEMENTATION.md、功能基线、设计文档）。遵守文档红线。测试全绿、不留半成品。仅当 ROADMAP 没有可推进步骤时，才从 docs/IMPLEMENTATION.md 缺口里挑一项小改进。'
+const AUTO_EVOLVE_ACCEPTANCE = [
+  '相关测试通过（node --check + 相关 smoke）',
+  'ROADMAP.md 与相关文档已同步更新',
+  '只改必要文件',
+  '不影响后续功能（无半成品、无阻塞）',
+  '只做一步改进，commit 信息写清代码改动与文档更新两项',
+  '附改动文件清单与关键 diff 摘要',
+]
+const AUTO_EVOLVE_CONTEXT = '今天是当前日期；设计文档 docs/AUTO-EVOLUTION.md、路线图 docs/ROADMAP.md（读它取下一步）；红线：不改 .env、polaris.config.json、/opt/polaris/core/、supervisor.mjs、polaris.mjs、package.json、config/rules.md，不读凭证，不做被否决的方向；service/core/、packages/、web/、docs/、scripts/ 是正常代码区可以改；额度不足就停。'
+
+/** 非成功终态：需要唤醒 Polaris 处理的结果（quota 由额度停机单独处理） */
+function needsWake(task) {
+  const status = task?.status
+  if (status === 'failed') return true
+  if (status === 'cancelled') {
+    const source = task?.cancellation?.source
+    return source !== 'user'
+  }
+  if (status === 'completed') {
+    const key = String(task?.outcome?.key || '')
+    if (key === 'completed_merged') return false
+    // 自动验收/自动合并失败、或未完成验收就结束的任务
+    return true
+  }
+  return false
+}
+
+export class SubagentAutopilot {
+  constructor({ config, dataDir, subagent, getConversation, logger = console }) {
+    this.config = config
+    this.dataDir = dataDir
+    this.subagent = subagent
+    this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
+    this.logger = logger
+  }
+
+  _today() {
+    const timeZone = this.config?.scheduler?.timezone || 'Asia/Shanghai'
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+      const get = (t) => parts.find((p) => p.type === t)?.value || ''
+      return `${get('year')}-${get('month')}-${get('day')}`
+    } catch {
+      return new Date().toISOString().slice(0, 10)
+    }
+  }
+
+  _stateFile(userId, rel) {
+    return path.join(userDir(this.dataDir, userId), rel)
+  }
+
+  readAutoEvolveState(userId) {
+    return readJson(this._stateFile(userId, AUTO_EVOLVE_STATE_FILE), {}) || {}
+  }
+
+  writeAutoEvolveState(userId, patch) {
+    const next = { ...this.readAutoEvolveState(userId), ...patch, updatedAt: new Date().toISOString() }
+    writeJson(this._stateFile(userId, AUTO_EVOLVE_STATE_FILE), next)
+    return next
+  }
+
+  _readAutopilotState(userId) {
+    const state = readJson(this._stateFile(userId, AUTOPILOT_STATE_FILE), null)
+    return state && typeof state === 'object' ? { woken: {}, ...state } : { woken: {} }
+  }
+
+  _markWoken(userId, key) {
+    const state = this._readAutopilotState(userId)
+    state.woken[key] = new Date().toISOString()
+    writeJson(this._stateFile(userId, AUTOPILOT_STATE_FILE), state)
+  }
+
+  isAutoEvolveTask(task) {
+    return task?.origin === 'auto-evolve' || task?.profile === 'auto-evolve'
+  }
+
+  /** 入口：子代理任务到达终态后由 SubagentService._notify 调用 */
+  async onTerminal(userId, task) {
+    if (!userId || !task?.taskId) return { skipped: true }
+    try {
+      if (task.status === 'quota_exhausted') {
+        this._markQuotaExhausted(userId, task)
+        return { action: 'quota-stop' }
+      }
+      const auto = this.isAutoEvolveTask(task)
+      const ok = task.status === 'completed' && task.outcome?.key === 'completed_merged'
+      if (auto && ok) {
+        const next = await this._chainNext(userId)
+        return next
+      }
+      if (needsWake(task)) {
+        await this._wakeOwner(userId, task)
+        return { action: 'wake' }
+      }
+      return { skipped: true }
+    } catch (err) {
+      this.logger?.error?.('[subagent-autopilot] onTerminal failed', err?.message || err)
+      return { error: String(err?.message || err) }
+    }
+  }
+
+  _markQuotaExhausted(userId, task) {
+    const today = this._today()
+    this.writeAutoEvolveState(userId, {
+      date: today,
+      quotaExhausted: true,
+      quotaNote: `子代理额度耗尽（task ${task.taskId}）`,
+    })
+  }
+
+  /**
+   * auto-evolve 成功后自动续派下一单（代码层）。
+   * 条件：当天状态未标额度耗尽；自检阶段已结束（复用 dispatch 的阶段闸门）；没有在跑/排队的 auto-evolve。
+   */
+  async _chainNext(userId) {
+    const today = this._today()
+    let state = this.readAutoEvolveState(userId)
+    if (state.date !== today) {
+      // 跨天：额度标记按天重置
+      state = { ...state, date: today, quotaExhausted: false }
+      this.writeAutoEvolveState(userId, { date: today, quotaExhausted: false })
+    }
+    if (state.quotaExhausted === true) return { action: 'stop-quota' }
+
+    const gate = this.subagent._dispatchGate(userId, 'auto-evolve', 'auto-evolve', false)
+    if (gate) return { action: 'deferred', reason: gate.reason }
+
+    // 避免重复派单：已有排队/运行中的 auto-evolve 任务就等它
+    const list = this.subagent.list(userId, { limit: 20 }) || []
+    if (list.some((t) => this.isAutoEvolveTask(t) && ['queued', 'running'].includes(t.status))) {
+      return { action: 'busy' }
+    }
+
+    const res = await this.subagent.dispatch(userId, {
+      goal: AUTO_EVOLVE_GOAL,
+      workdir: '/opt/polaris/src',
+      acceptance: AUTO_EVOLVE_ACCEPTANCE,
+      context: AUTO_EVOLVE_CONTEXT,
+      profile: 'auto-evolve',
+      origin: 'auto-evolve',
+      waitSeconds: 0,
+    })
+    if (!res) return { action: 'skipped' }
+    if (res.quotaExhausted) {
+      this._markQuotaExhausted(userId, { taskId: res.taskId || 'unknown' })
+      return { action: 'quota-exhausted' }
+    }
+    if (res.deferred) return { action: 'deferred', reason: res.reason }
+    if (res.taskId) {
+      this.writeAutoEvolveState(userId, {
+        date: today,
+        taskId: res.taskId,
+        profile: 'auto-evolve',
+        status: 'dispatched',
+        startedAt: new Date().toISOString(),
+        note: '由 subagent-autopilot 自动续派',
+      })
+    }
+    return { action: 'dispatched', taskId: res.taskId }
+  }
+
+  /** 非成功终态 → 唤醒 Polaris 内部回合（每个 taskId+outcome 只唤醒一次） */
+  async _wakeOwner(userId, task) {
+    const key = `${task.taskId}:${task.outcome?.key || task.status}`
+    const state = this._readAutopilotState(userId)
+    if (state.woken[key]) return { action: 'already-woken' }
+    const conversation = this.getConversation()
+    if (!conversation?.runTurn) return { action: 'no-conversation' }
+    this._markWoken(userId, key)
+    const prompt = [
+      '【子代理出错｜事件触发】子代理任务进入非成功终态，需要你按看门狗规则处理（不用等主人提醒）：',
+      `任务：${task.taskId}（档位 ${task.profile || 'default'}，状态 ${task.status}，结果 ${task.outcome?.key || '-'}）`,
+      `原因：${String(task.outcome?.detail || task.error?.message || task.merge?.error || '').slice(0, 300)}`,
+      '流程：先看它的分支/worktree 还在不在；在就自己复核 diff 并跑 node --check + 相关 smoke，通过就合并 main 并 push（有冲突就手动合并）；过不了或没产出就重派一次（带上失败原因和反馈）；都处理不了就主动发一条消息通知主人（1-3 句，说清哪单、卡在哪、你做了什么、要主人决定什么）。',
+      '处理完把结果记进 workspace/subagent-watchdog-state.json 的 handled；全部处理好就只输出 [SILENT]。',
+    ].join('\n')
+    try {
+      // 不等待整个回合结束，避免阻塞子代理收尾流水线
+      conversation.runTurn({
+        userId,
+        sessionId: 'default',
+        text: prompt,
+        messageId: null,
+        sourceDevice: null,
+        channel: 'scheduler',
+      }).catch((err) => this.logger?.error?.('[subagent-autopilot] wake turn failed', err?.message || err))
+      return { action: 'wake' }
+    } catch (err) {
+      this.logger?.error?.('[subagent-autopilot] wake error', err?.message || err)
+      return { action: 'wake-error' }
+    }
+  }
+}
+
+export const AUTOPILOT_CONSTANTS = { AUTO_EVOLVE_STATE_FILE, AUTOPILOT_STATE_FILE, AUTO_EVOLVE_GOAL }

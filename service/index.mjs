@@ -30,6 +30,7 @@ import { Scheduler } from './core/scheduler.mjs'
 import { TaskStore } from './core/task-store.mjs'
 import { TaskService } from './core/tasks.mjs'
 import { SubagentService } from './core/subagent.mjs'
+import { SubagentAutopilot } from './core/subagent-autopilot.mjs'
 import { ApprovalManager } from './core/approvals.mjs'
 import { FileStore } from './core/files.mjs'
 import { UsageStore } from './core/usage-store.mjs'
@@ -195,6 +196,14 @@ const scheduler = new Scheduler({
   memory,
   ledgerStore,
 })
+// 子代理自动驾驶员：事件驱动的 auto-evolve 续派 / 额度停机 / 失败唤醒（替代定时 AI 轮询）
+const subagentAutopilot = new SubagentAutopilot({
+  config,
+  dataDir: DATA,
+  subagent,
+  getConversation: () => conversation,
+})
+subagent.setTerminalHandler((userId, task) => subagentAutopilot.onTerminal(userId, task))
 const handleDeviceEvent = createDeviceEventHandler({
   ledgerStore,
   deliveryStore,
