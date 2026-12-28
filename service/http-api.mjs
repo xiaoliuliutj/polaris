@@ -62,6 +62,13 @@ function isLocal(req) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
 }
 
+function boundedLimit(value, fallback, maximum) {
+  if (value == null || String(value).trim() === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(1, Math.min(Math.trunc(parsed), maximum))
+}
+
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -275,7 +282,7 @@ export function createHttpHandler({
         const user = requireUser()
         const sessionId = url.searchParams.get('sessionId') || DEFAULT_SESSION_ID
         const afterSeq = Number(url.searchParams.get('afterSeq') || 0)
-        const limit = Math.min(Number(url.searchParams.get('limit') || 100), 500)
+        const limit = boundedLimit(url.searchParams.get('limit') ?? 100, 100, 500)
         const messages = sessions.history(user.id, sessionId, { afterSeq, limit })
         return sendJson(res, 200, okEnvelope({ sessionId, messages }))
       }
@@ -302,7 +309,7 @@ export function createHttpHandler({
       if (route === 'GET /api/runs') {
         const user = requireUser()
         const status = url.searchParams.get('status')
-        const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200)
+        const limit = boundedLimit(url.searchParams.get('limit') ?? 50, 50, 200)
         return sendJson(res, 200, okEnvelope({ runs: runStore.list(user.id, { status, limit }) }))
       }
 
@@ -446,7 +453,7 @@ export function createHttpHandler({
       if (route === 'GET /api/tasks') {
         const user = requireUser()
         const status = url.searchParams.get('status')
-        const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200)
+        const limit = boundedLimit(url.searchParams.get('limit') ?? 50, 50, 200)
         return sendJson(res, 200, okEnvelope({ tasks: taskService.list(user.id, { status, limit }) }))
       }
 

@@ -868,6 +868,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - `scripts/smoke-subagent.mjs`：新增 `limit=1` 回归断言。
 - 验证：`node --check`、`smoke-subagent`。
 
+### 2026-12-28 修复核心列表接口的 limit 边界
+
+- `service/http-api.mjs`：会话历史、Run、Task 列表的 `limit` 统一处理为有限整数，并限制在 1 到接口上限，避免负数或非数字导致结果数量异常。
+- `scripts/smoke-promote.mjs`：覆盖三个列表接口的负数与非数字 `limit` 输入。
+- 验证：`node --check`、`smoke-promote`。
+
 ### 2026-12-28 修复 sent 归档文件无法下载
 
 - `service/core/files.mjs`：`FileStore.get` 按 `sent` 盒子解析 `outbox/sent` 路径，归档文件可继续读取和下载。
