@@ -6,7 +6,7 @@
  *
  * 数据来源：进程内订阅 EventHub（events.on），把 Polaris 的 turn.* / tool.* / text.delta /
  * approval.request 翻译成 v1 事件；前端发消息、审批决策走 REST（/api/v1/*），WS 只负责推。
- * 额外转发 delivery / task.* 通知类事件（/app/ 前端忽略未知类型，安卓原生端靠它们发系统通知）。
+ * 额外转发 assistant.message、delivery / task.* 事件（/app/ 前端忽略未知类型，安卓原生端靠它们发系统通知）。
  * 不注册进 EventHub 的 clients 集合；订阅者计入 hasClients，离线投递补发仍生效。
  */
 import { newId } from '../../packages/shared/ids.mjs'
@@ -109,6 +109,13 @@ export function attachV1Channel({ conn, req, auth, events, runStore, approvals, 
         const text = `回合失败：${error.code || 'ERROR'} ${error.message || ''}`.trim()
         send({ type: 'error', text })
         sendStatus('done')
+        break
+      }
+      case 'assistant.message': {
+        const message = ev.message
+        if (message && String(message.text || '').trim()) {
+          send({ type: 'assistant', id: message.id, text: message.text, timestamp: message.timestamp })
+        }
         break
       }
       // 通知类事件：/app/ 前端会忽略未知类型；安卓原生端用它们发系统通知

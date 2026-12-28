@@ -89,6 +89,7 @@ const subagent = new SubagentService({
   events,
   logger: console,
   deliveryStore,
+  sessionStore: sessions,
   flush: (userId) => scheduler?.flush(userId),
 })
 const expiredApprovals = approvals.recoverOnBoot()

@@ -154,7 +154,7 @@ function runBash(cmd, cwd, timeoutMs, handle) {
 }
 
 export class SubagentService {
-  constructor({ config, dataDir, events = null, logger = console, env = process.env, fetchImpl = null, deliveryStore = null, flush = null }) {
+  constructor({ config, dataDir, events = null, logger = console, env = process.env, fetchImpl = null, deliveryStore = null, flush = null, sessionStore = null }) {
     this.config = config || {}
     this.dataDir = dataDir
     this.events = events
@@ -162,6 +162,7 @@ export class SubagentService {
     this.env = env
     this.deliveryStore = deliveryStore
     this.flush = typeof flush === 'function' ? flush : null
+    this.sessionStore = sessionStore
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     this.queue = []
     this.running = new Map()
@@ -221,7 +222,11 @@ export class SubagentService {
   _read(userId, taskId) { return readJson(this._file(userId, taskId), null) }
 
   _save(userId, task) {
-    const next = { ...task, updatedAt: nowIso() }
+    const prior = task?.taskId ? this._read(userId, task.taskId) : null
+    const next = { ...(prior || {}), ...task, updatedAt: nowIso() }
+    if (prior?.subagentNotification && !task.subagentNotification) {
+      next.subagentNotification = prior.subagentNotification
+    }
     writeJson(this._file(userId, next.taskId), next)
     return next
   }
@@ -416,6 +421,7 @@ export class SubagentService {
       }
       next = this._save(userId, next)
       this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
+      this._notify(userId, next)
       return next
     }
     next = this._save(userId, next)
@@ -425,26 +431,51 @@ export class SubagentService {
     return next
   }
 
-  /** 完成通知：写 delivery 队列（App 通知），带 scheduler.flush 在线推送 */
+  /** 完成通知：写会话时间线和 delivery 队列（App 通知），带 scheduler.flush 在线推送 */
   _notify(userId, task) {
     try {
       const cfg = this.resolveConfig(task.profile)
       if (cfg.notify === false || !this.deliveryStore) return
-      const goal = String(task.brief?.goal || '').slice(0, 50)
       let content = ''
       if (task.status === 'completed') {
         const merged = task.merge?.merged
         const mergeFailed = task.merge && task.merge.merged === false
-        const reviewed = task.review?.verdict === 'pass'
-          ? '（验收通过）'
-          : task.autoReview?.ok === false ? '（自动验收重试后仍失败，需手动验收）' : ''
-        if (merged) content = `子代理已完成并合并${reviewed}：${goal}`
-        else if (mergeFailed) content = `子代理已完成${reviewed}，但自动合并失败：${goal}`
-        else content = `子代理已完成${reviewed}：${goal}`
-      } else if (task.status === 'quota_exhausted') content = `子代理没额度/不可用，需要本喵自己来：${goal}`
-      else if (task.status === 'failed') content = `子代理任务失败：${goal}`
-      else if (task.status === 'cancelled') content = `子代理任务已取消：${goal}`
+        if (merged) content = '主人，我刚才那个代码小任务搞定啦，验收通过已合并，回头再细说喵～'
+        else if (mergeFailed) content = '主人，我把刚才那个代码小任务做完啦，但自动合并没成，等你来收尾喵。'
+        else if (task.autoReview?.ok === false) content = '主人，我把刚才那个代码小任务做完啦，但自动验收没过，等你手动看看喵。'
+        else if (task.review?.verdict === 'pass') content = '主人，我刚才那个代码小任务搞定啦，验收通过喵～'
+        else content = '主人，我这边把代码小任务完成啦，等你验收喵～'
+      } else if (task.status === 'quota_exhausted') content = '主人，刚才那个代码小任务暂时没额度，我先记着，换个时间再弄喵～'
+      else if (task.status === 'failed') content = '主人，我这边卡在代码小任务的执行阶段，没做成，晚点一起看看喵。'
+      else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
       if (!content) return
+
+      // 终态可能从多个收尾路径触发（取消竞态、自动验收异常等），持久标记和
+      // SessionStore 的 messageId 幂等共同保证同一终态只写一条聊天消息和一条 delivery。
+      const current = this._read(userId, task.taskId) || task
+      const notificationKey = current.status
+      if (current.subagentNotification?.key === notificationKey) return
+      this._save(userId, {
+        ...current,
+        subagentNotification: { key: notificationKey, at: nowIso(), status: current.status },
+      })
+
+      let message = null
+      try {
+        if (this.sessionStore?.append) {
+          const sessionId = this.sessionStore.getCurrentId?.(userId) || 'default'
+          message = this.sessionStore.append(userId, sessionId, {
+            type: 'assistant',
+            role: 'assistant',
+            text: content,
+            messageId: `subagent:${task.taskId}:${notificationKey}`,
+            meta: { subagentTaskId: task.taskId, status: task.status },
+          })
+          this._emit(userId, 'assistant.message', { message })
+        }
+      } catch (err) {
+        this._log(userId, task.taskId, { type: 'conversation_notify_failed', error: String(err?.message || err).slice(0, 200) })
+      }
       this.deliveryStore.enqueue(userId, { kind: 'subagent-result', content, meta: { taskId: task.taskId, status: task.status } })
       if (this.flush) { try { this.flush(userId) } catch {} }
     } catch (err) {
