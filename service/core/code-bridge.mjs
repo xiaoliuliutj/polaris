@@ -403,6 +403,8 @@ export class CodeBridge {
     const card = payload.resultCard && typeof payload.resultCard === 'object' ? payload.resultCard : {}
     const task = this._ensureTask(state, { ...payload, taskId: payload.taskId || card.taskId })
     if (!task) return
+    const isSubtask = payload.subtask === true
+    if (isSubtask) task.isSubtask = true
     const status = String(card.status || payload.status || task.status || 'done')
     task.status = status
     task.resultCard = card
@@ -416,8 +418,10 @@ export class CodeBridge {
     if (state.ledger.length > MAX_LEDGER) state.ledger.splice(0, state.ledger.length - MAX_LEDGER)
     this._save(userId)
     this._emit(userId, 'code.task', { task: this._taskSummary(task), result: card })
-    try { this.onTaskResult?.(userId, task, card) } catch (err) { this.log?.error?.('[code-bridge] onTaskResult failed', err?.message || err) }
-    if (this.config?.code?.wakeMain !== false && WAKE_STATUSES.has(status)) this._wakeResult(userId, task, card)
+    if (!isSubtask) {
+      try { this.onTaskResult?.(userId, task, card) } catch (err) { this.log?.error?.('[code-bridge] onTaskResult failed', err?.message || err) }
+      if (this.config?.code?.wakeMain !== false && WAKE_STATUSES.has(status)) this._wakeResult(userId, task, card)
+    }
   }
 
   _applyQuestion(userId, payload = {}) {
