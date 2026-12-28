@@ -372,7 +372,8 @@ export class SubagentService {
     return `${values.year}-${values.month}-${values.day}`
   }
 
-  _dispatchGate(userId, profile, origin) {
+  _dispatchGate(userId, profile, origin, originExplicit = false) {
+    if (originExplicit && origin === 'manual') return null
     const chain = Array.isArray(this.config.subagent?.dispatchStages)
       ? this.config.subagent.dispatchStages
       : DISPATCH_STAGE_CHAIN
@@ -478,7 +479,7 @@ export class SubagentService {
     const profile = String(args.profile || 'default').trim() || 'default'
     if (!this.hasProfile(profile)) throw subagentErr('SUBAGENT_UNKNOWN_PROFILE', `未知子代理档位：${profile}`)
     const origin = String(args.origin || 'manual').trim() || 'manual'
-    const deferred = this._dispatchGate(userId, profile, origin)
+    const deferred = this._dispatchGate(userId, profile, origin, args.origin !== undefined)
     if (deferred) return deferred
 
     const task = {

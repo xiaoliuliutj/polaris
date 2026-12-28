@@ -157,6 +157,9 @@ try {
   const beforeGate = gateService.list(gateUser).length
   const noCheck = await gateService.dispatch(gateUser, gateArgs)
   check('当天未跑自检时 auto-evolve 延后', noCheck.deferred === true && !!noCheck.reason && !!noCheck.hint && gateService.list(gateUser).length === beforeGate, JSON.stringify(noCheck))
+  const explicitManualAuto = await gateService.dispatch(gateUser, { ...gateArgs, origin: 'manual' })
+  check('显式 manual + auto-evolve profile 绕过阶段闸门', /^sub_/.test(explicitManualAuto.taskId || ''), JSON.stringify(explicitManualAuto))
+  if (explicitManualAuto.taskId) gateService.cancel(gateUser, explicitManualAuto.taskId, { reason: 'smoke 清理' })
   fs.writeFileSync(stateFile, JSON.stringify({ date: gateService._today(), status: 'done', taskIds: ['selfcheck-still-running'] }))
   gateService._save(gateUser, { taskId: 'selfcheck-still-running', userId: gateUser, status: 'running', createdAt: new Date().toISOString() })
   const beforeRunningCheck = gateService.list(gateUser).length

@@ -19,7 +19,7 @@
 
 ## 3. 持续迭代流程（循环，直到额度用尽）
 
-1. **夜间自检优先**：当天 `selfcheck-nightly` 的自检派单必须全部结束后，才允许开始 auto-evolve 派单。自检任务以 `origin: "selfcheck"` 派发；auto-evolve 任务使用 `profile: "auto-evolve"`。如果自检状态缺失、日期不是今天、状态不是 `done`，或记录的任务仍处于 queued/running（或其他非终态），派单会返回 `{ deferred: true, reason, hint }`，不会创建/排队任务或消耗并发与额度。手动派单和自检来源不受该闸门限制。
+1. **夜间自检优先**：当天 `selfcheck-nightly` 的自检派单必须全部结束后，才允许开始 auto-evolve 派单。自检任务以 `origin: "selfcheck"` 派发；auto-evolve 任务使用 `profile: "auto-evolve"`。如果自检状态缺失、日期不是今天、状态不是 `done`，或记录的任务仍处于 queued/running（或其他非终态），派单会返回 `{ deferred: true, reason, hint }`，不会创建/排队任务或消耗并发与额度。显式 `origin: "manual"` 的派单和自检来源不受该闸门限制；省略 origin 时，仍按 profile 判断是否属于受闸门阶段。
 2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
 3. **子代理自主决策**：每单读文档与代码现状，自己决定做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
 4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；同步更新相关文档；提交信息写清「改了什么、为什么」。
