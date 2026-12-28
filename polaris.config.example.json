@@ -77,7 +77,7 @@
     "imageGeneration": {
       "provider": "aliyun",
       "baseUrl": "https://<workspace-id>.cn-beijing.maas.aliyuncs.com",
-      "model": "qwen-image-3.0",
+      "model": "qwen-image-3.0-pro",
       "apiKeyEnv": "POLARIS_IMAGE_GEN_KEY",
       "fallbacks": [
         {

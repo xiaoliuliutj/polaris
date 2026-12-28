@@ -88,7 +88,7 @@ function providersFor(capability) {
 /** 该能力是否已配置（provider 受支持、有 baseUrl 且 apiKeyEnv 环境变量有值）。 */
 export function isCapabilityConfigured(config, capability) {
   const s = capabilitySettings(config, capability)
-  if (capability === 'imageGeneration') return providersFor(capability).includes(s.provider) && !!s.apiKey && !!s.baseUrl
+  // Fallbacks are optional: an absent/unusable fallback key must not disable a valid primary.
   return providersFor(capability).includes(s.provider) && !!s.apiKey && !!s.baseUrl
 }
 
