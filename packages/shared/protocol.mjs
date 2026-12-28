@@ -10,6 +10,8 @@
 
 export const PROTOCOL_VERSION = 1
 
+export const CODE_CAP = 'code.v1'
+
 export const WS_PATHS = Object.freeze({
   client: '/ws/client',
   device: '/ws/device',
