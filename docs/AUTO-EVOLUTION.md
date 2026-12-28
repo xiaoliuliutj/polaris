@@ -27,6 +27,16 @@
 6. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
 7. **每日汇报**：07:30 定时任务 `auto-evolve-report` 把昨天合并的改动汇总成简短消息发主人（改了啥 + 提交号），没有改动就一句带过。
 
+## 3.1 失败兜底：本喵主动介入（2026-12-28 主人要求）
+
+- 自动验收失败时子代理最多返工 1 次（共 2 次尝试）；**两次都失败（status=failed / SUBAGENT_REVIEW_REJECTED）后，本喵必须主动介入**，不等主人提醒：
+  1. 查看子代理 worktree 的提交与 diff；
+  2. 自己在云端补跑相关 `node --check` 与 smoke；
+  3. 测试通过且改动合理 → 手动合并进 main（并 push），把结果记进 `auto-evolve-state.json`；
+  4. 测试不通过或改动有问题 → 记录原因、清理该分支/任务，让循环继续派下一单（不重复同一课题）。
+- 循环派单任务每轮也要检查最近是否有失败的 auto-evolve 任务：有则先按上面兜底处理，处理完再派下一单。
+- 失败与介入结果在每日 07:30 汇报里如实说明。
+
 ## 4. 红线与约束（子代理必须遵守）
 
 - 不改受保护文件：`.env`、`polaris.config.json`、`/opt/polaris/core/`、`supervisor.mjs`、`polaris.mjs`、`package.json`、`config/rules.md`；不读取/不写入任何凭证。注意：`service/core/`、`service/`、`packages/`、`web/`、`docs/`、`scripts/` 是正常代码区，可以修改（别和只读的 `/opt/polaris/core/` 混淆）。
