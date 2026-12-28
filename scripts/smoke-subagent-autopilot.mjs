@@ -11,6 +11,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { SubagentService } from '../service/core/subagent.mjs'
 import { SubagentAutopilot } from '../service/core/subagent-autopilot.mjs'
+import { zonedParts } from '../service/core/tz.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-autopilot-'))
 const dataDir = path.join(tmp, 'data')
@@ -63,7 +64,8 @@ const fakeSubagent = {
 }
 const wakeCalls = []
 const fakeConversation = { runTurn: (input) => { wakeCalls.push(input); return Promise.resolve({ ok: true }) } }
-const autopilot = new SubagentAutopilot({ config: { scheduler: { timezone: 'Asia/Shanghai' } }, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
+const autopilotConfig = { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { autopilotIntervalMinutes: 0, autopilotStartHour: 0 } }
+const autopilot = new SubagentAutopilot({ config: autopilotConfig, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
 
 await autopilot.onTerminal(userId, { taskId: 't_quota', status: 'quota_exhausted', profile: 'auto-evolve', origin: 'auto-evolve' })
 const state1 = JSON.parse(fs.readFileSync(path.join(userRoot, 'workspace', 'auto-evolve-state.json'), 'utf8'))
@@ -83,9 +85,18 @@ check('auto-evolve 合并成功后自动续派下一单', res?.action === 'dispa
 const state2 = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
 check('续派后状态写入新 taskId', state2.taskId === 'sub_next' && state2.status === 'dispatched', JSON.stringify(state2))
 
+// 冷却：默认 30 分钟内不再续派（等 nextEvolveAt 到点再派）
+const coolConfig = { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { autopilotIntervalMinutes: 30, autopilotStartHour: 0 } }
+const coolAutopilot = new SubagentAutopilot({ config: coolConfig, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
+coolAutopilot.writeAutoEvolveState(userId, { nextEvolveAt: new Date(Date.now() + 10 * 60000).toISOString() })
+const beforeCool = makes.length
+const coolRes = await coolAutopilot.onTerminal(userId, { taskId: 'sub_prev_cool', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
+check('冷却期内不立即续派（安排到点再试）', coolRes?.action === 'wait' && makes.length === beforeCool && coolAutopilot.timers.has(userId), JSON.stringify(coolRes))
+if (coolAutopilot.timers.has(userId)) clearTimeout(coolAutopilot.timers.get(userId))
+
 // 闸门被拦（自检未完成）时不续派
 const gatedSub = { ...fakeSubagent, _dispatchGate: () => ({ deferred: true, reason: 'selfcheck 阶段今天尚未完成' }) }
-const gatedAutopilot = new SubagentAutopilot({ config: { scheduler: { timezone: 'Asia/Shanghai' } }, dataDir, subagent: gatedSub, getConversation: () => fakeConversation, logger: { error() {} } })
+const gatedAutopilot = new SubagentAutopilot({ config: autopilotConfig, dataDir, subagent: gatedSub, getConversation: () => fakeConversation, logger: { error() {} } })
 const before = makes.length
 const res2 = await gatedAutopilot.onTerminal(userId, { taskId: 'sub_prev2', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
 check('自检闸门未过时不续派', res2?.action === 'deferred' && makes.length === before, JSON.stringify(res2))
@@ -98,6 +109,18 @@ check('失败终态唤醒 Polaris 且同一终态只唤醒一次', wakeCalls.len
 const mergedWake = wakeCalls.length
 await autopilot.onTerminal(userId, { taskId: 'sub_ok', status: 'completed', profile: 'default', outcome: { key: 'completed_merged' } })
 check('成功终态不唤醒', wakeCalls.length === mergedWake)
+
+// 5. 每日开始时间（默认 09:00）：未到点不派单，安排到点再试
+{
+  const h = zonedParts(new Date(), 'Asia/Shanghai').hour
+  const startCfg = { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { autopilotIntervalMinutes: 0, autopilotStartHour: h < 23 ? h + 1 : 0 } }
+  const startAutopilot = new SubagentAutopilot({ config: startCfg, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
+  const before = makes.length
+  const startRes = await startAutopilot.onTerminal(userId, { taskId: 'sub_prev_start', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
+  const expectWait = h < 23
+  check('未到每日开始时间不续派（等到点再试）', (expectWait ? startRes?.action === 'wait-start' && makes.length === before : !!startRes?.action) && startAutopilot._msUntilStart(new Date()) > 0, JSON.stringify({ h, startRes }))
+  startAutopilot.stop()
+}
 
 console.log(`\n✅ 子代理自动驾驶员冒烟：${passed} 通过，${failed} 失败`)
 if (failed) process.exit(1)
