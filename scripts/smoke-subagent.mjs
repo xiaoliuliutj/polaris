@@ -145,6 +145,34 @@ async function waitTerminal(service, userId, taskId, timeoutMs = 15000) {
 try {
   const service = mkService('fake-gpt')
 
+  // 阶段闸门：auto-evolve 必须等当天 selfcheck 及其全部任务完成。
+  const gateUser = 'u-stage-gate'
+  const gateWorkspace = path.join(dataDir, 'users', gateUser, 'workspace')
+  fs.mkdirSync(gateWorkspace, { recursive: true })
+  const gateService = mkService('fake-gpt', {
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false, profiles: { 'auto-evolve': {} } } },
+  })
+  const stateFile = path.join(gateWorkspace, 'selfcheck-state.json')
+  const gateArgs = { goal: '闸门测试', workdir: repo, profile: 'auto-evolve', waitSeconds: 0 }
+  const beforeGate = gateService.list(gateUser).length
+  const noCheck = await gateService.dispatch(gateUser, gateArgs)
+  check('当天未跑自检时 auto-evolve 延后', noCheck.deferred === true && !!noCheck.reason && !!noCheck.hint && gateService.list(gateUser).length === beforeGate, JSON.stringify(noCheck))
+  const explicitManualAuto = await gateService.dispatch(gateUser, { ...gateArgs, origin: 'manual' })
+  check('显式 manual + auto-evolve profile 绕过阶段闸门', /^sub_/.test(explicitManualAuto.taskId || ''), JSON.stringify(explicitManualAuto))
+  if (explicitManualAuto.taskId) gateService.cancel(gateUser, explicitManualAuto.taskId, { reason: 'smoke 清理' })
+  fs.writeFileSync(stateFile, JSON.stringify({ date: gateService._today(), status: 'done', taskIds: ['selfcheck-still-running'] }))
+  gateService._save(gateUser, { taskId: 'selfcheck-still-running', userId: gateUser, status: 'running', createdAt: new Date().toISOString() })
+  const beforeRunningCheck = gateService.list(gateUser).length
+  const runningCheck = await gateService.dispatch(gateUser, gateArgs)
+  check('自检任务仍在运行时 auto-evolve 延后', runningCheck.deferred === true && gateService.list(gateUser).length === beforeRunningCheck, JSON.stringify(runningCheck))
+  gateService._save(gateUser, { taskId: 'selfcheck-still-running', status: 'completed' })
+  const allowed = await gateService.dispatch(gateUser, gateArgs)
+  check('自检任务进入终态后 auto-evolve 放行', /^sub_/.test(allowed.taskId || ''), JSON.stringify(allowed))
+  const selfcheckAllowed = await gateService.dispatch(gateUser, { ...gateArgs, origin: 'selfcheck' })
+  const manualAllowed = await gateService.dispatch(gateUser, { ...gateArgs, profile: 'default', origin: 'manual' })
+  check('selfcheck/manual 来源不受闸门限制', /^sub_/.test(selfcheckAllowed.taskId || '') && /^sub_/.test(manualAllowed.taskId || ''))
+  for (const task of [allowed, selfcheckAllowed, manualAllowed]) if (task.taskId) gateService.cancel(gateUser, task.taskId, { reason: 'smoke 清理' })
+
   // 1. 派单 → 工具循环改代码 → 完成
   const d1 = await service.dispatch('u1', {
     goal: '改 README 加一行说明',

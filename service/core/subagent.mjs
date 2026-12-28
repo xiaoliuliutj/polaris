@@ -26,6 +26,10 @@ const NOTIFICATION_REASON_MAX_CHARS = 100
 const PROTECTED_PATTERN = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'quota_exhausted'])
+const DISPATCH_STAGE_CHAIN = [
+  { name: 'selfcheck', stateFile: 'workspace/selfcheck-state.json', requiredStatus: 'done', taskIdsField: 'taskIds', terminalStatuses: ['completed', 'failed', 'cancelled'] },
+  { name: 'auto-evolve', profiles: ['auto-evolve'] },
+]
 const OUTCOME_RULES = [
   {
     key: 'completed_merge_failed',
@@ -361,6 +365,43 @@ export class SubagentService {
   _logFile(userId, taskId) { return path.join(this._dir(userId), `${taskId}.log.jsonl`) }
   _read(userId, taskId) { return readJson(this._file(userId, taskId), null) }
 
+  _today() {
+    const timeZone = this.config.scheduler?.timezone || 'Asia/Shanghai'
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+    return `${values.year}-${values.month}-${values.day}`
+  }
+
+  _dispatchGate(userId, profile, origin, originExplicit = false) {
+    if (originExplicit && origin === 'manual') return null
+    const chain = Array.isArray(this.config.subagent?.dispatchStages)
+      ? this.config.subagent.dispatchStages
+      : DISPATCH_STAGE_CHAIN
+    const stageIndex = chain.findIndex((stage) => stage?.name === origin || (Array.isArray(stage?.profiles) && stage.profiles.includes(profile)))
+    if (stageIndex <= 0) return null
+    const stage = chain[stageIndex]
+    for (const prerequisite of chain.slice(0, stageIndex)) {
+      if (!prerequisite?.stateFile) continue
+      const file = path.join(userDir(this.dataDir, userId), prerequisite.stateFile)
+      let state
+      try { state = readJson(file, null) } catch { state = null }
+      const defer = (reason, hint) => ({ deferred: true, reason, hint })
+      if (!state || state.date !== this._today()) {
+        return defer(`${prerequisite.name} 阶段今天尚未完成`, `完成今日 ${prerequisite.name} 阶段后再派发 ${stage.name} 任务`)
+      }
+      if (state.status !== prerequisite.requiredStatus) {
+        return defer(`${prerequisite.name} 阶段状态为 ${state.status || 'missing'}，尚未完成`, `等待 ${prerequisite.name} 阶段完成后重试`)
+      }
+      const taskIds = Array.isArray(state[prerequisite.taskIdsField || 'taskIds']) ? state[prerequisite.taskIdsField || 'taskIds'] : []
+      const terminalStatuses = new Set(prerequisite.terminalStatuses || ['completed', 'failed', 'cancelled'])
+      const pending = taskIds.filter((taskId) => !terminalStatuses.has(this._read(userId, taskId)?.status))
+      if (pending.length) {
+        return defer(`${prerequisite.name} 阶段仍有任务未结束`, `等待任务 ${pending.join(', ')} 进入终态后再重试`)
+      }
+    }
+    return null
+  }
+
   _save(userId, task) {
     const prior = task?.taskId ? this._read(userId, task.taskId) : null
     const next = { ...(prior || {}), ...task, updatedAt: nowIso() }
@@ -437,12 +478,16 @@ export class SubagentService {
     if (!fs.existsSync(resolved)) throw subagentErr('SUBAGENT_BAD_REQUEST', `workdir 不存在：${workdir}`)
     const profile = String(args.profile || 'default').trim() || 'default'
     if (!this.hasProfile(profile)) throw subagentErr('SUBAGENT_UNKNOWN_PROFILE', `未知子代理档位：${profile}`)
+    const origin = String(args.origin || 'manual').trim() || 'manual'
+    const deferred = this._dispatchGate(userId, profile, origin, args.origin !== undefined)
+    if (deferred) return deferred
 
     const task = {
       taskId: newId('sub'),
       userId,
       kind: 'code',
       profile,
+      origin,
       status: 'queued',
       brief: {
         goal,

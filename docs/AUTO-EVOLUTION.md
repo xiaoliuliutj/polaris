@@ -19,13 +19,20 @@
 
 ## 3. 持续迭代流程（循环，直到额度用尽）
 
-1. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
-2. **子代理自主决策**：每单读文档与代码现状，自己决定做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
-3. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；同步更新相关文档；提交信息写清「改了什么、为什么」。
-4. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。
-5. **部署**：每日汇报前（07:30）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
-6. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
-7. **每日汇报**：07:30 定时任务 `auto-evolve-report` 把昨天合并的改动汇总成简短消息发主人（改了啥 + 提交号），没有改动就一句带过。
+1. **夜间自检优先**：当天 `selfcheck-nightly` 的自检派单必须全部结束后，才允许开始 auto-evolve 派单。自检任务以 `origin: "selfcheck"` 派发；auto-evolve 任务使用 `profile: "auto-evolve"`。如果自检状态缺失、日期不是今天、状态不是 `done`，或记录的任务仍处于 queued/running（或其他非终态），派单会返回 `{ deferred: true, reason, hint }`，不会创建/排队任务或消耗并发与额度。显式 `origin: "manual"` 的派单和自检来源不受该闸门限制；省略 origin 时，仍按 profile 判断是否属于受闸门阶段。
+2. **循环派单**：定时任务 `auto-evolve-loop` 每 30 分钟检查一次：若当前没有排队/运行中的 auto-evolve 子代理任务、且今天未标记额度用尽，就派下一单（`subagent.dispatch`，workdir `/opt/polaris/src`），把本文档核心约束写进 goal / acceptance / context，并记录到 `workspace/auto-evolve-state.json`。
+3. **子代理自主决策**：每单读文档与代码现状，自己决定做什么（只挑 1 项，优先修缺口/bug > 小优化 > 新小功能），范围控制在一次提交能完成、可验证的大小。
+4. **开发与验证**：在独立 worktree 分支 `subagent/<taskId>` 里实现；补/跑相关 smoke；`node --check`；同步更新相关文档；提交信息写清「改了什么、为什么」。
+5. **验收与合并**：自动验收通过后合并 main；未通过进入自动返工（最多 2 次），仍失败则任务失败，记录后循环继续派下一单（同一课题不重复）。
+6. **部署**：每日汇报前（07:30）本喵若发现有新合并，执行 `self.update deploy` 本地重建发布，健康检查失败会自动回滚。
+7. **额度耗尽**：任务返回 `quotaExhausted=true` 或模型额度不可用 → `auto-evolve-state.json` 记 `quotaExhausted: true`，循环停止派单，不再重试。
+8. **每日汇报**：07:30 定时任务 `auto-evolve-report` 把昨天合并的改动汇总成简短消息发主人（改了啥 + 提交号），没有改动就一句带过。
+
+### 3.0.1 自检状态与通用阶段顺序
+
+自检收尾写入用户工作区 `workspace/selfcheck-state.json`，格式为 `{"date":"YYYY-MM-DD","status":"done","taskIds":[...]}`。`date` 按 `scheduler.timezone`（缺省 `Asia/Shanghai`）计算；`status` 只有在当日自检派单流程结束后为 `done`。每个 `taskIds` 对应子代理任务都必须是 `completed`、`failed` 或 `cancelled` 终态，闸门才会放行后续阶段。
+
+阶段顺序由 `subagent.dispatchStages` 配置（阶段名、匹配 profile、前序阶段状态文件及终态契约）；默认链为 `selfcheck → auto-evolve`。后续阶段派单会检查所有前序状态，不依赖某个定时任务名称。
 
 ## 3.1 失败兜底：本喵主动介入（2026-12-28 主人要求）
 
