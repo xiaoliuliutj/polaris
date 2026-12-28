@@ -25,6 +25,114 @@ const MAX_TOOL_RESULT = 16000
 const NOTIFICATION_REASON_MAX_CHARS = 100
 const PROTECTED_PATTERN = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
 
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'quota_exhausted'])
+const OUTCOME_RULES = [
+  {
+    key: 'completed_merge_failed',
+    match: (task) => task.status === 'completed' && task.merge?.merged === false,
+    stage: 'merge',
+    reasonCode: 'MERGE_FAILED',
+    next: '检查合并错误并手动合并或修复冲突',
+    label: '完成但自动合并失败',
+    details: (task) => [task.merge?.error, task.error?.message, task.result?.summary],
+  },
+  {
+    key: 'completed_review_failed',
+    match: (task) => task.status === 'completed' && task.autoReview?.ok === false,
+    stage: 'auto_review',
+    reasonCode: 'AUTO_REVIEW_FAILED',
+    next: '手动检查改动并用 subagent.review 给出验收结论',
+    label: '完成但自动验收失败',
+    details: (task) => [task.review?.feedback, task.autoReview?.feedback, task.autoReview?.error, task.error?.message, task.result?.summary],
+  },
+  {
+    key: 'completed_merged',
+    match: (task) => task.status === 'completed' && task.merge?.merged === true,
+    stage: 'merge',
+    reasonCode: 'COMPLETED_MERGED',
+    next: '检查已合并的改动，继续后续工作',
+    label: '已完成并合并',
+    details: (task) => [task.result?.summary, '验收通过，代码已合并'],
+  },
+  {
+    key: 'completed_reviewed',
+    match: (task) => task.status === 'completed' && task.review?.verdict === 'pass',
+    stage: 'auto_review',
+    reasonCode: 'COMPLETED_REVIEWED',
+    next: '检查验收通过的改动，继续后续工作',
+    label: '已完成并通过验收',
+    details: (task) => [task.result?.summary, '代码已完成且验收通过'],
+  },
+  {
+    key: 'completed',
+    match: (task) => task.status === 'completed',
+    stage: 'completion',
+    reasonCode: 'COMPLETED',
+    next: '用 subagent.review 检查并确认改动',
+    label: '已完成，等待验收',
+    details: (task) => [task.result?.summary, '代码执行已完成，等待验收'],
+  },
+  {
+    key: 'quota_exhausted',
+    match: (task) => task.status === 'quota_exhausted',
+    stage: 'execution',
+    reasonCode: 'QUOTA_EXHAUSTED',
+    next: '检查额度或配置后重试，也可以由主模型继续完成任务',
+    label: '因额度或服务不可用而停止',
+    details: (task) => [task.error?.message, task.result?.summary, '子代理额度或服务不可用'],
+  },
+  {
+    key: 'cancelled',
+    match: (task) => task.status === 'cancelled',
+    stage: 'cancellation',
+    reasonCode: (task) => task.cancellation?.code || (task.error?.code === 'SYSTEM_CANCELLED' ? 'SYSTEM_CANCELLED' : 'USER_CANCELLED'),
+    next: '确认取消原因后，需要时重新派单继续任务',
+    label: '已取消',
+    details: (task) => [task.cancellation?.reason, task.error?.message, '任务被取消'],
+  },
+  {
+    key: 'review_rejected',
+    match: (task) => task.status === 'failed' && (task.error?.code === 'SUBAGENT_REVIEW_REJECTED' || task.review?.verdict === 'reject'),
+    stage: 'auto_review',
+    reasonCode: 'REVIEW_REJECTED',
+    next: '根据验收反馈修复后重新派单',
+    label: '验收未通过，任务失败',
+    details: (task) => [task.review?.feedback, task.error?.message, task.result?.summary],
+  },
+  {
+    key: 'failed',
+    match: (task) => task.status === 'failed',
+    stage: 'execution',
+    reasonCode: (task) => task.error?.code || 'SUBAGENT_FAILED',
+    next: '根据错误摘要修复配置或代码后重新派单',
+    label: '执行失败',
+    details: (task) => [task.review?.feedback, task.error?.message, task.result?.summary],
+  },
+]
+
+function buildTerminalOutcome(task) {
+  if (!task || !TERMINAL_STATUSES.has(task.status)) return null
+  const rule = OUTCOME_RULES.find((candidate) => candidate.match(task)) || OUTCOME_RULES[OUTCOME_RULES.length - 1]
+  const reasonCode = typeof rule.reasonCode === 'function' ? rule.reasonCode(task) : rule.reasonCode
+  const detail = notificationSummary(...rule.details(task))
+  return {
+    key: rule.key,
+    stage: rule.stage,
+    status: task.status,
+    reasonCode,
+    detail,
+    reason: { code: reasonCode, detail },
+    next: rule.next,
+    label: rule.label,
+  }
+}
+
+const OUTCOME_MESSAGE_TEMPLATE = ({ outcome }) => `主人，子代理任务${outcome.label}。阶段：${outcome.stage}；原因：${outcome.detail}；下一步：${outcome.next}。本喵会按安排处理喵～`
+
+function formatOutcomeMessage(outcome) {
+  return OUTCOME_MESSAGE_TEMPLATE({ outcome })
+}
+
 function nowIso() { return new Date().toISOString() }
 
 function notificationSummary(...candidates) {
@@ -239,6 +347,9 @@ export class SubagentService {
     if (prior?.subagentNotification && !task.subagentNotification) {
       next.subagentNotification = prior.subagentNotification
     }
+    const outcome = buildTerminalOutcome(next)
+    if (outcome) next.outcome = outcome
+    else if (['queued', 'running'].includes(next.status)) next.outcome = null
     writeJson(this._file(userId, next.taskId), next)
     return next
   }
@@ -260,6 +371,7 @@ export class SubagentService {
 
   _present(task) {
     if (!task) return null
+    const outcome = task.outcome || buildTerminalOutcome(task)
     return {
       taskId: task.taskId,
       status: task.status,
@@ -282,13 +394,16 @@ export class SubagentService {
       review: task.review || null,
       autoReview: task.autoReview || null,
       merge: task.merge || null,
-      next: task.status === 'completed'
+      cancellation: task.cancellation || null,
+      cancelReason: task.cancelReason || task.cancellation?.reason || null,
+      outcome,
+      next: outcome?.next || (task.status === 'completed'
         ? '用 subagent.review 验收'
         : task.status === 'quota_exhausted'
           ? '子代理没额度/不可用，退化为自己做'
           : task.status === 'queued' || task.status === 'running'
             ? '任务执行中，可用 subagent.status 查进度'
-            : undefined,
+            : undefined),
     }
   }
 
@@ -320,6 +435,9 @@ export class SubagentService {
       maxAttempts: 2,
       result: null,
       error: null,
+      cancellation: null,
+      cancelReason: null,
+      outcome: null,
       review: null,
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -371,15 +489,23 @@ export class SubagentService {
     return this.list(userId, { limit: 100 }).filter((t) => t.status === 'queued' || t.status === 'running')
   }
 
-  cancel(userId, taskId) {
+  cancel(userId, taskId, options = {}) {
     const task = this._read(userId, taskId)
     if (!task) throw subagentErr('SUBAGENT_NOT_FOUND', '子代理任务不存在')
     if (!['queued', 'running'].includes(task.status)) return this._present(task)
     const idx = this.queue.findIndex((q) => q.taskId === taskId)
     if (idx >= 0) this.queue.splice(idx, 1)
     const handle = this.running.get(taskId)
+    const reason = typeof options === 'string' ? options : options?.reason
+    const cancellation = {
+      source: 'user',
+      code: 'USER_CANCELLED',
+      reason: notificationSummary(reason, '用户主动取消任务'),
+      at: nowIso(),
+    }
     if (handle) {
       handle.cancelled = true
+      handle.cancelReason = cancellation
       try { handle.controller.abort() } catch {}
       try { if (handle.child?.pid) process.kill(-handle.child.pid, 'SIGKILL') } catch {}
       try { handle.child?.kill('SIGKILL') } catch {}
@@ -387,7 +513,9 @@ export class SubagentService {
     const next = this._save(userId, {
       ...task,
       status: 'cancelled',
-      error: { code: 'CANCELLED', message: '任务已取消' },
+      cancellation,
+      cancelReason: cancellation.reason,
+      error: { code: cancellation.code, message: cancellation.reason },
       finishedAt: nowIso(),
     })
     this._emit(userId, 'subagent.task.updated', { task: this._present(next) })
@@ -446,36 +574,24 @@ export class SubagentService {
   /** 完成通知：写会话时间线和 delivery 队列（App 通知），带 scheduler.flush 在线推送 */
   _notify(userId, task) {
     try {
+      if (!TERMINAL_STATUSES.has(task?.status)) return
+      const outcome = buildTerminalOutcome(task)
+      if (!outcome) return
+      const current = this._read(userId, task.taskId) || task
+      const persistedOutcome = current.outcome || buildTerminalOutcome(current) || outcome
+      const normalized = current.outcome ? current : this._save(userId, { ...current, outcome: persistedOutcome })
       const cfg = this.resolveConfig(task.profile)
       if (cfg.notify === false || !this.deliveryStore) return
-      let content = ''
-      if (task.status === 'completed') {
-        const merged = task.merge?.merged
-        const mergeFailed = task.merge && task.merge.merged === false
-        if (merged) content = '主人，我刚才那个代码小任务搞定啦，验收通过已合并，回头再细说喵～'
-        else if (mergeFailed) {
-          const reason = notificationSummary(task.merge?.error, task.error?.message, task.result?.summary)
-          content = `主人，我把刚才那个代码小任务做完啦，但自动合并没成：${reason}。本喵会介入复核，等你来收尾喵。`
-        } else if (task.autoReview?.ok === false) {
-          const reason = notificationSummary(task.review?.feedback, task.autoReview?.feedback, task.autoReview?.error, task.error?.message, task.result?.summary)
-          content = `主人，我把刚才那个代码小任务做完啦，但自动验收没过：${reason}。本喵会介入复核，等你手动看看喵。`
-        } else if (task.review?.verdict === 'pass') content = '主人，我刚才那个代码小任务搞定啦，验收通过喵～'
-        else content = '主人，我这边把代码小任务完成啦，等你验收喵～'
-      } else if (task.status === 'quota_exhausted') content = '主人，刚才那个代码小任务暂时没额度，我先记着，换个时间再弄喵～'
-      else if (task.status === 'failed') {
-        const reason = notificationSummary(task.review?.feedback, task.error?.message, task.result?.summary)
-        content = `主人，我这边卡在代码小任务的执行阶段，没做成：${reason}。本喵会介入复核，循环继续下一单喵。`
-      } else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
-      if (!content) return
+      const content = formatOutcomeMessage(persistedOutcome)
 
       // 终态可能从多个收尾路径触发（取消竞态、自动验收异常等），持久标记和
       // SessionStore 的 messageId 幂等共同保证同一终态只写一条聊天消息和一条 delivery。
-      const current = this._read(userId, task.taskId) || task
-      const notificationKey = current.status
-      if (current.subagentNotification?.key === notificationKey) return
+      const notificationKey = `${normalized.status}:${persistedOutcome.reason.code}`
+      if (normalized.subagentNotification?.key === notificationKey) return
       this._save(userId, {
-        ...current,
-        subagentNotification: { key: notificationKey, at: nowIso(), status: current.status },
+        ...normalized,
+        outcome: persistedOutcome,
+        subagentNotification: { key: notificationKey, at: nowIso(), status: normalized.status, outcome: persistedOutcome },
       })
 
       let message = null
@@ -487,14 +603,14 @@ export class SubagentService {
             role: 'assistant',
             text: content,
             messageId: `subagent:${task.taskId}:${notificationKey}`,
-            meta: { subagentTaskId: task.taskId, status: task.status },
+            meta: { subagentTaskId: task.taskId, status: normalized.status, outcome: persistedOutcome },
           })
           this._emit(userId, 'assistant.message', { message })
         }
       } catch (err) {
         this._log(userId, task.taskId, { type: 'conversation_notify_failed', error: String(err?.message || err).slice(0, 200) })
       }
-      this.deliveryStore.enqueue(userId, { kind: 'subagent-result', content, meta: { taskId: task.taskId, status: task.status } })
+      this.deliveryStore.enqueue(userId, { kind: 'subagent-result', content, meta: { taskId: task.taskId, status: normalized.status, outcome: persistedOutcome } })
       if (this.flush) { try { this.flush(userId) } catch {} }
     } catch (err) {
       this._log(userId, task.taskId, { type: 'notify_failed', error: String(err?.message || err).slice(0, 200) })
@@ -614,16 +730,75 @@ export class SubagentService {
     return summary
   }
 
-  /** 服务停止（drain / 退出）：取消队列并中断执行中的子代理 */
-  stop() {
+  /** 服务停止（drain / 退出）：取消队列并中断执行中的子代理，并记录系统取消原因 */
+  stop(reason = '服务停止或部署重启，任务被系统取消') {
     if (this.cleanupTimer) { clearInterval(this.cleanupTimer); this.cleanupTimer = null }
     if (this.cleanupBootTimer) { clearTimeout(this.cleanupBootTimer); this.cleanupBootTimer = null }
-    this.queue.length = 0
+    const cancellation = {
+      source: 'system',
+      code: 'SYSTEM_CANCELLED',
+      reason: notificationSummary(reason, '服务停止或部署重启，任务被系统取消'),
+      at: nowIso(),
+    }
+    const queued = this.queue.splice(0)
+    for (const item of queued) {
+      const task = this._read(item.userId, item.taskId)
+      if (!task || !['queued', 'running'].includes(task.status)) continue
+      const next = this._save(item.userId, {
+        ...task,
+        status: 'cancelled',
+        cancellation,
+        cancelReason: cancellation.reason,
+        error: { code: cancellation.code, message: cancellation.reason },
+        finishedAt: nowIso(),
+      })
+      this._emit(item.userId, 'subagent.task.updated', { task: this._present(next) })
+      this._notify(item.userId, next)
+    }
     for (const handle of this.running.values()) {
+      handle.cancelReason = cancellation
       handle.cancelled = true
       try { handle.controller.abort() } catch {}
       try { if (handle.child?.pid) process.kill(-handle.child.pid, 'SIGKILL') } catch {}
       try { handle.child?.kill('SIGKILL') } catch {}
+      const task = this._read(handle.taskId)
+      if (task && ['queued', 'running'].includes(task.status)) {
+        const next = this._save(task.userId, {
+          ...task,
+          status: 'cancelled',
+          cancellation,
+          cancelReason: cancellation.reason,
+          error: { code: cancellation.code, message: cancellation.reason },
+          finishedAt: nowIso(),
+        })
+        this._emit(task.userId, 'subagent.task.updated', { task: this._present(next) })
+        this._notify(task.userId, next)
+      }
+    }
+    // 处理 stop 与 _pump/dispatch 的微小竞态：即使 handle 尚未登记，也要把已落盘的活动任务标为系统取消。
+    const usersRoot = path.join(this.dataDir, 'users')
+    try {
+      for (const userEntry of fs.readdirSync(usersRoot, { withFileTypes: true })) {
+        if (!userEntry.isDirectory()) continue
+        const dir = path.join(usersRoot, userEntry.name, 'subagents')
+        if (!fs.existsSync(dir)) continue
+        for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+          const task = readJson(path.join(dir, file), null)
+          if (!task || !['queued', 'running'].includes(task.status)) continue
+          const next = this._save(userEntry.name, {
+            ...task,
+            status: 'cancelled',
+            cancellation,
+            cancelReason: cancellation.reason,
+            error: { code: cancellation.code, message: cancellation.reason },
+            finishedAt: nowIso(),
+          })
+          this._emit(userEntry.name, 'subagent.task.updated', { task: this._present(next) })
+          this._notify(userEntry.name, next)
+        }
+      }
+    } catch (err) {
+      this.logger?.warn?.('[subagent] stop cancellation sweep failed', err?.message || err)
     }
   }
 
@@ -644,7 +819,7 @@ export class SubagentService {
       const item = this.queue.shift()
       const task = this._read(item.userId, item.taskId)
       if (!task || task.status !== 'queued') continue
-      const handle = { controller: new AbortController(), child: null, cancelled: false, timedOut: false }
+      const handle = { userId: item.userId, taskId: item.taskId, controller: new AbortController(), child: null, cancelled: false, timedOut: false }
       this.running.set(item.taskId, handle)
       this._runTask(item.userId, item.taskId, handle)
         .catch((err) => { try { this.logger?.error?.('[subagent] run failed', err) } catch {} })
@@ -699,14 +874,26 @@ export class SubagentService {
       const aborted = handle.cancelled || err?.name === 'AbortError'
       const quota = err?.code === 'SUBAGENT_QUOTA'
       const status = aborted ? 'cancelled' : quota ? 'quota_exhausted' : 'failed'
+      const prior = this._read(userId, taskId)
+      const cancellation = aborted
+        ? (handle.cancelReason || prior?.cancellation || {
+          source: 'system',
+          code: 'SYSTEM_CANCELLED',
+          reason: '任务被系统取消',
+          at: nowIso(),
+        })
+        : null
       task = this._save(userId, {
         ...task,
+        ...(prior?.cancellation ? { cancellation: prior.cancellation } : {}),
         status,
         error: {
-          code: err?.code || (aborted ? 'CANCELLED' : 'SUBAGENT_FAILED'),
-          message: String(err?.message || err),
+          code: err?.code || (aborted ? cancellation.code : 'SUBAGENT_FAILED'),
+          message: aborted ? cancellation.reason : String(err?.message || err),
           quotaExhausted: quota,
         },
+        ...(cancellation ? { cancellation } : {}),
+        ...(cancellation ? { cancelReason: cancellation.reason } : {}),
         finishedAt: nowIso(),
       })
       this._log(userId, taskId, { type: status, error: { code: task.error.code, message: task.error.message } })

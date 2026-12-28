@@ -223,7 +223,7 @@ async function drain(deadlineMs = 60000) {
   runtime.draining = true
   scheduler.stop()
   taskService.stop()
-  subagent.stop()
+  subagent.stop('服务 drain，任务被系统取消')
   emailWatcher.stop()
   const deadline = Date.now() + deadlineMs
   while (Date.now() < deadline) {
@@ -317,7 +317,7 @@ function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
   scheduler.stop()
   taskService.stop()
-  subagent.stop()
+  subagent.stop(`${signal} 服务停止或部署重启，任务被系统取消`)
   emailWatcher.stop()
   controlClient.close()
   server.close(() => process.exit(0))
