@@ -29,7 +29,7 @@
 
 ## 4. 红线与约束（子代理必须遵守）
 
-- 不改受保护文件：`.env`、`polaris.config.json`、`polaris.config.example.json` 之外的示例可以更新但不得写真实密钥；不读取/不写入任何凭证；不碰 `core/`、`supervisor.mjs`、`polaris.mjs`、`package.json`。
+- 不改受保护文件：`.env`、`polaris.config.json`、`/opt/polaris/core/`、`supervisor.mjs`、`polaris.mjs`、`package.json`、`config/rules.md`；不读取/不写入任何凭证。注意：`service/core/`、`service/`、`packages/`、`web/`、`docs/`、`scripts/` 是正常代码区，可以修改（别和只读的 `/opt/polaris/core/` 混淆）。
 - 不改 `config/rules.md`、全局规则、人设。
 - 不碰主人隐私数据（用户会话、记忆、工作区），除非是修该功能的代码且仅做只读测试数据。
 - 不做被主人否决的方向（旧聊天渠道等一律不提）。
