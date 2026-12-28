@@ -129,7 +129,8 @@ export class CodexRunner {
           if (result.aborted) result.errorKind = 'aborted'
           else if (result.timedOut) result.errorKind = 'timeout'
           else if (isQuotaError(text)) result.errorKind = 'quota'
-          else if (result.exitCode !== 0 || (!result.completed && !result.finalMessage)) result.errorKind = 'codex_error'
+          // 回合已正常 turn.completed 且拿到最终消息时，进程是我们按约定主动 kill 的（exitCode 非 0 属正常），不算失败
+          else if (!result.completed || !result.finalMessage) result.errorKind = 'codex_error'
         }
         resolve({ ...result, ...extra })
       }
