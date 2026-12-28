@@ -108,6 +108,22 @@ try {
   }, 5000)
   check('恢复后重新完成', resumed)
 
+  // A late completion must not overwrite a cancellation made while the run is active.
+  const cancellable = await api('/api/tasks', {
+    method: 'POST', token,
+    body: { prompt: '[slow] 取消竞态测试', notify: false },
+  })
+  const cancellableId = cancellable.json.data?.task?.taskId
+  const started = await waitFor(async () => {
+    const r = await api(`/api/tasks/${encodeURIComponent(cancellableId)}`, { token })
+    return r.json.data?.task?.status === 'running'
+  }, 3000)
+  const cancel = await api(`/api/tasks/${encodeURIComponent(cancellableId)}/cancel`, { method: 'POST', token, body: {} })
+  check('运行中的 Task 可取消', started && cancel.json.ok && cancel.json.data?.task?.status === 'cancelled', JSON.stringify(cancel.json))
+  await new Promise((r) => setTimeout(r, 2500))
+  const afterCancel = await api(`/api/tasks/${encodeURIComponent(cancellableId)}`, { token })
+  check('取消状态不会被迟到结果覆盖', afterCancel.json.data?.task?.status === 'cancelled', JSON.stringify(afterCancel.json.data?.task))
+
   // 插话（steering）
   const steerSend = api('/api/session/send', {
     method: 'POST',

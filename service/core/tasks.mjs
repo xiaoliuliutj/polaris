@@ -124,6 +124,10 @@ export class TaskService {
   }
 
   _finalize(userId, taskId, prompt, result) {
+    const current = this.taskStore.get(userId, taskId)
+    // cancel() may mark the task terminal while its run is still unwinding.
+    // Do not let that late result resurrect a cancelled task or enqueue a result.
+    if (!current || current.status === 'cancelled') return current
     const status = result.ok ? 'completed' : 'failed'
     const next = this.taskStore.update(userId, taskId, {
       runId: result.runId || null,
