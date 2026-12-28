@@ -175,6 +175,20 @@ function parseReviewerVerdict(text) {
   return null
 }
 
+function formatReviewDiffEvidence(diff) {
+  const full = String(diff || '')
+  if (!full) return '（无 diff）'
+  const blocks = full.split(/(?=^diff --git )/m).filter(Boolean)
+  if (blocks.length < 2) return `完整 diff（单文件，${full.length} 字符）：\n${full}`
+  return blocks.map((block) => {
+    const header = block.match(/^diff --git a\/(.*?) b\/(.*?)$/m)
+    const file = header?.[2] || '未知文件'
+    const added = (block.match(/^\+(?!\+).*$/gm) || []).length
+    const removed = (block.match(/^-(?!--).*$/gm) || []).length
+    return `文件块：${file}（完整内容，${block.length} 字符；+${added}/-${removed} 行摘要）\n${block}`
+  }).join('\n')
+}
+
 function resolveInside(root, relPath) {
   const rel = String(relPath || '.').trim() || '.'
   const resolved = path.resolve(root, rel)
@@ -959,7 +973,7 @@ export class SubagentService {
       `本次 commit：\n${evidence.commits || '（无 commit 信息）'}`,
       `程序化测试（真实退出码与输出）：\n${evidence.output}`,
       `diffStat：\n${String(task.result?.diffStat || '')}`,
-      '完整 diff：', diff || '（无 diff）',
+      '完整 diff（按文件分块，含每文件变更摘要；每个文件块均为完整内容）：', formatReviewDiffEvidence(diff),
     ]
     let lastErr = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
