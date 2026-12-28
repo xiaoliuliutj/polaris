@@ -1766,6 +1766,7 @@ export class ToolRegistry {
       goal: { type: 'string', description: '任务目标（要改什么、为什么、完成标准）' },
       workdir: { type: 'string', description: '目标 git 仓库的云端绝对路径' },
       acceptance: { type: 'array', description: '验收标准列表（字符串数组）' },
+      testCommand: { type: 'string', description: '自动验收时运行的测试命令（可选）' },
       context: { type: 'string', description: '补充上下文（可选）' },
       profile: { type: 'string', description: '子代理档位（可选，默认 default）' },
       waitSeconds: { type: 'number', description: '最多同步等待几秒，默认 8，最大 60' },

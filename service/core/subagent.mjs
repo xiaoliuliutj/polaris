@@ -429,6 +429,7 @@ export class SubagentService {
         workdir: resolved,
         acceptance: Array.isArray(args.acceptance) ? args.acceptance.map(String).filter(Boolean) : [],
         context: String(args.context || ''),
+        testCommand: String(args.testCommand || '').trim(),
       },
       workspace: null,
       attempts: 0,
@@ -934,22 +935,31 @@ export class SubagentService {
     }
   }
 
-  /** 自动验收：调同款 OpenAI 兼容模型审 diff；失败/无法解析重试一次；两次都失败返回 {failed:true,...} 并记录 */
+  /** 自动验收：先执行可复现的程序化校验，再由模型辅助复核代码证据。 */
   async _autoReview(userId, task, cfg) {
+    const evidence = await this._programmaticReview(task)
+    if (!evidence.ok) {
+      const feedback = `程序化测试失败：${evidence.summary}`
+      this._log(userId, task.taskId, { type: 'auto_review_tests_failed', feedback })
+      return { verdict: 'reject', feedback, attempts: 0 }
+    }
     if (!cfg.baseUrl || !cfg.model || !cfg.apiKey || !this.fetchImpl) return null
     const diff = await this._workspaceDiff(task)
     const b = task.brief || {}
     const lines = [
       '请对照任务书验收下面的代码改动，判断是否满足目标与验收标准。',
-      '只输出一个 JSON 对象，不要输出其他任何文字：{"verdict":"pass" 或 "reject","feedback":"简短理由"}',
+      '只在发现明确违反目标、验收标准或明显缺陷时 reject；证据不足以确认问题时 pass，并说明需要人工留意之处。',
+      '只输出 JSON 对象：{"verdict":"pass|reject","feedback":"简短理由"}',
       '',
       `目标：${b.goal}`,
       ...(b.acceptance?.length ? ['验收标准：', ...b.acceptance.map((a) => `- ${a}`)] : []),
-      `子代理总结：${String(task.result?.summary || '').slice(0, 1500)}`,
+      `补充上下文：${String(b.context || '')}`,
+      `子代理总结：${String(task.result?.summary || '')}`,
       `改动文件：${(task.result?.changedFiles || []).join(', ') || '（无）'}`,
-      `diffStat：\n${String(task.result?.diffStat || '').slice(0, 800)}`,
-      'diff（截断）：',
-      String(diff || '').slice(0, 6000),
+      `本次 commit：\n${evidence.commits || '（无 commit 信息）'}`,
+      `程序化测试（真实退出码与输出）：\n${evidence.output}`,
+      `diffStat：\n${String(task.result?.diffStat || '')}`,
+      '完整 diff：', diff || '（无 diff）',
     ]
     let lastErr = ''
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -957,9 +967,10 @@ export class SubagentService {
         const data = await this._chat(cfg, {
           model: cfg.model,
           messages: [
-            { role: 'system', content: '你是 Polaris 的代码验收助手，严格对照验收标准审查 diff；判定不确定时倾向 reject 并写清缺什么。只输出 JSON。' },
+            { role: 'system', content: '你是 Polaris 的代码验收助手。程序化测试已通过，请结合完整材料复核；只在发现明确问题时 reject，不确定时 pass 并提示人工关注。严格只输出符合 JSON schema 的对象。' },
             { role: 'user', content: lines.join('\n') },
           ],
+          response_format: { type: 'json_object' },
           temperature: 0,
         }, { controller: new AbortController(), cancelled: false })
         const text = String(data?.choices?.[0]?.message?.content || '')
@@ -983,8 +994,56 @@ export class SubagentService {
       if (base) args.push(`${base}..HEAD`)
       else args.push('HEAD~1..HEAD')
       const { stdout } = await execFileAsync('git', args, { timeout: 20000, maxBuffer: 4 * 1024 * 1024 })
-      return String(stdout || '').slice(0, 12000)
+      return String(stdout || '')
     } catch { return '' }
+  }
+
+  async _programmaticReview(task) {
+    const wt = task.workspace?.worktree
+    if (!wt) return { ok: false, summary: 'worktree 不存在', output: 'worktree 不存在', commits: '' }
+    const base = task.workspace?.baseCommit || 'HEAD~1'
+    const run = async (label, command, args) => {
+      try {
+        const result = await execFileAsync(command, args, { cwd: wt, timeout: 120000, maxBuffer: 2 * 1024 * 1024 })
+        return { label, code: 0, text: `${result.stdout || ''}${result.stderr || ''}` }
+      } catch (err) {
+        return { label, code: Number.isInteger(err.code) ? err.code : (err.killed ? 'timeout' : 1), text: `${err.stdout || ''}${err.stderr || err.message || err}` }
+      }
+    }
+    let changed = task.result?.changedFiles || []
+    if (!changed.length) {
+      try { changed = String((await execFileAsync('git', ['-C', wt, 'diff', '--name-only', `${base}..HEAD`])).stdout || '').split('\n').filter(Boolean) } catch {}
+    }
+    let commits = ''
+    try { commits = String((await execFileAsync('git', ['-C', wt, 'log', '--format=%h %s', `${base}..HEAD`])).stdout || '').trim() } catch {}
+    const checks = []
+    for (const file of changed.filter((f) => f.endsWith('.mjs'))) checks.push(await run(`node --check ${file}`, 'node', ['--check', path.resolve(wt, file)]))
+    const scriptsDir = path.join(wt, 'scripts')
+    let scripts = []
+    try { scripts = fs.readdirSync(scriptsDir).filter((f) => /^smoke.*\.mjs$/i.test(f)) } catch {}
+    const explicit = String(task.brief?.testCommand || '') || [task.brief?.goal, task.brief?.context, ...(task.brief?.acceptance || [])].join('\n').match(/(?:npm\s+run\s+[^\s,;]+|node\s+scripts\/[^\s,;]+\.mjs)/i)?.[0] || ''
+    const selected = new Set()
+    if (explicit) selected.add(explicit)
+    for (const file of changed) {
+      const baseName = path.basename(file).replace(/\.mjs$/i, '').toLowerCase()
+      for (const script of scripts) {
+        const normalized = script.toLowerCase()
+        if (normalized === `smoke-${baseName}.mjs` || normalized === `smoke-${baseName.replace(/^smoke-/, '')}.mjs`) selected.add(`node scripts/${script}`)
+      }
+    }
+    // Explicit task references to a smoke script are also recognized.
+    const briefText = [task.brief?.goal, task.brief?.context, ...(task.brief?.acceptance || [])].join('\n')
+    for (const script of scripts) if (briefText.includes(script)) selected.add(`node scripts/${script}`)
+    for (const command of selected) {
+      let result
+      if (/^npm\s+run\s+[\w:-]+$/.test(command)) result = await run(command, 'npm', ['run', command.replace(/^npm\s+run\s+/, '')])
+      else if (/^node\s+scripts\/[\w./-]+\.mjs$/.test(command)) result = await run(command, 'node', [path.resolve(wt, command.replace(/^node\s+/, ''))])
+      else result = await run(command, 'bash', ['-lc', command])
+      checks.push(result)
+    }
+    const output = checks.length ? checks.map((c) => `[${c.label}] exit=${c.code}\n${c.text}`).join('\n') : '未发现适用的 node --check 或 smoke 脚本；无程序化测试命令。'
+    const failed = checks.filter((c) => c.code !== 0)
+    return { ok: failed.length === 0, output, commits, summary: failed.map((c) => `${c.label} exit=${c.code}: ${c.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('; ') }
   }
 
   async _prepareWorkspace(userId, task) {
