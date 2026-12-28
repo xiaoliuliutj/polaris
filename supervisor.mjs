@@ -295,6 +295,23 @@ async function deployFromGit(params = {}) {
     })
     const result = await deploy(job.releaseDir)
     event('deploy_git_ok', { ref: job.ref, commit: job.commit, version: job.version })
+    // 云端 src 只是 GitHub main 的镜像：部署成功后 fast-forward 到 origin/main，
+    // 避免 PC 上的 PolarisSyncCloud 任务（reset --hard cloud/main）把 PC 新提交回滚。
+    try {
+      const src = path.join(ROOT, 'src')
+      if (fs.existsSync(path.join(src, '.git'))) {
+        const run = (args) => execFileSync('git', ['-C', src, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim()
+        const branch = run(['rev-parse', '--abbrev-ref', 'HEAD'])
+        const dirty = run(['status', '--porcelain'])
+        if (branch === 'main' && !dirty) {
+          run(['fetch', 'origin', '--prune'])
+          run(['merge', '--ff-only', 'origin/main'])
+          event('src_mirror_synced', { head: run(['rev-parse', '--short', 'HEAD']) })
+        }
+      }
+    } catch (err) {
+      log('[supervisor] src mirror sync skipped:', err?.message || err)
+    }
     return { ...result, ref: job.ref, commit: job.commit, version: job.version }
   } catch (err) {
     event('deploy_git_failed', { error: String(err.message || err) })
