@@ -377,6 +377,21 @@ export class SubagentService {
     return `${values.year}-${values.month}-${values.day}`
   }
 
+  /**
+   * 代码层的 auto-evolve 额度停机检查：当天 auto-evolve-state.json 里 quotaExhausted=true 时
+   * 不再派 auto-evolve 任务（跨天自动失效），不依赖任何 agent 提示。
+   */
+  _autoEvolveQuotaStopped(userId) {
+    const file = path.join(userDir(this.dataDir, userId), 'workspace/auto-evolve-state.json')
+    const state = readJson(file, null)
+    return !!(state && state.date === this._today() && state.quotaExhausted === true)
+  }
+
+  /** 注册终态回调（service/index 里接 SubagentAutopilot：自动续派 / 唤醒 / 额度停机） */
+  setTerminalHandler(handler) {
+    this.onTerminal = typeof handler === 'function' ? handler : null
+  }
+
   _dispatchGate(userId, profile, origin, originExplicit = false) {
     if (originExplicit && origin === 'manual') return null
     const chain = Array.isArray(this.config.subagent?.dispatchStages)
@@ -487,6 +502,9 @@ export class SubagentService {
     const origin = String(args.origin || 'manual').trim() || 'manual'
     const deferred = this._dispatchGate(userId, profile, origin, args.origin !== undefined)
     if (deferred) return deferred
+    if (origin === 'auto-evolve' && this._autoEvolveQuotaStopped(userId)) {
+      return { deferred: true, quotaExhausted: true, reason: '子代理额度已耗尽，auto-evolve 今日停止派单', hint: '等子代理额度恢复或明天再继续' }
+    }
 
     const task = {
       taskId: newId('sub'),
@@ -666,6 +684,18 @@ export class SubagentService {
         outcome: persistedOutcome,
         subagentNotification: { key: notificationKey, at: nowIso(), status: normalized.status, outcome: persistedOutcome },
       })
+
+      // 事件驱动钩子（SubagentAutopilot）：auto-evolve 自动续派 / 额度停机 / 失败唤醒。
+      // 同一终态只触发一次（上面的 notificationKey 幂等）；异步执行，不阻塞收尾。
+      if (this.onTerminal) {
+        try {
+          Promise.resolve(this.onTerminal(userId, { ...normalized, outcome: persistedOutcome })).catch((err) => {
+            this._log(userId, task.taskId, { type: 'terminal_hook_failed', error: String(err?.message || err).slice(0, 200) })
+          })
+        } catch (err) {
+          this._log(userId, task.taskId, { type: 'terminal_hook_failed', error: String(err?.message || err).slice(0, 200) })
+        }
+      }
 
       let message = null
       try {
@@ -1425,6 +1455,7 @@ export class SubagentService {
       }, Math.max(5000, Number(cfg.timeoutMs) || 1800000))
       timer.unref?.()
 
+      let errorTail = ''
       const onLine = (line) => {
         const text = line.trim()
         if (!text) return
@@ -1432,6 +1463,12 @@ export class SubagentService {
           const ev = JSON.parse(text)
           const t = String(ev?.type || ev?.msg?.type || '')
           if (t === 'thread.started' && ev.thread_id) newThreadId = String(ev.thread_id)
+          // --json 模式下 Codex 的错误（含额度/鉴权失败）走 stdout 的 {"type":"error","message":…} 事件；
+          // 不记下来退出时就成了空尾巴，识别不出额度耗尽。这里保留一段错误尾巴。
+          if (t === 'error' || t === 'turn.failed') {
+            const message = String(ev?.message || ev?.error?.message || '').trim()
+            if (message) errorTail = `${errorTail}\n${message}`.slice(-4000)
+          }
           const itemType = String(ev?.item?.type || '')
           if (ev?.type === 'item.completed' && /command_execution|mcp_tool_call|file_change/i.test(itemType)) {
             handle.toolCalls = (handle.toolCalls || 0) + 1
@@ -1440,7 +1477,9 @@ export class SubagentService {
           }
           const usage = ev?.usage || ev?.turn?.usage
           if (usage) handle.codexUsage = usage
-        } catch {}
+        } catch {
+          errorTail = `${errorTail}\n${text}`.slice(-4000)
+        }
       }
       child.stdout.on('data', (chunk) => {
         stdoutBuf += chunk.toString('utf8')
@@ -1459,7 +1498,7 @@ export class SubagentService {
       })
       child.on('close', (code, signal) => {
         if (stdoutBuf.trim()) onLine(stdoutBuf)
-        const combined = `${stderrBuf}\n${stdoutBuf}`.slice(-8000)
+        const combined = `${stderrBuf}\n${errorTail}\n${stdoutBuf}`.slice(-8000)
         this._log(task.userId, task.taskId, { type: 'codex_exit', code, signal, thread: threadId ? 'resume' : 'new', tail: combined.slice(0, 800) })
         if (handle.cancelled) { finish(subagentErr('CANCELLED', '任务已取消')); return }
         if (handle.timedOut) { finish(subagentErr('SUBAGENT_TIMEOUT', `子代理超时（${Math.round(cfg.timeoutMs / 60000)} 分钟）`)); return }
