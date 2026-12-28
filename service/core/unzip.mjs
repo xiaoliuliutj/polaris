@@ -10,8 +10,8 @@ function countFiles(dir) {
   for (const name of fs.readdirSync(dir)) {
     const full = path.join(dir, name)
     let stat
-    // Do not follow archive-created symlinks: they may point outside the
-    // extraction directory or back to an ancestor and create a recursion loop.
+    // Treat archive-provided symlinks as leaf entries. Following them could
+    // traverse outside the extraction directory or recurse back to an ancestor.
     try { stat = fs.lstatSync(full) } catch { continue }
     if (stat.isDirectory()) count += countFiles(full)
     else count += 1

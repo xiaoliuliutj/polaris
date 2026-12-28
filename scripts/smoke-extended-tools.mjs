@@ -282,8 +282,12 @@ try {
   const symlinkTarget = path.join(unzipBase, 'symlink-count-check')
   fs.mkdirSync(symlinkTarget, { recursive: true })
   fs.symlinkSync('.', path.join(symlinkTarget, 'self'), 'dir')
+  const externalDir = path.join(tmp, 'outside-unzip-target')
+  fs.mkdirSync(path.join(externalDir, 'nested'), { recursive: true })
+  fs.writeFileSync(path.join(externalDir, 'nested', 'outside.txt'), 'outside')
+  fs.symlinkSync(externalDir, path.join(symlinkTarget, 'outside'), 'dir')
   const symlinkCount = await unzipArchive({ archivePath: files.get('u1', zipEntry.id).path, targetDir: symlinkTarget })
-  check('unzip_file 统计时不跟随自指符号链接', symlinkCount.count === 3, JSON.stringify(symlinkCount))
+  check('unzip_file 统计时不跟随自指或目录外符号链接', symlinkCount.count === 4, JSON.stringify(symlinkCount))
   check('unzip_file 拒绝越界 targetDir', await rejects(() => registry.execute('unzip_file', { fileId: zipEntry.id, targetDir: '../../escape' }, ownerCtx), /越界/))
 
   // ── abstract_image + 表情库 ──────────────────────────────────────────────────
