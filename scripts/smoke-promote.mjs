@@ -108,6 +108,25 @@ try {
   }, 5000)
   check('恢复后重新完成', resumed)
 
+  // 取消正在执行的后台任务：回合结束后的 finalize 不能把 cancelled 覆盖成 failed。
+  const cancelCreate = await api('/api/tasks', {
+    method: 'POST',
+    token,
+    body: { prompt: '[slow] 取消后台任务测试' },
+  })
+  const cancelTaskId = cancelCreate.json.data?.task?.taskId
+  const cancelRunning = await waitFor(async () => {
+    const r = await api(`/api/tasks/${encodeURIComponent(cancelTaskId || '')}`, { token })
+    return r.json.data?.task?.status === 'running'
+  }, 5000)
+  const cancel = await api(`/api/tasks/${encodeURIComponent(cancelTaskId || '')}/cancel`, { method: 'POST', token, body: {} })
+  check('运行中后台任务可取消', cancelRunning && cancel.json.ok === true && cancel.json.data?.cancelled === true, JSON.stringify(cancel.json))
+  const cancelled = await waitFor(async () => {
+    const r = await api(`/api/tasks/${encodeURIComponent(cancelTaskId || '')}`, { token })
+    return r.json.data?.task?.status === 'cancelled'
+  }, 5000)
+  check('取消结果不会被回合收尾覆盖', cancelled)
+
   // 插话（steering）
   const steerSend = api('/api/session/send', {
     method: 'POST',

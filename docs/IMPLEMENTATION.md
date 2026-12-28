@@ -339,7 +339,7 @@ scheduler.start/stop/tick/flush(userId)
 - 定时任务到点 → 对话回合，结果写回 `lastResult` + 投递；每次运行追加 `data/users/<uid>/cron-history.md` 摘要与 `cron-archive.jsonl` 完整记录；v1 `GET /api/v1/crons/:id/archive` 读留档（无留档回退 `lastRunAt`）
 - 客户端连上时 `scheduler.flush(userId)` 补发离线投递
 - 时区：`scheduler.timezone`（IANA 名称，默认 `Asia/Shanghai`）生效——`service/core/tz.mjs` 把无时区本地时间（`YYYY-MM-DD HH:mm` / `YYYY-MM-DD`）与 daily/weekly 的 `hour/minute/dayOfWeek` 都按配置时区换算，与进程本地时区无关；`ScheduleStore` / `CronStore` 构造时传入 `{ timezone }`
-- 心情状态机（`state.mjs` + `state-machine.json`）：属性 mood(-2~2)/energy(0~100)/affection(0~100)，事件表驱动（stateEvent），时间规则惰性结算（起床/精力消耗/心情漂移/冷落/夜间打断），状态卡每轮由 `conversation._turnContext` 注入 system prompt 的【内部状态】；`state` 工具支持 event/set/get/reload；`/api/v1/mood` 返回真实 mood/energy/affection/special/label
+- 心情状态机（`state.mjs` + `state-machine.json`）：属性 mood(-2~2)/energy(0~100)/affection(0~100)，事件表驱动（stateEvent），时间规则惰性结算（起床/精力消耗/心情漂移/冷落/夜间打断），状态卡每轮由 `conversation._turnContext` 注入动态用户消息上下文的【内部状态】；`state` 工具支持 event/set/get/reload；`/api/v1/mood` 返回真实 mood/energy/affection/special/label
 - 主人状态（`user-context.mjs`）：`data/users/<uid>/user-context.json` 存位置/活动/作息/备注，`deriveUserContext` 按新鲜活动 > 当前日程 > 作息兜底推导，`formatUserContextLine` 生成【主人状态】注入 prompt；`user_context` 工具支持 get/update；调度器日程提醒/完成确认 prompt 也带主人状态
 - 工具：`schedule.add / schedule.list / schedule.update / schedule.delete`（local，按用户日程；add 支持 estimatedMinutes/expectedDoneAt/autoComplete；update 支持 confirmReply 等）
 
@@ -353,7 +353,7 @@ taskService.cancel/list/get
 taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 ```
 
-当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。
+当前 Task 与 Run 1:1，单进程后台执行；promote 已实现（观察原 Run 结束后同步 Task）。取消任务会先写入 `cancelled`，回合中断后收尾仍保留该终态，不会被改写成 `failed` 或重复投递失败通知。
 跨设备续跑与步骤级恢复尚未实现；`autoResume` 仅对手动恢复生效。
 
 ### 3.8.1 子代理（service/core/subagent.mjs，方向五骨架）
@@ -836,6 +836,19 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 ## 10. 变更记录
 
+### 2026-12-28 修复后台任务取消状态被覆盖
+
+- `service/core/tasks.mjs`：`_finalize` 检查任务是否已被取消，保留 `cancelled` 终态，并避免取消任务产生失败投递。
+- `scripts/smoke-promote.mjs`：新增运行中后台任务取消及收尾竞态回归验证。
+- 验证：`node --check`、`smoke-promote`。
+
+### 2026-12-28 明确动态回合上下文与用户消息边界
+
+- `service/core/conversation.mjs`：custom 与 SDK 引擎在动态环境信息后加入 `## 用户消息` 分隔标记，避免时间、设备、主人状态等元数据被模型误当成用户输入。
+- `service/core/model.mjs`：离线 mock 适配器按该边界提取用户正文，工具冒烟参数与流式回归输出不再混入动态上下文。
+- `scripts/smoke-context.mjs`：回归断言按 Polaris 主模型调用筛选，兼容异步心情结算产生的后台模型调用，同时继续验证 handoff 与记忆快照换挡。
+- 验证：`node --check`、`smoke-context`、`smoke-model-stream`、`smoke-app-v1`。
+
 ### 2026-12-28 修复解压统计跟随符号链接
 
 - `service/core/unzip.mjs`：`countFiles` 改用 `lstatSync`，把符号链接作为叶节点计数，不递归其目标，避免自指链接造成栈溢出及目录外链接导致统计越界。
@@ -944,7 +957,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 
 - 新增 `service/core/state-machine.json`（从 Jarvis 同步）+ `service/core/state.mjs`：mood/energy/affection、事件表、时间结算（起床/精力消耗/漂移/冷落/夜间打断）、状态卡；路径改为 Polaris `data/users/<uid>/state.json`
 - 新增 `service/core/user-context.mjs`：位置/活动/作息/备注 + `deriveUserContext` / `formatUserContextLine`；写入 `data/users/<uid>/user-context.json`
-- `conversation._turnContext`：两套引擎每轮把【内部状态】与【主人状态】注入 system prompt 当前环境段；`prompt.mjs` 增加心情/主人状态/日程指引
+- `conversation._turnContext`：两套引擎每轮把【内部状态】与【主人状态】注入用户消息的当前环境段，并用 `## 用户消息` 明确分隔动态元数据与正文；`prompt.mjs` 增加心情/主人状态/日程指引
 - 工具注册表新增 `state`、`user_context`、`schedule.add / schedule.list / schedule.update / schedule.delete`（`ToolRegistry` 新增 `dataDir` / `scheduleStore` 参数；`service/index.mjs` 装配）
 - `schedule-store.mjs`：新增 estimatedMinutes（默认 60）/ expectedDoneAt / autoComplete / confirmCount / confirmSkipCount / lastConfirmAt / nextConfirmAt / confirmSource / confirmStoppedAt / doneAt；`dueConfirms / markConfirmAsked / markConfirmSkipped / markConfirmTimeout / markAutoCompleted`；修复 `markReminded` 未持久化 remindedAt 的问题
 - `scheduler.mjs`：日程提醒 prompt 带主人状态；完成确认回合（4h/12h 重问、第 3 次后 24h 视为完成、跳过顺延次日 10:00 连续 3 次停问、autoComplete 自动完成、失败/静默按跳过）；调度回合的 `[SILENT]` 输出在 `conversation.mjs` 过滤

@@ -706,7 +706,9 @@ export class ConversationService {
       for (let i = modelMessages.length - 1; i >= 0; i -= 1) {
         if (modelMessages[i].role === 'user') {
           const prev = modelMessages[i].content || ''
-          modelMessages[i] = { ...modelMessages[i], content: `${turnContext}\n\n${prev}` }
+          // Give the model an explicit boundary so dynamic metadata cannot be
+          // mistaken for part of the user's request.
+          modelMessages[i] = { ...modelMessages[i], content: `${turnContext}\n\n## 用户消息\n${prev}` }
           break
         }
       }
@@ -1094,7 +1096,7 @@ export class ConversationService {
 
       const attachmentNotes = await this._describeAttachments(userId, attachments, text)
       const userBody = attachmentNotes ? `${text ? `${text}\n\n` : ''}${attachmentNotes}` : text
-      const sdkText = `${turnContext}\n\n${userBody}`
+      const sdkText = `${turnContext}\n\n## 用户消息\n${userBody}`
       const result = await runSdkAgent({
         config: runtime.config,
         dataDir: this.dataDir,

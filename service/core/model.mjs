@@ -19,6 +19,17 @@ function joinUrl(base, suffix) {
   return base.replace(/\/+$/, '') + suffix
 }
 
+// The offline mock receives the same turn envelope as real providers. Keep
+// its deterministic command parser focused on the user payload after the
+// explicit boundary, so dynamic environment metadata does not leak into
+// generated tool arguments or smoke replies.
+function mockUserText(content) {
+  const text = String(content || '')
+  const marker = '\n\n## 用户消息\n'
+  const index = text.indexOf(marker)
+  return index >= 0 ? text.slice(index + marker.length) : text
+}
+
 function timeoutSignal(parent, ms) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('MODEL_TIMEOUT')), ms)
@@ -104,7 +115,7 @@ function createMockAdapter(config) {
       const lastUser = lastUserIndex >= 0 ? messages[lastUserIndex] : null
       // 只看本轮（最后一条用户消息之后）有没有工具结果；历史里旧回合的工具结果不影响本轮
       const hasToolResult = lastUserIndex >= 0 && messages.slice(lastUserIndex + 1).some((m) => m.role === 'tool')
-      const text = lastUser?.content || ''
+      const text = mockUserText(lastUser?.content)
       if (!hasToolResult && text.includes('[slow]')) {
         await new Promise((resolve) => setTimeout(resolve, 2000))
       }

@@ -87,7 +87,9 @@ try {
 
   calls.length = 0
   const t2 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '今天天气怎么样' })
-  const lastCall = calls[calls.length - 1] || {}
+  // Mood settlement is intentionally asynchronous and makes a second model
+  // call. Select the conversation call instead of relying on array order.
+  const lastCall = [...calls].reverse().find((call) => String(call.system || '').startsWith('# Polaris')) || {}
   const historyText = JSON.stringify(lastCall.messages || [])
   check('压缩后旧消息不再进入模型上下文', t2.ok === true && historyText.includes('今天天气怎么样') && !historyText.includes('记住我喜欢猫') && !historyText.includes('明天提醒我买猫粮'), historyText.slice(0, 300))
   check('handoff 摘要注入系统提示', String(lastCall.system || '').includes('## 之前对话的压缩摘要') && String(lastCall.system || '').includes('交接摘要：用户喜欢猫'))
@@ -105,7 +107,7 @@ try {
   const comp2 = await conv.compactSession('u1', 'default')
   calls.length = 0
   const t4 = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '压缩后再问' })
-  const sys4 = String((calls[calls.length - 1] || {}).system || '')
+  const sys4 = String(([...calls].reverse().find((call) => String(call.system || '').startsWith('# Polaris')) || {}).system || '')
   check('压缩换挡后记忆快照刷新（新记忆进入 system prompt）', comp2.ok === true && t4.ok === true && sys4.includes('MEM_SNAP_TEST'))
 
   // ---- 内部回合（device-event）静默：不写消息流、不返回 message（App 不会弹 [SILENT] 通知）----
