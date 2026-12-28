@@ -326,6 +326,8 @@ export class SubagentService {
     const apiKey = String(env[apiKeyEnv] || sc.apiKey || '').trim()
     return {
       profile: key,
+      role: String(sc.role || 'developer').trim().toLowerCase() || 'developer',
+      reviewerProfile: String(sc.reviewerProfile || base.reviewerProfile || '').trim(),
       enabled: sc.enabled !== false,
       baseUrl,
       model,
@@ -438,6 +440,7 @@ export class SubagentService {
       status: task.status,
       postProcessing: !!task.postProcessing,
       profile: task.profile || 'default',
+      role: task.role || this.resolveConfig(task.profile).role,
       goal: task.brief?.goal || '',
       branch: task.workspace?.branch || null,
       worktree: task.workspace?.worktree || null,
@@ -487,6 +490,7 @@ export class SubagentService {
       userId,
       kind: 'code',
       profile,
+      role: this.resolveConfig(profile).role,
       origin,
       status: 'queued',
       brief: {
@@ -910,7 +914,7 @@ export class SubagentService {
     this._emit(userId, 'subagent.task.updated', { task: this._present(task) })
     this._log(userId, taskId, { type: 'start', attempt: task.attempts })
     try {
-      const cfg = this.resolveConfig()
+      const cfg = this.resolveConfig(task.profile)
       if (!cfg.enabled) throw subagentErr('SUBAGENT_DISABLED', '子代理未启用')
       if (cfg.executor === 'api') {
         if (!cfg.baseUrl || !cfg.model || !cfg.apiKey) {
@@ -971,11 +975,18 @@ export class SubagentService {
   /** 完成任务后的自动化：自动验收 → 通过自动合并 → 通知；reject 自动返工（走 _applyReview 的返工队列） */
   async _afterComplete(userId, task, cfg) {
     let current = task
+    // Reviewer-role tasks are terminal inputs to the review flow; never recursively review/merge them.
+    if (cfg.role === 'reviewer' || task.role === 'reviewer') {
+      current = this._save(userId, { ...current, postProcessing: false })
+      this._emit(userId, 'subagent.task.updated', { task: this._present(current) })
+      this._notify(userId, current)
+      return
+    }
     try {
       if (cfg.autoReview) {
         const verdict = await this._autoReview(userId, current, cfg)
         if (verdict && verdict.verdict) {
-          current = { ...current, autoReview: { ok: true, attempts: verdict.attempts || 1, at: nowIso() } }
+          current = { ...current, autoReview: { ok: true, attempts: verdict.attempts || 1, profile: verdict.profile || '', at: nowIso() } }
           this._log(userId, current.taskId, { type: 'auto_review', verdict: verdict.verdict, attempts: verdict.attempts || 1, feedback: String(verdict.feedback || '').slice(0, 300) })
           current = await this._applyReview(userId, current, { verdict: verdict.verdict, feedback: verdict.feedback || '', auto: true, pump: false })
           if (current.status === 'queued' || current.status === 'running') return
@@ -985,7 +996,8 @@ export class SubagentService {
           return
         }
         if (verdict && verdict.failed) {
-          current = { ...current, autoReview: { ok: false, attempts: verdict.attempts || 2, error: verdict.error || '', at: nowIso() } }
+          current = { ...current, autoReview: { ok: false, attempts: verdict.attempts || 1, error: verdict.error || '', at: nowIso() } }
+          this._log(userId, current.taskId, { type: 'auto_review_failed', error: String(verdict.error || '').slice(0, 300) })
         }
       }
       current = this._save(userId, { ...current, postProcessing: false })
@@ -1000,7 +1012,7 @@ export class SubagentService {
     }
   }
 
-  /** 自动验收：先执行可复现的程序化校验，再由模型辅助复核代码证据。 */
+  /** 自动验收：程序化检查先行，再委派到独立 reviewer-role profile。 */
   async _autoReview(userId, task, cfg) {
     const evidence = await this._programmaticReview(task)
     if (!evidence.ok) {
@@ -1008,17 +1020,25 @@ export class SubagentService {
       this._log(userId, task.taskId, { type: 'auto_review_tests_failed', feedback })
       return { verdict: 'reject', feedback, attempts: 0 }
     }
-    if (!cfg.baseUrl || !cfg.model || !cfg.apiKey || !this.fetchImpl) return null
+    const profiles = this.config.subagent?.profiles || {}
+    const reviewerProfile = cfg.reviewerProfile
+      || Object.keys(profiles).find((name) => String(profiles[name]?.role || '').toLowerCase() === 'reviewer')
+      || ''
+    if (!reviewerProfile || !this.hasProfile(reviewerProfile)) return { failed: true, attempts: 0, error: '未配置 reviewer-role profile' }
+    const reviewerCfg = this.resolveConfig(reviewerProfile)
+    if (reviewerCfg.role !== 'reviewer') return { failed: true, attempts: 0, error: `profile ${reviewerProfile} 的 role 不是 reviewer` }
+    if (reviewerCfg.executor === 'api' && (!reviewerCfg.baseUrl || !reviewerCfg.model || !reviewerCfg.apiKey || !this.fetchImpl)) return { failed: true, attempts: 0, error: '审核代理未配置完整' }
     const diff = await this._workspaceDiff(task)
     const b = task.brief || {}
     const lines = [
-      '请对照任务书验收下面的代码改动，判断是否满足目标与验收标准。',
-      '只在发现明确违反目标、验收标准或明显缺陷时 reject；证据不足以确认问题时 pass，并说明需要人工留意之处。',
-      '只输出 JSON 对象：{"verdict":"pass|reject","feedback":"简短理由"}',
+      '你是独立审核代理。请先检查当前工作区 diff，再自行运行相关测试，并对照任务书和验收标准给出结论。',
+      '只在发现明确违反目标、验收标准或明显缺陷时 reject；结论必须为 JSON：{"verdict":"pass|reject","feedback":"简短理由"}。',
       '',
       `目标：${b.goal}`,
       ...(b.acceptance?.length ? ['验收标准：', ...b.acceptance.map((a) => `- ${a}`)] : []),
       `补充上下文：${String(b.context || '')}`,
+      `工作区路径：${task.workspace?.worktree || ''}`,
+      `base commit：${task.workspace?.baseCommit || ''}`,
       `子代理总结：${String(task.result?.summary || '')}`,
       `改动文件：${(task.result?.changedFiles || []).join(', ') || '（无）'}`,
       `本次 commit：\n${evidence.commits || '（无 commit 信息）'}`,
@@ -1026,28 +1046,25 @@ export class SubagentService {
       `diffStat：\n${String(task.result?.diffStat || '')}`,
       '完整 diff（按文件分块，含每文件变更摘要；每个文件块均为完整内容）：', formatReviewDiffEvidence(diff),
     ]
-    let lastErr = ''
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const data = await this._chat(cfg, {
-          model: cfg.model,
-          messages: [
-            { role: 'system', content: '你是 Polaris 的代码验收助手。程序化测试已通过，请结合完整材料复核；只在发现明确问题时 reject，不确定时 pass 并提示人工关注。严格只输出符合 JSON schema 的对象。' },
-            { role: 'user', content: lines.join('\n') },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0,
-        }, { controller: new AbortController(), cancelled: false })
-        const text = String(data?.choices?.[0]?.message?.content || '')
-        const parsed = parseReviewerVerdict(text)
-        if (parsed) return { ...parsed, attempts: attempt }
-        lastErr = `验收模型返回无法解析：${text.slice(0, 150)}`
-      } catch (err) {
-        lastErr = String(err?.message || err).slice(0, 300)
-      }
-      this._log(userId, task.taskId, { type: attempt < 2 ? 'auto_review_retry' : 'auto_review_failed', attempt, error: lastErr })
+    const reviewTask = {
+      ...task,
+      taskId: `${task.taskId}-review`,
+      profile: reviewerProfile,
+      role: 'reviewer',
+      reviewPrompt: lines.join('\n'),
     }
-    return { failed: true, attempts: 2, error: lastErr }
+    this._log(userId, task.taskId, { type: 'reviewer_dispatched', profile: reviewerProfile, role: reviewerCfg.role })
+    try {
+      const handle = { controller: new AbortController(), cancelled: false, child: null }
+      const loop = reviewerCfg.executor === 'codex'
+        ? await this._codexLoop(reviewTask, reviewerCfg, handle)
+        : await this._agentLoop(reviewTask, reviewerCfg, handle)
+      const parsed = parseReviewerVerdict(loop.summary)
+      if (parsed) return { ...parsed, attempts: 1, profile: reviewerProfile }
+      return { failed: true, attempts: 1, error: `审核代理返回无法解析：${String(loop.summary || '').slice(0, 250)}` }
+    } catch (err) {
+      return { failed: true, attempts: 1, error: String(err?.message || err).slice(0, 300) }
+    }
   }
 
   async _workspaceDiff(task) {
@@ -1203,6 +1220,11 @@ export class SubagentService {
   }
 
   _buildCodexPrompt(task) {
+    if (task.role === 'reviewer') return [
+      '你是 Polaris 的独立代码审核代理。只审核，不修改文件，不提交代码。',
+      '请查看当前 worktree 的 diff，按任务书判断，并自行运行相关测试；最终只输出 JSON：{"verdict":"pass|reject","feedback":"简短理由"}。',
+      '', task.reviewPrompt || '',
+    ].join('\n')
     return [
       '你是 Polaris 的代码子代理，请按下面的任务书在当前工作区完成代码修改。',
       '要求：只改任务范围内需要的文件；不要改动 .env、凭证、密钥；完成后给出简短总结（改了什么、涉及哪些文件、有没有未完成项）。',
@@ -1392,8 +1414,10 @@ export class SubagentService {
 
   async _agentLoop(task, cfg, handle) {
     const messages = [
-      { role: 'system', content: SUBAGENT_SYSTEM_PROMPT },
-      { role: 'user', content: this._buildBriefText(task) },
+      { role: 'system', content: task.role === 'reviewer'
+        ? '你是 Polaris 的独立代码审核代理。检查 diff 并自行运行相关测试；不得修改文件。最终只输出 JSON：{"verdict":"pass|reject","feedback":"简短理由"}。'
+        : SUBAGENT_SYSTEM_PROMPT },
+      { role: 'user', content: task.role === 'reviewer' ? task.reviewPrompt : this._buildBriefText(task) },
     ]
     let toolCalls = 0
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
@@ -1520,6 +1544,7 @@ export class SubagentService {
         return text.length > MAX_READ_CHARS ? text.slice(0, MAX_READ_CHARS) + `\n…[截断，共 ${text.length} 字]` : text
       }
       case 'write_file': {
+        if (task.role === 'reviewer') return 'ERROR: reviewer role is read-only'
         if (blocked(args.path)) return 'ERROR: 受保护文件禁止写入'
         const p = resolveInside(wt, args.path)
         fs.mkdirSync(path.dirname(p), { recursive: true })
@@ -1528,6 +1553,7 @@ export class SubagentService {
         return `已写入 ${args.path}（${content.length} 字）`
       }
       case 'edit_file': {
+        if (task.role === 'reviewer') return 'ERROR: reviewer role is read-only'
         if (blocked(args.path)) return 'ERROR: 受保护文件禁止修改'
         const p = resolveInside(wt, args.path)
         const text = fs.readFileSync(p, 'utf8')

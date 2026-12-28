@@ -33,7 +33,7 @@
 | 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；每回合交互聊天结束后异步模型判定心情增量（`mood-judge.mjs` → `applyMoodDelta`，写入 `lastJudge` 并在状态卡显示「最近判定」，内部回合不判定、失败静默）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
 | Run/Step | ✅ 可用 | 每回合 Run、步骤落盘、取消、重启扫描 interrupted |
 | Task | ✅ 可用 | 显式后台任务、promote、租约心跳、恢复、取消、结果投递、运行中插话 |
-| 子代理（方向五） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务派给子代理（默认 Codex CLI 常驻线程：同 profile 同 worktree 才复用 thread，worktree 变化自动重建线程，`executor=api` 可回退自研工具循环；git worktree 隔离）；异步派单不阻塞对话；完成后自动验收（同款模型审 diff）→ 通过自动合并回目标仓库 → delivery 通知；多档位 `subagent.profiles` 扩展接口；`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟；App 顶部「子代理运行中」标志（`subagent_task`/`subagent_status` 事件） |
+| 子代理（方向五） | ✅ 可用 | `service/core/subagent.mjs`：代码修改类任务按 profile/role 分配（developer、reviewer 等），每个 profile 保留独立线程；程序化测试通过后委派到独立 reviewer-role profile 审核；pass 自动合并，reject 带反馈返工（最多 2 次）；审核角色不递归验收或合并；异步派单不阻塞对话；git worktree 隔离；多档位 `subagent.profiles` 扩展接口；`subagent.dispatch/status/review/cancel`（ownerOnly）；没额度/未配置标 `quota_exhausted`/`SUBAGENT_NOT_CONFIGURED` 退化为主模型自己做；并发 2、超时 30 分钟；App 顶部「子代理运行中」标志（`subagent_task`/`subagent_status` 事件） |
 | 工作区写锁 | ✅ 可用 | 同工作区并发 fs.write/exec 串行，TTL 自动过期 |
 | 审批 | ✅ 可用 | 高风险工具挂起、WS/HTTP 决策、超时拒绝；记录落盘（重启续查、未决标 expired） |
 | 文件通道 | ✅ 可用 | 上传/下载/列表/归档，inbox/outbox/sent；归档到 sent 的文件仍可下载；上传保留 Content-Type，媒体接口支持 Range |
@@ -374,8 +374,8 @@ subagent.stop(reason)                // drain / shutdown 取消任务并记录�
 - 子代理系统提示内置 `docs/SUBAGENT-CODING-GUIDELINES.md` 的核心纪律：最小改动、范围控制、避免吞错和无依据兜底、通用修复不针对单 case 打补丁，以及如实报告未完成项与交付文件。
 - 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id` 与对应 `worktree`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程；**worktree 变了就丢弃旧线程重新起线程**（`codex exec resume` 会沿用线程最初的 cwd 且不支持 `-C`，旧 worktree 已删会把改动写歪，日志 `codex_thread_worktree_reset`）
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
-- 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收模型调用/JSON 解析失败重试 1 次，两次失败记录需人工验收；响应使用 JSON mode，并容忍 fenced JSON / JSON 前后说明文本。程序化测试失败直接 reject，不调用模型。`scripts/smoke-subagent.mjs` 覆盖程序化 pass/fail、逐文件完整 diff 输入、JSON mode、fenced JSON 容错和解析失败后重试。
-- 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
+- 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收先保留程序化测试前置门槛；通过后委派给独立 reviewer-role profile，审核代理收到任务书、验收标准、worktree、base commit、程序化结果和 diff，并自行检查/运行相关测试，返回 `{ verdict: "pass|reject", feedback }`。pass 自动合并；reject 反馈进入产出代理返工，最多 2 次。审核角色直接采纳其结论，不递归验收/合并。`scripts/smoke-subagent.mjs` 覆盖 reviewer profile、pass 合并、reject 返工、非递归和程序化 pass/fail。
+- 多子代理接口：`subagent.profiles = { name: { role, executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`role` 通用配置（默认 `developer`，审核配置使用 `reviewer`）；`subagent.reviewerProfile` 可显式指定审核 profile，否则使用首个 `role: "reviewer"` 的 profile。`subagent.dispatch` 传 `profile` 选择（默认 `default`）。
 - 阶段派单闸门：`subagent.dispatchStages` 可配置阶段链（阶段 `name`、`profiles`、`stateFile`、`requiredStatus`、`taskIdsField`、`terminalStatuses`）；默认 `selfcheck → auto-evolve`。后续阶段派单检查前序阶段状态；默认要求 `workspace/selfcheck-state.json` 日期为 scheduler 时区当天、`status=done`，且 `taskIds` 全部为 `completed` / `failed` / `cancelled`。未满足时返回 `{ deferred: true, reason, hint }`，不创建任务、不入队。`origin` 默认 `manual`；显式传入 `origin: "manual"` 与链内首阶段（当前 selfcheck）来源跳过前序闸门。省略 origin 时按 profile 匹配阶段，因此 auto-evolve profile 仍受闸门控制。
 - 图片生成要求能力配置或调用参数提供模型名；不会在运行时代替配置选择某个 provider 的特定模型。
 - 事件：`subagent.task.created/updated`（EventHub）→ `/ws` 转发 `subagent_task`；连接时补发 `subagent_status`（`active` 列表）
@@ -682,7 +682,7 @@ logs/
 - `model.provider=mock` 时不调用外部模型，用于冒烟
 - `model.stream`（默认 `true`）：custom 引擎 SSE 真流式；`false` 回退整段响应 + 120 字切块
 - `scheduler.timezone`：IANA 时区名（默认 `Asia/Shanghai`），无时区本地时间与 daily/weekly 定时都按它解释
-- `subagent`：子代理配置（`enabled` / `executor` 默认 `codex` / `codexBin` 默认 `codex` / `baseUrl` / `model` / `apiKeyEnv` 默认 `SUBAGENT_API_KEY` / `maxConcurrent` 默认 2 / `timeoutMs` 默认 1800000 / `maxToolCalls` 默认 60 / `autoReview` `autoMerge` `notify` 默认 true / `profiles` 多档位 / `threadIdleMinutes` 默认 120 / `cleanupHour` 默认 4）；API Key 只从环境变量读
+- `subagent`：子代理配置（`enabled` / `executor` 默认 `codex` / `codexBin` 默认 `codex` / `baseUrl` / `model` / `apiKeyEnv` 默认 `SUBAGENT_API_KEY` / `maxConcurrent` 默认 2 / `timeoutMs` 默认 1800000 / `maxToolCalls` 默认 60 / `autoReview` `autoMerge` `notify` 默认 true / `reviewerProfile` 可选 / `profiles` 多档位且支持 `role` / `threadIdleMinutes` 默认 120 / `cleanupHour` 默认 4）；API Key 只从环境变量读
 - `deploy.repo`：git 部署仓库地址（默认 `https://github.com/xiaoliuliutj/polaris.git`）；`deploy.channel`：`latest`→main、`stable`→stable；`deploy.keepReleases`：保留 release 数
 
 ---
