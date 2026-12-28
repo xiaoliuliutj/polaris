@@ -211,6 +211,11 @@ try {
     },
   }
   check('OpenAI 图片 provider 视为已配置', isCapabilityConfigured(openaiCfg, 'imageGeneration') === true)
+  let missingImageModelErr = ''
+  try {
+    await generateImage({ ...openaiCfg, multimodal: { ...openaiCfg.multimodal, imageGeneration: { ...openaiCfg.multimodal.imageGeneration, model: '' } } }, { prompt: '画一只猫' })
+  } catch (err) { missingImageModelErr = err.message }
+  check('图片生成缺少模型配置时明确报错', /未配置图片生成模型/.test(missingImageModelErr), missingImageModelErr)
   const genOa = await generateImage(openaiCfg, { prompt: '画一只猫', size: '1024x1024' })
   check('OpenAI 图片生成解析 b64_json', genOa.buffer.equals(genBytes) && genOa.mimeType === 'image/png' && genOa.model === 'gpt-image-smoke')
   const rOa = requests.find((r) => r.url === '/images/generations')

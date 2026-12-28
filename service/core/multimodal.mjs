@@ -263,6 +263,7 @@ function normalizeSize(size) {
 export async function generateImage(config, opts = {}) {
   const primary = requireSettings(config, 'imageGeneration')
   if (!opts.prompt) throw new Error('prompt 不能为空')
+  if (!opts.model && !primary.model) throw new Error('未配置图片生成模型（config.multimodal.imageGeneration.model）')
   const channels = [primary, ...configuredImageFallbacks(config)]
   const errors = []
   let attempts = 0
@@ -301,7 +302,7 @@ async function generateDashScopeImage(s, {
   const parameters = {}
   const normSize = normalizeSize(size)
   if (normSize) parameters.size = normSize
-  const finalModel = model || s.model || 'qwen-image-3.0'
+  const finalModel = model || s.model
   const data = await fetchJson(s.baseUrl + PATHS.multimodal, {
     apiKey: s.apiKey,
     body: {
@@ -333,7 +334,7 @@ async function generateOpenAiImage(s, {
   imageMime = 'image/png',
   timeoutMs,
 } = {}) {
-  const finalModel = model || s.model || 'gpt-image-1'
+  const finalModel = model || s.model
   const normSize = normalizeSize(size)
   const sizeParam = normSize ? normSize.replace('*', 'x') : ''
   const timeout = timeoutMs || s.timeoutMs || 300000

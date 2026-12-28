@@ -369,11 +369,12 @@ subagent.cancel(userId, taskId, { reason }) // 用户主动取消并记录原因
 subagent.stop(reason)                // drain / shutdown 取消任务并记录系统原因
 ```
 
-- 完成闭环：任务完成（`status=completed`，`postProcessing=true`）→ `_autoReview`（先对改动 `.mjs` 执行 `node --check`，按改动文件名/任务书引用发现匹配的 `scripts/smoke*.mjs`，也支持 brief `testCommand` 或任务文本中的 `node scripts/...` / `npm run ...`；程序测试失败按退出码直接 reject 并附输出摘要；通过后将完整 diff 按文件分块并附每文件增删行摘要、commit message、真实测试输出交给 JSON 约束的模型辅助复核）→ 通过 `_applyReview`（reject 自动返工，attempts 上限 2；pass 且 `subagent.autoMerge` 时 `_autoMerge` 合并回 repo 当前分支，仓库不干净/冲突则记 `merge.error` 并 abort）→ `_notify` 写 delivery 队列（kind `subagent-result`）并 `flush`
+- 子代理系统提示内置 `docs/SUBAGENT-CODING-GUIDELINES.md` 的核心纪律：最小改动、范围控制、避免吞错和无依据兜底、通用修复不针对单 case 打补丁，以及如实报告未完成项与交付文件。
 - 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id` 与对应 `worktree`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程；**worktree 变了就丢弃旧线程重新起线程**（`codex exec resume` 会沿用线程最初的 cwd 且不支持 `-C`，旧 worktree 已删会把改动写歪，日志 `codex_thread_worktree_reset`）
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
 - 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收模型调用/JSON 解析失败重试 1 次，两次失败记录需人工验收；响应使用 JSON mode，并容忍 fenced JSON / JSON 前后说明文本。程序化测试失败直接 reject，不调用模型。`scripts/smoke-subagent.mjs` 覆盖程序化 pass/fail、逐文件完整 diff 输入、JSON mode、fenced JSON 容错和解析失败后重试。
 - 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
+- 图片生成要求能力配置或调用参数提供模型名；不会在运行时代替配置选择某个 provider 的特定模型。
 - 事件：`subagent.task.created/updated`（EventHub）→ `/ws` 转发 `subagent_task`；连接时补发 `subagent_status`（`active` 列表）
 - 执行体（`subagent.executor`，默认 `codex`）：
   - `codex`：按任务在 worktree 里拉起 `codex exec --skip-git-repo-check -C <wt> -s workspace-write --json -o <out> -`，任务书走 stdin，结果从 `-o` 文件读；超时/取消杀进程组；Codex 配置在 `~/.codex/config.toml`（base_url 指向子代理模型服务）
