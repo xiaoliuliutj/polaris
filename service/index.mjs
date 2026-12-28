@@ -51,6 +51,7 @@ import { createEmailWatcher } from './core/email-watcher.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
 import { killAllWarmSessions } from './core/agent-sdk.mjs'
+import { syncCloudMirror } from './core/code-mirror.mjs'
 
 const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
@@ -130,6 +131,8 @@ const selfUpdate = new SelfUpdateManager({
   log: (...args) => console.log('[self-update]', ...args),
 })
 console.log(`[tianshu] self-update workspace=${selfPaths.workspace} core=${selfPaths.coreDir}`)
+// 云端 src 镜像跟随 origin/main（见 service/core/code-mirror.mjs 注释）
+if (config.code?.enabled) syncCloudMirror(selfPaths.workspace, { log: console }).catch(() => {})
 try { selfUpdate.reconcileOnBoot() } catch {}
 // 天枢本地执行器（local-first）：工作区默认取 selfUpdate 工作区，保护规则沿用同一套受限路径
 const localWorkspace = config.localExec.workspace
