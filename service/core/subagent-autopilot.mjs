@@ -300,6 +300,7 @@ export class SubagentAutopilot {
     ].join('\n')
     try {
       // 不等待整个回合结束，避免阻塞子代理收尾流水线
+      const isAuto = this.isAutoEvolveTask(task)
       conversation.runTurn({
         userId,
         sessionId: 'default',
@@ -307,6 +308,12 @@ export class SubagentAutopilot {
         messageId: null,
         sourceDevice: null,
         channel: 'scheduler',
+      }).then(() => {
+        // auto-evolve 的失败单被处理完（合并或重派）后，把自动续派链接回去：
+        // _chainNext 会照常检查冷却、开始时间、自检闸门、额度，以及是否已有在跑任务（重派了就不会重复派）。
+        if (isAuto) {
+          Promise.resolve(this._chainNext(userId)).catch((err) => this.logger?.error?.('[subagent-autopilot] resume chain failed', err?.message || err))
+        }
       }).catch((err) => this.logger?.error?.('[subagent-autopilot] wake turn failed', err?.message || err))
       return { action: 'wake' }
     } catch (err) {
