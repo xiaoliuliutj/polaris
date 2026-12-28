@@ -21,6 +21,7 @@ import { listStickers, listSharedStickers } from '../service/core/sticker-librar
 import { readToolSettings } from '../service/core/tool-settings.mjs'
 import { resolveEmailConfig } from '../service/core/email.mjs'
 import { videoUnderstandingAvailable } from '../service/core/video-understanding.mjs'
+import { unzipArchive } from '../service/core/unzip.mjs'
 import { TIANJI_CAPS } from '../packages/tianji/tools.mjs'
 import { parseCombo } from '../packages/tianji/win32-input.mjs'
 
@@ -278,6 +279,15 @@ try {
   if (unzipDir) walk(path.join(unzipBase, unzipDir))
   const extractedOk = allFiles.includes('a.txt') && allFiles.includes('b.txt')
   check('unzip_file 解压 zip 并统计文件数', /解压成功/.test(unzipRes.data) && /文件数：2 个/.test(unzipRes.data) && !!extractedOk, unzipRes.data)
+  const symlinkTarget = path.join(unzipBase, 'symlink-count-check')
+  fs.mkdirSync(symlinkTarget, { recursive: true })
+  fs.symlinkSync('.', path.join(symlinkTarget, 'self'), 'dir')
+  const externalDir = path.join(tmp, 'outside-unzip-target')
+  fs.mkdirSync(path.join(externalDir, 'nested'), { recursive: true })
+  fs.writeFileSync(path.join(externalDir, 'nested', 'outside.txt'), 'outside')
+  fs.symlinkSync(externalDir, path.join(symlinkTarget, 'outside'), 'dir')
+  const symlinkCount = await unzipArchive({ archivePath: files.get('u1', zipEntry.id).path, targetDir: symlinkTarget })
+  check('unzip_file 统计时不跟随自指或目录外符号链接', symlinkCount.count === 4, JSON.stringify(symlinkCount))
   check('unzip_file 拒绝越界 targetDir', await rejects(() => registry.execute('unzip_file', { fileId: zipEntry.id, targetDir: '../../escape' }, ownerCtx), /越界/))
 
   // ── abstract_image + 表情库 ──────────────────────────────────────────────────

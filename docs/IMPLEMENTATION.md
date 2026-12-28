@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-04；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -25,7 +25,7 @@
 | 工具路由 | ✅ 可用 | local + device；显式/默认设备/来源/唯一设备路由 |
 | 工具管理 | ✅ 可用 | 内置 + 用户工具（`data/tools/<owner>/<name>` stdio MCP，`_meta` CRUD）+ 外接工具（内置 android-native / mcp / http，`data/external-tools.json`）；provider SPI（`tool-providers/`）；每用户启停/配置 `app/tools.json`；设置页 `/api/v1/tools` 与天权 0.1.19 工具页 |
 | 账本 / 设备被动事件 | ✅ 可用 | `ledger` 工具（summary / list / add / update / delete / budget / chart）；支付通知 / 银行短信 device_event 自动记账（去重合并 + 分类 + 预算提醒）；每月 1 号账本月报；安卓通知监听 + 短信到达 → device_event（天权 0.1.20）；`android_app_status`（android.app.status） |
-| 扩展系统工具 | ✅ 可用 | 天气 `weather_query`、高德 `amap`、日历/节日 `cn_calendar` / `festival_query`、笔记 `notes.add/read/task_done`、文件生成 `file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`、表情包 `abstract_image` + 表情库（个人/家庭共享）、`image_understand` / `video_understand`、`email`（IMAP）；天玑桌面设备工具（仅 owner） |
+| 扩展系统工具 | ✅ 可用 | 天气 `weather_query`、高德 `amap`、日历/节日 `cn_calendar` / `festival_query`、笔记 `notes.add/read/task_done`、文件生成 `file_builder`（txt/md/docx/xlsx/pdf）、`read_word`、`unzip_file`（统计时将符号链接作为叶节点，不遍历链接目标）、表情包 `abstract_image` + 表情库（个人/家庭共享）、`image_understand` / `video_understand`、`email`（IMAP）；天玑桌面设备工具（仅 owner） |
 | Tianji | ✅ 可用 | 配对、WS 长连、fs/echo/sys/exec.run、exec 会话流式；桌面工具 screenshot / mouse_control / keyboard_control / input_session / browser_control（Windows） |
 | 调度与投递 | ✅ 可用 | 日程提醒、日程完成确认闭环（estimatedMinutes/expectedDoneAt/autoComplete/询问/超时/归档）、daily/weekly/… 定时任务 + 历史留档（cron-history.md / cron-archive.jsonl）、离线队列、重连补发；按 `scheduler.timezone` 换算 |
 | 心情状态机 / 主人状态 | ✅ 可用 | `state-machine.json` + `state.mjs`（mood/energy/affection、事件表、时间结算、状态卡注入）；每回合交互聊天结束后异步模型判定心情增量（`mood-judge.mjs` → `applyMoodDelta`，写入 `lastJudge` 并在状态卡显示「最近判定」，内部回合不判定、失败静默）；`user-context.mjs`（位置/活动/可打扰推导 + `user_context` 工具） |
@@ -835,6 +835,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-28 修复解压统计跟随符号链接
+
+- `service/core/unzip.mjs`：`countFiles` 改用 `lstatSync`，把符号链接作为叶节点计数，不递归其目标，避免自指链接造成栈溢出及目录外链接导致统计越界。
+- `scripts/smoke-extended-tools.mjs`：覆盖自指目录链接与指向解压目录外的链接。
+- 验证：`node --check` 与 `smoke:extended-tools`。
 
 ### 2026-12-27 图片生成新增 OpenAI 兼容 provider（NeCodeX 中转站）
 
