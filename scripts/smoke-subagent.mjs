@@ -38,7 +38,6 @@ execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@
 
 // ── 本地假 OpenAI 兼容服务 ────────────────────────────────────────────────────
 const calls = []
-let reviewRetryCount = 0
 const server = http.createServer((req, res) => {
   req.on('error', () => {})
   res.on('error', () => {})
@@ -69,26 +68,9 @@ const server = http.createServer((req, res) => {
       return
     }
     const msgs = Array.isArray(json.messages) ? json.messages : []
-    // 自动验收请求（同款 /chat/completions）：根据任务内容返回 pass / reject
-    if (msgs.some((m) => m.role === 'system' && String(m.content || '').includes('代码验收助手'))) {
+    // 独立 reviewer profile 请求：根据任务内容返回结构化 verdict。
+    if (msgs.some((m) => m.role === 'system' && String(m.content || '').includes('审核代理'))) {
       const userText = msgs.filter((m) => m.role === 'user').map((m) => String(m.content || '')).join('\n')
-      if (userText.includes('自动验收一直失败')) {
-        send(500, { error: { message: 'internal error' } })
-        return
-      }
-      if (userText.includes('自动验收重试测试')) {
-        reviewRetryCount += 1
-        if (reviewRetryCount === 1) {
-          send(200, { choices: [{ message: { role: 'assistant', content: 'not a json' } }] })
-          return
-        }
-        send(200, { choices: [{ message: { role: 'assistant', content: JSON.stringify({ verdict: 'pass', feedback: '重试后通过' }) } }] })
-        return
-      }
-      if (userText.includes('自动验收 JSON 容错测试')) {
-        send(200, { choices: [{ message: { role: 'assistant', content: '复核完成：```json\n{"verdict":"pass","feedback":"容错解析通过"}\n```' } }] })
-        return
-      }
       const reject = userText.includes('自动验收不通过')
       const verdictObj = reject
         ? { verdict: 'reject', feedback: 'README 里没看到要求的那行' }
@@ -327,7 +309,7 @@ process.stdin.on('end', () => {
   const sessions = new SessionStore(dataDir)
   let flushed = 0
   const autoService = new SubagentService({
-    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: true, notify: true } },
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: true, notify: true, profiles: { review: { role: 'reviewer', executor: 'api' } } } },
     dataDir,
     env,
     logger: { error() {} },
@@ -341,9 +323,12 @@ process.stdin.on('end', () => {
   const autoHistory = sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 })
   check('完成后写猫娘口吻通知并 flush', delivered.length === 1 && /主人/.test(delivered[0].item.content) && flushed >= 1, JSON.stringify(delivered))
   check('完成通知追加到会话时间线且不泄露任务书', autoHistory.length === 1 && autoHistory[0].role === 'assistant' && /主人/.test(autoHistory[0].text) && !autoHistory[0].text.includes('自动验收测试'), JSON.stringify(autoHistory))
-  const autoReviewCall = calls.findLast((call) => call.messages.some((m) => m.role === 'system' && String(m.content).includes('验收助手')))
+  const autoReviewCall = calls.findLast((call) => call.messages.some((m) => m.role === 'system' && String(m.content).includes('审核代理')))
   const autoReviewInput = autoReviewCall?.messages.filter((m) => m.role === 'user').map((m) => String(m.content)).join('\n') || ''
-  check('自动验收输入包含完整分文件 diff、commit 与实际测试输出并启用 JSON mode', autoReviewInput.includes('完整 diff（按文件分块') && autoReviewInput.includes('本次 commit：') && autoReviewInput.includes('程序化测试（真实退出码与输出）') && autoReviewInput.includes('node --check') && autoReviewCall?.response_format?.type === 'json_object', autoReviewInput.slice(0, 500))
+  check('独立审核代理收到任务书、worktree、base commit、diff 和程序化测试结果', autoReviewInput.includes('完整 diff（按文件分块') && autoReviewInput.includes('本次 commit：') && autoReviewInput.includes('程序化测试（真实退出码与输出）') && autoReviewInput.includes('工作区路径：') && autoReviewInput.includes('base commit：'), autoReviewInput.slice(0, 500))
+  const reviewerDispatch = autoService.status('u3', ad.taskId).log.find((e) => e.type === 'reviewer_dispatched')
+  const reviewerCalls = calls.filter((call) => call.messages.some((m) => m.role === 'system' && String(m.content).includes('审核代理')))
+  check('独立审核代理使用 reviewer profile 且自身不递归验收', reviewerDispatch?.profile === 'review' && reviewerDispatch?.role === 'reviewer' && reviewerCalls.length === 1)
 
   const repoChecks = mkRepo('repo-programmatic-review')
   fs.writeFileSync(path.join(repoChecks, 'widget.mjs'), 'export const ready = true\n')
@@ -370,15 +355,17 @@ process.stdin.on('end', () => {
 
   const repoJsonTolerance = mkRepo('repo-json-tolerance')
   const jsonService = new SubagentService({
-    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false } },
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false, profiles: { review: { role: 'reviewer', executor: 'api' } } } },
     dataDir,
     env,
     logger: { error() {} },
   })
   const jsonTask = await jsonService.dispatch('u-json', { goal: '自动验收 JSON 容错测试', workdir: repoJsonTolerance, waitSeconds: 15 })
-  check('JSON fenced 输出加说明文字可容错解析并通过', jsonTask.status === 'completed' && jsonTask.review?.verdict === 'pass' && jsonTask.autoReview?.ok === true, JSON.stringify({ review: jsonTask.review, autoReview: jsonTask.autoReview }))
+  check('独立 reviewer profile 输出 pass 并被采纳', jsonTask.status === 'completed' && jsonTask.review?.verdict === 'pass' && jsonTask.review?.auto === true, JSON.stringify({ review: jsonTask.review }))
   autoService._notify('u3', ad)
   check('同一终态通知不重复写入', delivered.length === 1 && sessions.history('u3', sessions.getCurrentId('u3'), { limit: 0 }).length === 1)
+  const standaloneReviewer = await autoService.dispatch('u-review-role', { goal: '审核角色不递归测试', workdir: repoAuto, profile: 'review', waitSeconds: 10 })
+  check('reviewer role 任务自身不触发验收或自动合并', standaloneReviewer.status === 'completed' && standaloneReviewer.role === 'reviewer' && !standaloneReviewer.autoReview && !standaloneReviewer.merge)
 
   const terminalSessions = new SessionStore(dataDir)
   const terminalDelivered = []
@@ -454,7 +441,7 @@ process.stdin.on('end', () => {
   const repoRej = mkRepo('repo-rej')
   const deliveredRej = []
   const rejService = new SubagentService({
-    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: true } },
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: true, profiles: { review: { role: 'reviewer', executor: 'api' } } } },
     dataDir,
     env,
     logger: { error() {} },
@@ -465,19 +452,20 @@ process.stdin.on('end', () => {
   const rFinal = await waitTerminal(rejService, 'u4', rd.taskId, 20000)
   const rTask = rejService.status('u4', rd.taskId)
   check('自动验收 reject 返工 2 次后失败', rFinal === 'failed' && rTask.attempts === 2 && rTask.error?.code === 'SUBAGENT_REVIEW_REJECTED', JSON.stringify({ rFinal, attempts: rTask.attempts, err: rTask.error }))
+  const reworkPrompt = calls.some((call) => call.messages.some((m) => m.role === 'user' && String(m.content || '').includes('上次验收未通过，反馈：') && String(m.content || '').includes('README 里没看到要求的那行')))
+  check('审核 reject feedback 传回产出代理返工任务书', reworkPrompt)
   check('失败通知带验收反馈且写猫娘口吻', deliveredRej.length === 1 && /主人/.test(deliveredRej[0].item.content) && /README 里没看到要求的那行/.test(deliveredRej[0].item.content) && !deliveredRej[0].item.content.includes('没做成，晚点一起看看喵'), JSON.stringify(deliveredRej))
 
   // 10. 自动验收失败重试一次 & 两次都失败记录 + 通知
   const repoRetry = mkRepo('repo-retry')
   const retryService = new SubagentService({
-    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false } },
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: true, autoMerge: false, notify: false, profiles: { review: { role: 'reviewer', executor: 'api' } } } },
     dataDir,
     env,
     logger: { error() {} },
   })
   const rt = await retryService.dispatch('u5', { goal: '自动验收重试测试', workdir: repoRetry, waitSeconds: 15 })
-  check('JSON 解析失败重试一次后恢复并通过（需人工复核仅在两次失败时标记）', rt.status === 'completed' && rt.review?.verdict === 'pass' && rt.autoReview?.ok === true && rt.autoReview?.attempts === 2, JSON.stringify({ review: rt.review, autoReview: rt.autoReview }))
-  check('验收重试写入日志', (retryService.status('u5', rt.taskId).log || []).some((e) => e.type === 'auto_review_retry' && e.attempt === 1))
+  check('自动验收由 reviewer role 一次完成并记录 profile', rt.status === 'completed' && rt.review?.verdict === 'pass' && rt.autoReview?.ok === true && rt.autoReview?.attempts === 1 && rt.autoReview?.profile === 'review', JSON.stringify({ review: rt.review, autoReview: rt.autoReview }))
 
   const repoFail = mkRepo('repo-review-fail')
   const deliveredFail = []
@@ -490,10 +478,10 @@ process.stdin.on('end', () => {
     flush: () => {},
   })
   const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
-  check('自动验收重试后仍失败 → 记录 autoReview 失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && ft.autoReview?.attempts === 2 && /internal error/i.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
-  check('自动验收失败后通知带错误摘要并提示需手动验收', deliveredFail.length === 1 && /手动检查|subagent\.review/.test(deliveredFail[0].item.content) && /internal error/i.test(deliveredFail[0].item.content) && deliveredFail[0].item.meta?.outcome?.stage === 'auto_review', JSON.stringify(deliveredFail))
+  check('没有配置 reviewer role 时保留任务并记录验收配置失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && /reviewer-role/.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
+  check('自动验收失败后通知说明需手动验收及配置错误', deliveredFail.length === 1 && /手动检查|subagent\.review/.test(deliveredFail[0].item.content) && /reviewer-role/.test(deliveredFail[0].item.content) && deliveredFail[0].item.meta?.outcome?.stage === 'auto_review', JSON.stringify(deliveredFail))
   const failLog = failService.status('u6', ft.taskId).log || []
-  check('自动验收重试失败日志记录 2 次尝试', failLog.some((e) => e.type === 'auto_review_retry') && failLog.some((e) => e.type === 'auto_review_failed' && e.attempt === 2))
+  check('未配置审核代理的信息写入自动验收日志', failLog.some((e) => e.type === 'auto_review_failed' && /reviewer-role/.test(e.error || '')))
 
   // 11. 常驻线程空闲 2 小时自动刷新
   const profFile2 = path.join(dataDir, 'users', 'u1', 'subagents', 'profiles', 'default.json')
