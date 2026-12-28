@@ -22,9 +22,21 @@ const MAX_TOOL_CALLS_DEFAULT = 60
 const MAX_CMD_TIMEOUT_MS = 120000
 const MAX_READ_CHARS = 20000
 const MAX_TOOL_RESULT = 16000
+const NOTIFICATION_REASON_MAX_CHARS = 100
 const PROTECTED_PATTERN = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
 
 function nowIso() { return new Date().toISOString() }
+
+function notificationSummary(...candidates) {
+  for (const candidate of candidates) {
+    const text = String(candidate ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    return text.length > NOTIFICATION_REASON_MAX_CHARS
+      ? `${text.slice(0, NOTIFICATION_REASON_MAX_CHARS)}…`
+      : text
+  }
+  return '原因暂未记录'
+}
 
 function subagentErr(code, message, extra = {}) {
   const err = new Error(message)
@@ -441,13 +453,19 @@ export class SubagentService {
         const merged = task.merge?.merged
         const mergeFailed = task.merge && task.merge.merged === false
         if (merged) content = '主人，我刚才那个代码小任务搞定啦，验收通过已合并，回头再细说喵～'
-        else if (mergeFailed) content = '主人，我把刚才那个代码小任务做完啦，但自动合并没成，等你来收尾喵。'
-        else if (task.autoReview?.ok === false) content = '主人，我把刚才那个代码小任务做完啦，但自动验收没过，等你手动看看喵。'
-        else if (task.review?.verdict === 'pass') content = '主人，我刚才那个代码小任务搞定啦，验收通过喵～'
+        else if (mergeFailed) {
+          const reason = notificationSummary(task.merge?.error, task.error?.message, task.result?.summary)
+          content = `主人，我把刚才那个代码小任务做完啦，但自动合并没成：${reason}。本喵会介入复核，等你来收尾喵。`
+        } else if (task.autoReview?.ok === false) {
+          const reason = notificationSummary(task.review?.feedback, task.autoReview?.feedback, task.autoReview?.error, task.error?.message, task.result?.summary)
+          content = `主人，我把刚才那个代码小任务做完啦，但自动验收没过：${reason}。本喵会介入复核，等你手动看看喵。`
+        } else if (task.review?.verdict === 'pass') content = '主人，我刚才那个代码小任务搞定啦，验收通过喵～'
         else content = '主人，我这边把代码小任务完成啦，等你验收喵～'
       } else if (task.status === 'quota_exhausted') content = '主人，刚才那个代码小任务暂时没额度，我先记着，换个时间再弄喵～'
-      else if (task.status === 'failed') content = '主人，我这边卡在代码小任务的执行阶段，没做成，晚点一起看看喵。'
-      else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
+      else if (task.status === 'failed') {
+        const reason = notificationSummary(task.review?.feedback, task.error?.message, task.result?.summary)
+        content = `主人，我这边卡在代码小任务的执行阶段，没做成：${reason}。本喵会介入复核，循环继续下一单喵。`
+      } else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
       if (!content) return
 
       // 终态可能从多个收尾路径触发（取消竞态、自动验收异常等），持久标记和
