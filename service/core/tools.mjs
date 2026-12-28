@@ -1790,8 +1790,9 @@ export class ToolRegistry {
 
     add('subagent.cancel', '取消子代理任务（排队中或执行中）。', {
       taskId: { type: 'string', description: '子代理任务 ID' },
+      reason: { type: 'string', description: '取消原因（可选，默认记录为用户主动取消）' },
     }, ['taskId'], async (args, ctx) => {
-      try { return JSON.stringify(sa.cancel(ctx.userId, args.taskId), null, 2) } catch (err) { throw fail(err) }
+      try { return JSON.stringify(sa.cancel(ctx.userId, args.taskId, { reason: args.reason }), null, 2) } catch (err) { throw fail(err) }
     }, { ownerOnly: true })
   }
 

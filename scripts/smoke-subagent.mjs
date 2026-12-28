@@ -190,7 +190,14 @@ try {
   const cc = cService.cancel('u1', cd.taskId)
   await new Promise((r) => setTimeout(r, 300))
   const cs = cService.status('u1', cd.taskId)
-  check('cancel 取消执行中任务并保持 cancelled', cc.status === 'cancelled' && cs.status === 'cancelled', JSON.stringify({ cd: cd.status, cc: cc.status, cs: cs.status }))
+  check('cancel 取消执行中任务并保持 cancelled', cc.status === 'cancelled' && cs.status === 'cancelled' && cs.cancellation?.source === 'user' && /用户主动取消/.test(cs.cancellation?.reason || '') && cs.outcome?.stage === 'cancellation', JSON.stringify({ cd: cd.status, cc: cc.status, cs: cs.status, cancellation: cs.cancellation, outcome: cs.outcome }))
+
+  // 6.1 服务 drain/shutdown 取消任务时记录系统原因
+  const systemCancelService = mkService('slow-model')
+  const systemQueued = await systemCancelService.dispatch('u1', { goal: '系统取消测试', workdir: repo, waitSeconds: 0 })
+  systemCancelService.stop('部署重启，任务被系统取消')
+  const systemCancelled = systemCancelService.status('u1', systemQueued.taskId)
+  check('系统取消记录服务停止原因', systemCancelled.status === 'cancelled' && systemCancelled.cancellation?.source === 'system' && /部署重启/.test(systemCancelled.cancellation?.reason || '') && systemCancelled.outcome?.reason?.code === 'SYSTEM_CANCELLED', JSON.stringify(systemCancelled))
 
   // 6.5 Codex CLI 执行体（假 codex 脚本冒烟）
   const fakeCodex = path.join(tmp, 'fake-codex.cjs')
@@ -348,7 +355,7 @@ process.stdin.on('end', () => {
   const terminalMergeFailedText = terminalHistory.find((m) => m.text.includes('目标分支存在冲突'))?.text || ''
   const terminalReviewFailedText = terminalHistory.find((m) => m.text.includes('验收服务暂时不可用'))?.text || ''
   const terminalFailedDelivery = terminalDelivered.find(({ item }) => item.meta?.taskId === 'sub_terminal_failed')?.item?.content || ''
-  check('终态都写入助手消息并保留 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && !m.text.includes('内部任务书')), JSON.stringify({ terminalHistory, terminalDelivered }))
+  check('终态都写入助手消息并保留 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && /阶段：.+原因：.+下一步：/.test(m.text) && !m.text.includes('内部任务书') && m.meta?.outcome?.stage && m.meta?.outcome?.detail && m.meta?.outcome?.next), JSON.stringify({ terminalHistory, terminalDelivered }))
   check('失败通知带具体原因且不是笼统文案', /执行器超时/.test(terminalFailedText) && terminalFailedText === terminalFailedDelivery && !terminalFailedText.includes('没做成，晚点一起看看喵'), JSON.stringify({ terminalFailedText, terminalFailedDelivery }))
   check('失败通知摘要优先使用 review.feedback 且截断约 100 字', (() => {
     const feedback = '验收反馈：' + '很长的具体问题。'.repeat(20)
@@ -356,8 +363,8 @@ process.stdin.on('end', () => {
     terminalService._save('u-terminal', task)
     terminalService._notify('u-terminal', task)
     const text = terminalSessions.history('u-terminal', terminalSessions.getCurrentId('u-terminal'), { limit: 0 }).find((m) => m.text.includes('验收反馈'))?.text || ''
-    const reason = text.split('没做成：')[1]?.split('。本喵')[0] || ''
-    return reason.startsWith('验收反馈：') && reason.length <= 101 && !reason.includes('应该被优先级跳过')
+    const outcome = terminalService.status('u-terminal', 'sub_terminal_feedback-priority').outcome
+    return outcome?.stage === 'execution' && outcome.reason.detail.startsWith('验收反馈：') && outcome.reason.detail.length <= 101 && !outcome.reason.detail.includes('应该被优先级跳过')
   })())
   check('自动合并失败通知带错误摘要', /目标分支存在冲突/.test(terminalMergeFailedText), terminalMergeFailedText)
   check('自动验收失败通知带错误摘要', /验收服务暂时不可用/.test(terminalReviewFailedText), terminalReviewFailedText)
@@ -403,7 +410,7 @@ process.stdin.on('end', () => {
   })
   const ft = await failService.dispatch('u6', { goal: '自动验收一直失败测试', workdir: repoFail, waitSeconds: 15 })
   check('自动验收重试后仍失败 → 记录 autoReview 失败', ft.status === 'completed' && ft.review === null && ft.autoReview?.ok === false && ft.autoReview?.attempts === 2 && /internal error/i.test(ft.autoReview?.error || ''), JSON.stringify(ft.autoReview))
-  check('自动验收失败后通知带错误摘要并提示需手动验收', deliveredFail.length === 1 && /手动看看/.test(deliveredFail[0].item.content) && /internal error/i.test(deliveredFail[0].item.content), JSON.stringify(deliveredFail))
+  check('自动验收失败后通知带错误摘要并提示需手动验收', deliveredFail.length === 1 && /手动检查|subagent\.review/.test(deliveredFail[0].item.content) && /internal error/i.test(deliveredFail[0].item.content) && deliveredFail[0].item.meta?.outcome?.stage === 'auto_review', JSON.stringify(deliveredFail))
   const failLog = failService.status('u6', ft.taskId).log || []
   check('自动验收重试失败日志记录 2 次尝试', failLog.some((e) => e.type === 'auto_review_retry') && failLog.some((e) => e.type === 'auto_review_failed' && e.attempt === 2))
 

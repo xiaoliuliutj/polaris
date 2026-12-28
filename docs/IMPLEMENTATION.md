@@ -363,14 +363,14 @@ const subagent = new SubagentService({ config, dataDir, events })
 await subagent.dispatch(userId, { goal, workdir, acceptance, context, waitSeconds }) // 建任务入队并短暂等待终态
 subagent.status(userId, taskId, { limit }) // 单个任务（含日志尾部）；不传 taskId 按 limit 列最近任务
 subagent.review(userId, taskId, { verdict: 'pass'|'reject', feedback }) // reject 最多返工 2 次
-subagent.cancel(userId, taskId)
-subagent.stop()                      // drain / shutdown 时取消队列并中断执行
+subagent.cancel(userId, taskId, { reason }) // 用户主动取消并记录原因
+subagent.stop(reason)                // drain / shutdown 取消任务并记录系统原因
 ```
 
 - 完成闭环：任务完成（`status=completed`，`postProcessing=true`）→ `_autoReview`（`subagent.autoReview`，调同款 OpenAI 兼容模型审 diff，输出 JSON pass/reject）→ 通过 `_applyReview`（reject 自动返工，attempts 上限 2；pass 且 `subagent.autoMerge` 时 `_autoMerge` 合并回 repo 当前分支，仓库不干净/冲突则记 `merge.error` 并 abort）→ `_notify` 写 delivery 队列（kind `subagent-result`）并 `flush`
 - 常驻线程：`data/users/<uid>/subagents/profiles/<profile>.json` 保存 codex `thread_id` 与对应 `worktree`；首个任务 `codex exec` 新起，后续任务 `codex exec resume --skip-git-repo-check --all --json -o <out> <threadId> -`；线程失效（session lost）自动清掉重起；空闲超过 `subagent.threadIdleMinutes`（默认 120）自动刷新线程；**worktree 变了就丢弃旧线程重新起线程**（`codex exec resume` 会沿用线程最初的 cwd 且不支持 `-C`，旧 worktree 已删会把改动写歪，日志 `codex_thread_worktree_reset`）
 - worktree 清理：`cleanupWorktrees()` 删除已结束任务的 worktree（分支保留），`_maybeDailyCleanup` 按 `subagent.cleanupHour`（默认 4 点，时区 `scheduler.timezone`）每天跑一次（状态 `data/subagent-cleanup.json`）；`start()` 启动定时检查（每 5 分钟 tick + 启动 10 秒后检查一次）
-- 自动验收失败（调用错误/无法解析）重试 1 次；两次失败记录到 `task.autoReview = { ok:false, attempts:2, error }` 与日志 `auto_review_retry` / `auto_review_failed`，通知里提示需手动验收并带错误摘要；自动合并失败通知带 `merge.error` 摘要；失败终态通知优先带验收反馈，其次带错误或任务总结（摘要截断约 100 字），同时写会话时间线和 delivery
+- 所有终态统一归一化为 `task.outcome={ key, stage, status, reasonCode, detail, reason:{code,detail}, next }`，由表驱动规则和统一模板生成会话/ delivery 文案；`completed` 但自动验收或合并失败分别落在 `auto_review` / `merge` 阶段，并带具体错误摘要与下一步。取消任务同时记录 `task.cancellation` 和 `task.cancelReason`（用户主动取消、服务 drain/停止或部署重启）。自动验收失败（调用错误/无法解析）重试 1 次；两次失败记录到 `task.autoReview = { ok:false, attempts:2, error }` 与日志 `auto_review_retry` / `auto_review_failed`
 - 多子代理接口：`subagent.profiles = { name: { executor, codexBin, model, baseUrl, apiKeyEnv, ... } }`，`subagent.dispatch` 传 `profile` 选择（默认 `default`）
 - 事件：`subagent.task.created/updated`（EventHub）→ `/ws` 转发 `subagent_task`；连接时补发 `subagent_status`（`active` 列表）
 - 执行体（`subagent.executor`，默认 `codex`）：
