@@ -748,6 +748,7 @@ export class SubagentService {
         ...task,
         status: 'cancelled',
         cancellation,
+        cancelReason: cancellation.reason,
         error: { code: cancellation.code, message: cancellation.reason },
         finishedAt: nowIso(),
       })

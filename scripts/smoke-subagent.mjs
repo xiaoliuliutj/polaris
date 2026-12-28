@@ -355,7 +355,17 @@ process.stdin.on('end', () => {
   const terminalMergeFailedText = terminalHistory.find((m) => m.text.includes('目标分支存在冲突'))?.text || ''
   const terminalReviewFailedText = terminalHistory.find((m) => m.text.includes('验收服务暂时不可用'))?.text || ''
   const terminalFailedDelivery = terminalDelivered.find(({ item }) => item.meta?.taskId === 'sub_terminal_failed')?.item?.content || ''
-  check('终态都写入助手消息并保留 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && /阶段：.+原因：.+下一步：/.test(m.text) && !m.text.includes('内部任务书') && m.meta?.outcome?.stage && m.meta?.outcome?.detail && m.meta?.outcome?.next), JSON.stringify({ terminalHistory, terminalDelivered }))
+  const terminalOutcomes = terminalDelivered.map(({ item }) => item.meta?.outcome).filter(Boolean)
+  const completeOutcome = terminalOutcomes.length === 6 && terminalOutcomes.every((outcome) => (
+    ['completed', 'failed', 'cancelled', 'quota_exhausted'].includes(outcome.status)
+      && outcome.stage && outcome.reasonCode && outcome.detail && outcome.next
+      && outcome.reason?.code === outcome.reasonCode && outcome.reason?.detail === outcome.detail
+  ))
+  check('终态都写入助手消息并保留结构化 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && completeOutcome && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && /阶段：.+原因：.+下一步：/.test(m.text) && !m.text.includes('内部任务书') && m.meta?.outcome?.stage), JSON.stringify({ terminalHistory, terminalDelivered }))
+  check('终态策略覆盖 completed/failed/cancelled/quota 及验收/合并失败', (() => {
+    const keys = new Set(terminalOutcomes.map((outcome) => outcome.key))
+    return ['completed_merged', 'failed', 'cancelled', 'quota_exhausted', 'completed_merge_failed', 'completed_review_failed'].every((key) => keys.has(key))
+  })(), JSON.stringify(terminalOutcomes))
   check('失败通知带具体原因且不是笼统文案', /执行器超时/.test(terminalFailedText) && terminalFailedText === terminalFailedDelivery && !terminalFailedText.includes('没做成，晚点一起看看喵'), JSON.stringify({ terminalFailedText, terminalFailedDelivery }))
   check('失败通知摘要优先使用 review.feedback 且截断约 100 字', (() => {
     const feedback = '验收反馈：' + '很长的具体问题。'.repeat(20)
