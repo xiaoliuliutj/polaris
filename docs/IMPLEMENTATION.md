@@ -5,6 +5,8 @@
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 > auto-evolve 的工作包顺序、状态与下一步 checklist 以 [`docs/ROADMAP.md`](ROADMAP.md) 为准；本文件记录实现事实与限制，路线图步骤完成后需同步本文件。
 > auto-evolve 按开发线与旧代码优化线固定交替选步；各线内部优先级及仍待处理的审计项见 [`docs/ROADMAP.md`](ROADMAP.md) 和 [`docs/CODE-AUDIT-2026-12-28.md`](CODE-AUDIT-2026-12-28.md)。用量目录读取错误处理与 PDF 缺 CJK 字体处理已完成，不在优化线重复派单。
+>
+> **2026-12-29 架构变更**：代码类能力已迁移到 PC 代码 worker（设计见 [`docs/PC-CODE-WORKER-DESIGN.md`](PC-CODE-WORKER-DESIGN.md)，实施记录见文末「2026-12-29 PC 代码端与多子代理」节）。下文中「子代理（方向五）」、云端 codex 执行、自动合并、云端手改源码/local 部署等均为迁移前实现；当前配置 `code.enabled=true` 时旧 `subagent.*` 工具隐藏、auto-evolve 走 PC 队列（默认关）、`self.write` 隐藏、云端 local-exec 停用、`self.update` 仅允许 git 模式。
 
 - 文档版本：v0.3.1（2026-12-28 PDF 缺少 CJK 字体时明确报错；2026-12-28 修复 sent 归档文件下载；2026-12-28 子代理状态列表支持 limit；2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
@@ -1195,6 +1197,7 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - **版本可追溯**：`core/build-release.mjs` manifest 写 `gitCommit/gitDirty`；`/health`、`/api/version` 返回 `commit/builtAt`；`self-update` 记录 commit。
 - **主会话 warm session**：`service/core/agent-session.mjs` + `agent-sdk.mjs` 常驻会话（`agent.warmSession.enabled`，空闲 TTL / 配置变化重建；DeepSeek 实测冷启 1.9s → 热 0.62s）。
 - **PC 代码 worker**（`packages/tianji/code/*`）：`CodeDaemon`（队列 / 3 codex 槽 / 功能组串行 / writeSet 锁 / 打断 taskkill / 合并队列 + 冲突 codex 整合 / Epic / 查询 / computer-use / 心跳快照）、`codex-runner`、`git-ops`、`store`、`manager`（triage/需求冲突，Claude+DeepSeek warm 会话）、`prompts`；`packages/tianji/index.mjs` 配置存在时启动并声明 `code.v1`。
+- **云端 src 镜像**：`service/core/code-mirror.mjs` 在服务启动时（含每次部署重启）把 `/opt/polaris/src` fast-forward 到 `origin/main`；`supervisor.mjs` 的 `deployFromGit` 也加了同样的镜像同步（下次 supervisor 重启后生效）。PC 原有 `PolarisSyncCloud` 定时任务按 `cloud/main` 同步，因此云镜像必须跟随 origin/main。
 - **Windows codex 沙箱**：`codex-runner` 在 win32 下 exec/resume 带 `--enable experimental_windows_sandbox`（否则 read-only/workspace-write 会拦截所有 shell 命令）；保持 planner 只读、dev/tester workspace-write，不使用 danger-full-access。
 - **部署重启后的上线通知**：`CodeBridge.notifyBootDeploy()` 在服务启动后补发“上线完成”唤醒（部署重启会中断 `_triggerDeploy` 的 await）。
 - **代码地图**：`scripts/build-code-map.mjs` 聚合 `docs/code-map/*.md` → `docs/CODE-MAP.md`。
