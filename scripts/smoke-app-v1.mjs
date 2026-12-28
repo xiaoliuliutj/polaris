@@ -215,6 +215,11 @@ try {
   check('session/current 初始形状', cur0.json.session?.sessionId === 'default' && Array.isArray(cur0.json.messages) && cur0.json.cursor === 0, JSON.stringify(cur0.json))
 
   // ---- 发消息 → WS 事件 ----
+  const tooLong = await api('/api/v1/session/message', {
+    method: 'POST', token,
+    body: { text: 'x'.repeat(20001), clientMessageId: 'cm-v1-too-long' },
+  })
+  check('session/message 拒绝超过 20000 字符', tooLong.status === 400 && String(tooLong.json.error).includes('20000'), JSON.stringify(tooLong.json))
   const sent = await api('/api/v1/session/message', { method: 'POST', token, body: { text: 'v1 冒烟 你好', clientMessageId: 'cm-v1-1' } })
   check('session/message 接受', sent.status === 200 && sent.json.ok === true, JSON.stringify(sent.json))
   check('WS 收到 turn_status 进行中', await waitFor(() => conn.events.some((e) => e.type === 'turn_status' && ['thinking', 'writing', 'tool'].includes(e.state))))
