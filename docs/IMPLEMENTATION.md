@@ -416,6 +416,8 @@ usageStore.record(userId, { runId, messageId, model, usage })
 usageStore.summary(userId, { month })
 ```
 
+App v1 用量汇总、消息列表与单轮明细按 `app/usage` 中的月份文件读取记录；目录缺失表示尚无用量并返回空结果，其余目录读取故障返回 HTTP 500，避免把存储故障报告成零用量。
+
 ### 3.11 Supervisor ↔ 服务控制（drain）
 
 服务启动时连接 supervisor 的本地 socket：
@@ -838,6 +840,12 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ---
 
 ## 10. 变更记录
+
+### 2026-12-28 区分空用量与目录读取故障
+
+- `service/compat/v1-http.mjs`：用量目录不存在时保持空结果；其它读取错误附带目录上下文并以 HTTP 500 返回。
+- `scripts/smoke-app-v1.mjs`：覆盖缺失目录与目录路径异常两种行为。
+- 验证：`node --check`、`smoke-app-v1`。
 
 ### 2026-12-28 修复日程完成确认的配置时区偏差
 

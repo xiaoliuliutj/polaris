@@ -58,6 +58,11 @@
 - 改动不能影响后续功能推进：保持现有测试全绿，不留下半成品、未完成分支或 TODO 阻塞；不破坏已有接口/数据的兼容性；发现影响其他模块的情况须在提交说明里写清。
 - 提交信息里要写清「代码改动 + 同步更新的文档」两项。
 
+### 6.1 实施记录（2026-12-28）
+
+- App v1 用量目录读取按错误类型区分：目录缺失表示尚无记录；权限、I/O 或路径类型错误作为 HTTP 500 显式返回。实现见 `service/compat/v1-http.mjs`，行为回归见 `scripts/smoke-app-v1.mjs`。
+- 本项已同步记入 `docs/IMPLEMENTATION.md`、`docs/JARVIS-BASELINE-v1.0.md` 与本设计文档；审计记录见 `docs/CODE-AUDIT-2026-12-28.md`。
+
 ## 5. 与现有机制的关系
 
 - 子代理：`subagent.dispatch / status / review / cancel`；自动验收 + 自动合并 + 完成通知（通知同时写入会话，以 Polaris 口吻）。

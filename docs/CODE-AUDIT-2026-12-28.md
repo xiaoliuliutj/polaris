@@ -43,6 +43,12 @@
 
 ## 已修复
 
+### 用量目录读取故障不再显示为空记录
+
+- **位置**：`service/compat/v1-http.mjs` 的 `readUsageRows()`。
+- **修复**：仅将 `ENOENT` 视作无用量目录；其它读取错误包含目录上下文并以 HTTP 500 返回。
+- **验证**：`scripts/smoke-app-v1.mjs` 覆盖缺失目录与非目录路径故障。
+
 ### 图片生成在缺少模型配置时选择具体 provider 模型
 
 - **位置**：`service/core/multimodal.mjs` 的图片生成入口与 OpenAI / DashScope 执行器。
