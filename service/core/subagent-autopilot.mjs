@@ -52,6 +52,24 @@ export class SubagentAutopilot {
     this.subagent = subagent
     this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
     this.logger = logger
+    this.timers = new Map()
+  }
+
+  /** 续派间隔（分钟）：避免刚合并完立刻连轴派单把额度一口气烧光（默认 30 分钟，可配置） */
+  intervalMinutes() {
+    const raw = this.config?.subagent?.autopilotIntervalMinutes
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= 0 ? n : 30
+  }
+
+  _scheduleChain(userId, delayMs) {
+    if (this.timers.has(userId)) return
+    const timer = setTimeout(() => {
+      this.timers.delete(userId)
+      this._chainNext(userId).catch((err) => this.logger?.error?.('[subagent-autopilot] scheduled chain failed', err?.message || err))
+    }, Math.max(1000, delayMs))
+    timer.unref?.()
+    this.timers.set(userId, timer)
   }
 
   _today() {
@@ -142,6 +160,15 @@ export class SubagentAutopilot {
     }
     if (state.quotaExhausted === true) return { action: 'stop-quota' }
 
+    // 续派冷却：不让刚合并完就立刻连轴派下一单（默认 30 分钟）
+    const intervalMin = this.intervalMinutes()
+    const nextAt = Date.parse(state.nextEvolveAt || '') || 0
+    const now = Date.now()
+    if (intervalMin > 0 && nextAt > now) {
+      this._scheduleChain(userId, nextAt - now)
+      return { action: 'wait', waitMs: nextAt - now }
+    }
+
     const gate = this.subagent._dispatchGate(userId, 'auto-evolve', 'auto-evolve', false)
     if (gate) return { action: 'deferred', reason: gate.reason }
 
@@ -167,12 +194,14 @@ export class SubagentAutopilot {
     }
     if (res.deferred) return { action: 'deferred', reason: res.reason }
     if (res.taskId) {
+      const nowIso = new Date().toISOString()
       this.writeAutoEvolveState(userId, {
         date: today,
         taskId: res.taskId,
         profile: 'auto-evolve',
         status: 'dispatched',
-        startedAt: new Date().toISOString(),
+        startedAt: nowIso,
+        nextEvolveAt: intervalMin > 0 ? new Date(now + intervalMin * 60000).toISOString() : null,
         note: '由 subagent-autopilot 自动续派',
       })
     }

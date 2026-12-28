@@ -63,7 +63,8 @@ const fakeSubagent = {
 }
 const wakeCalls = []
 const fakeConversation = { runTurn: (input) => { wakeCalls.push(input); return Promise.resolve({ ok: true }) } }
-const autopilot = new SubagentAutopilot({ config: { scheduler: { timezone: 'Asia/Shanghai' } }, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
+const autopilotConfig = { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { autopilotIntervalMinutes: 0 } }
+const autopilot = new SubagentAutopilot({ config: autopilotConfig, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
 
 await autopilot.onTerminal(userId, { taskId: 't_quota', status: 'quota_exhausted', profile: 'auto-evolve', origin: 'auto-evolve' })
 const state1 = JSON.parse(fs.readFileSync(path.join(userRoot, 'workspace', 'auto-evolve-state.json'), 'utf8'))
@@ -83,9 +84,18 @@ check('auto-evolve 合并成功后自动续派下一单', res?.action === 'dispa
 const state2 = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
 check('续派后状态写入新 taskId', state2.taskId === 'sub_next' && state2.status === 'dispatched', JSON.stringify(state2))
 
+// 冷却：默认 30 分钟内不再续派（等 nextEvolveAt 到点再派）
+const coolConfig = { scheduler: { timezone: 'Asia/Shanghai' }, subagent: { autopilotIntervalMinutes: 30 } }
+const coolAutopilot = new SubagentAutopilot({ config: coolConfig, dataDir, subagent: fakeSubagent, getConversation: () => fakeConversation, logger: { error() {} } })
+coolAutopilot.writeAutoEvolveState(userId, { nextEvolveAt: new Date(Date.now() + 10 * 60000).toISOString() })
+const beforeCool = makes.length
+const coolRes = await coolAutopilot.onTerminal(userId, { taskId: 'sub_prev_cool', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
+check('冷却期内不立即续派（安排到点再试）', coolRes?.action === 'wait' && makes.length === beforeCool && coolAutopilot.timers.has(userId), JSON.stringify(coolRes))
+if (coolAutopilot.timers.has(userId)) clearTimeout(coolAutopilot.timers.get(userId))
+
 // 闸门被拦（自检未完成）时不续派
 const gatedSub = { ...fakeSubagent, _dispatchGate: () => ({ deferred: true, reason: 'selfcheck 阶段今天尚未完成' }) }
-const gatedAutopilot = new SubagentAutopilot({ config: { scheduler: { timezone: 'Asia/Shanghai' } }, dataDir, subagent: gatedSub, getConversation: () => fakeConversation, logger: { error() {} } })
+const gatedAutopilot = new SubagentAutopilot({ config: autopilotConfig, dataDir, subagent: gatedSub, getConversation: () => fakeConversation, logger: { error() {} } })
 const before = makes.length
 const res2 = await gatedAutopilot.onTerminal(userId, { taskId: 'sub_prev2', status: 'completed', profile: 'auto-evolve', origin: 'auto-evolve', outcome: { key: 'completed_merged' } })
 check('自检闸门未过时不续派', res2?.action === 'deferred' && makes.length === before, JSON.stringify(res2))
