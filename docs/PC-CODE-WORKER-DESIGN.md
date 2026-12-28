@@ -469,7 +469,7 @@ PC planner/manager 发现与决策登记表/他组冲突 → code.task.question(
 | App（天权 APK） | 安装包 | 否（产物） | 不改 | PC 从 main 的 tag 构建 → `scripts/publish-app.mjs` → 云 `app-release/latest.json` → App 升级 |
 
 - 全部代码都在 GitHub monorepo，PC 一次 clone 全量。
-- 云端 `/opt/polaris/src` 只是 GitHub main 的镜像（部署/诊断用），部署后须 fast-forward 到 origin/main；PC 上原有 `PolarisSyncCloud` 定时任务（每 5 分钟 `reset --hard cloud/main`）只在云镜像 == origin/main 时才安全，否则会把 PC 新提交回滚——已在本机停用该任务。
+- 云端 `/opt/polaris/src` 只是 GitHub main 的镜像（部署/诊断用），部署后须 fast-forward 到 origin/main；PC 上原有 `PolarisSyncCloud` 定时任务（每 5 分钟 `reset --hard cloud/main`）只在云镜像 == origin/main 时才安全，否则会把 PC 新提交回滚——因此每次 push 后要把云镜像 fast-forward 到 origin/main（不依赖停用该任务）。
 - PC 不需要也不该有云端运行态/机密：云端 `data/`、真实 `polaris.config.json`、`.env` 不上 PC；测试用 `polaris.config.example.json` + 临时数据目录。
 - 工作目录约定：主工作副本 `E:\polaris`；功能组 worktree `E:\polaris-wt\<agentId>`（分支 `work/<agentId>`，从 origin/main 建）；tester worktree `E:\polaris-wt\<agentId>-tester`；Epic 集成 worktree `E:\polaris-wt\_epic\<epicId>`（分支 `epic/<epicId>`）；PC worker 状态 `E:\polaris-pc\`（daemon 配置、`data-pc/`、日志；**不在 git 仓库内**）。
 
