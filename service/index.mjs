@@ -50,6 +50,7 @@ import { createDeviceEventHandler } from './core/device-events.mjs'
 import { createEmailWatcher } from './core/email-watcher.mjs'
 import { createModelClient } from './core/model.mjs'
 import { SelfUpdateManager, resolveSelfUpdatePaths } from './core/self-update.mjs'
+import { killAllWarmSessions } from './core/agent-sdk.mjs'
 
 const ROOT = path.dirname(import.meta.dirname)
 const config = loadConfig(ROOT)
@@ -345,6 +346,7 @@ server.listen(config.server.port, config.server.host, () => {
 
 function shutdown(signal) {
   console.log(`[tianshu] ${signal} received, shutting down`)
+  try { killAllWarmSessions(signal) } catch {}
   scheduler.stop()
   taskService.stop()
   subagent.stop(`${signal} 服务停止或部署重启，任务被系统取消`)
