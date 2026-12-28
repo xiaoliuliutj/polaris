@@ -347,8 +347,18 @@ process.stdin.on('end', () => {
   const terminalFailedText = terminalHistory.find((m) => m.text.includes('执行器超时'))?.text || ''
   const terminalMergeFailedText = terminalHistory.find((m) => m.text.includes('目标分支存在冲突'))?.text || ''
   const terminalReviewFailedText = terminalHistory.find((m) => m.text.includes('验收服务暂时不可用'))?.text || ''
+  const terminalFailedDelivery = terminalDelivered.find(({ item }) => item.meta?.taskId === 'sub_terminal_failed')?.item?.content || ''
   check('终态都写入助手消息并保留 delivery', terminalHistory.length === 6 && terminalDelivered.length === 6 && terminalHistory.every((m) => m.role === 'assistant' && /主人/.test(m.text) && !m.text.includes('内部任务书')), JSON.stringify({ terminalHistory, terminalDelivered }))
-  check('失败通知带具体原因且不是笼统文案', /执行器超时/.test(terminalFailedText) && !terminalFailedText.includes('没做成，晚点一起看看喵'), terminalFailedText)
+  check('失败通知带具体原因且不是笼统文案', /执行器超时/.test(terminalFailedText) && terminalFailedText === terminalFailedDelivery && !terminalFailedText.includes('没做成，晚点一起看看喵'), JSON.stringify({ terminalFailedText, terminalFailedDelivery }))
+  check('失败通知摘要优先使用 review.feedback 且截断约 100 字', (() => {
+    const feedback = '验收反馈：' + '很长的具体问题。'.repeat(20)
+    const task = { taskId: 'sub_terminal_feedback-priority', status: 'failed', profile: 'default', review: { feedback }, error: { message: '应该被优先级跳过' }, result: { summary: '也应该被优先级跳过' } }
+    terminalService._save('u-terminal', task)
+    terminalService._notify('u-terminal', task)
+    const text = terminalSessions.history('u-terminal', terminalSessions.getCurrentId('u-terminal'), { limit: 0 }).find((m) => m.text.includes('验收反馈'))?.text || ''
+    const reason = text.split('没做成：')[1]?.split('。本喵')[0] || ''
+    return reason.startsWith('验收反馈：') && reason.length <= 101 && !reason.includes('应该被优先级跳过')
+  })())
   check('自动合并失败通知带错误摘要', /目标分支存在冲突/.test(terminalMergeFailedText), terminalMergeFailedText)
   check('自动验收失败通知带错误摘要', /验收服务暂时不可用/.test(terminalReviewFailedText), terminalReviewFailedText)
 

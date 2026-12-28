@@ -22,6 +22,7 @@ const MAX_TOOL_CALLS_DEFAULT = 60
 const MAX_CMD_TIMEOUT_MS = 120000
 const MAX_READ_CHARS = 20000
 const MAX_TOOL_RESULT = 16000
+const NOTIFICATION_REASON_MAX_CHARS = 100
 const PROTECTED_PATTERN = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
 
 function nowIso() { return new Date().toISOString() }
@@ -30,7 +31,9 @@ function notificationSummary(...candidates) {
   for (const candidate of candidates) {
     const text = String(candidate ?? '').replace(/\s+/g, ' ').trim()
     if (!text) continue
-    return text.length > 100 ? `${text.slice(0, 100)}…` : text
+    return text.length > NOTIFICATION_REASON_MAX_CHARS
+      ? `${text.slice(0, NOTIFICATION_REASON_MAX_CHARS)}…`
+      : text
   }
   return '原因暂未记录'
 }
@@ -462,8 +465,7 @@ export class SubagentService {
       else if (task.status === 'failed') {
         const reason = notificationSummary(task.review?.feedback, task.error?.message, task.result?.summary)
         content = `主人，我这边卡在代码小任务的执行阶段，没做成：${reason}。本喵会介入复核，循环继续下一单喵。`
-      }
-      else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
+      } else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
       if (!content) return
 
       // 终态可能从多个收尾路径触发（取消竞态、自动验收异常等），持久标记和
