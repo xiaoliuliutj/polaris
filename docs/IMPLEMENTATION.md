@@ -874,6 +874,10 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - `scripts/smoke-files.mjs`：新增出站文件归档后列表与下载回归验证。
 - 验证：`node --check`、`smoke-files`。
 
+### 2026-12-28 App v1 消息长度限制
+
+- `service/compat/v1-http.mjs`：`/api/v1/session/message` 拒绝超过 20000 字符的文本，与 App v1 功能基线一致；`scripts/smoke-app-v1.mjs` 增加超长消息拒绝用例。
+
 ### 2026-12-27 图片生成新增 OpenAI 兼容 provider（NeCodeX 中转站）
 
 - `service/core/multimodal.mjs`：新增 `CAPABILITY_PROVIDERS` 注册表（能力 → 支持 provider 列表）；`requireSettings`/`isCapabilityConfigured` 按表校验；图片生成按 `provider` 路由为 `generateDashScopeImage` / `generateOpenAiImage`

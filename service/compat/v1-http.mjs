@@ -491,6 +491,7 @@ export function createV1Handler(deps) {
         const text = String(body.text ?? '')
         const attachmentIds = Array.isArray(body.attachmentIds) ? body.attachmentIds : []
         if (!text.trim() && !attachmentIds.length) return reply(400, { ok: false, error: '消息不能为空' })
+        if (text.length > 20000) return reply(400, { ok: false, error: '消息不能超过 20000 字符' })
         const clientMessageId = body.clientMessageId ? String(body.clientMessageId) : null
         const sessionId = sessions.getCurrentId(user.id)
         if (clientMessageId) {
