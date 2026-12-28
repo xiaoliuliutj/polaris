@@ -1,0 +1,247 @@
+/**
+ * codex 回合执行器（PC 代码 worker）
+ *
+ * 约定（docs/PC-CODE-WORKER-DESIGN.md §2.5 / §4）：
+ *   - 每个回合一个进程：codex exec（新线程）或 codex exec resume --all <threadId>（续线程）
+ *   - prompt 从 stdin 传入并关闭；--json 解析 JSONL 事件
+ *   - 见到 turn.completed 立即判定回合结束并杀整棵进程树（不等进程 close，避免 ~15 s 白等）
+ *   - 超时 / AbortSignal 取消：杀整棵进程树（Windows taskkill /T /F）
+ *   - 错误分类：quota / timeout / aborted / codex_error
+ */
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export function killTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return
+  try {
+    if (process.platform === 'win32') {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      killer.on('error', () => {})
+      killer.unref?.()
+    } else {
+      try { process.kill(-pid, 'SIGKILL') } catch { try { process.kill(pid, 'SIGKILL') } catch {} }
+    }
+  } catch {}
+}
+
+/** 解析 codex 可执行入口：优先 node + codex.js（Windows 下避免 .cmd 的 shell 转义问题） */
+export function resolveCodexCommand(bin = 'codex', env = process.env) {
+  const raw = String(bin || 'codex')
+  if (/\.(c|m)?js$/i.test(raw) && fs.existsSync(raw)) return { cmd: process.execPath, prefix: [raw], shell: false }
+  if (raw !== 'codex' && fs.existsSync(raw)) return { cmd: raw, prefix: [], shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(raw) }
+  if (process.platform === 'win32') {
+    const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
+    const js = path.join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    if (fs.existsSync(js)) return { cmd: process.execPath, prefix: [js], shell: false }
+  }
+  return { cmd: raw, prefix: [], shell: process.platform === 'win32' }
+}
+
+export function isQuotaError(text) {
+  return /quota_exhausted|预扣费额度失败|额度耗尽|额度不足|insufficient_quota|exceeded your current quota|status 403|403 Forbidden|401 Unauthorized|authentication failed|invalid api key/i.test(String(text || ''))
+}
+
+export class CodexRunner {
+  constructor({ bin = 'codex', timeouts = {}, log = console, env = process.env } = {}) {
+    this.bin = bin
+    this.timeouts = { plannerMs: 600000, epicPlannerMs: 900000, devMs: 1800000, testerMs: 1200000, queryMs: 600000, conflictMs: 900000, ...(timeouts || {}) }
+    this.log = log
+    this.env = env
+    this.active = new Map() // runId -> { pid, startedAt, profile }
+  }
+
+  get activeCount() { return this.active.size }
+
+  timeoutFor(profile) {
+    const map = {
+      planner: this.timeouts.plannerMs,
+      'epic-planner': this.timeouts.epicPlannerMs,
+      dev: this.timeouts.devMs,
+      tester: this.timeouts.testerMs,
+      query: this.timeouts.queryMs,
+      'conflict-fix': this.timeouts.conflictMs,
+    }
+    return Number(map[profile]) > 0 ? Number(map[profile]) : 1800000
+  }
+
+  /**
+   * 跑一个 codex 回合。
+   * @param {object} opts
+   * @param {'planner'|'epic-planner'|'dev'|'tester'|'query'|'conflict-fix'} opts.profile
+   * @param {string} opts.worktree  cwd（必须是该线程首次创建时的 cwd，resume 也在此 cwd 下）
+   * @param {string} opts.prompt   通过 stdin 传入
+   * @param {string|null} opts.threadId 续线程时传
+   * @param {AbortSignal} opts.signal
+   * @param {Function} opts.onEvent  (ev) => void
+   */
+  runTurn({ profile = 'dev', worktree, prompt, threadId = null, signal = null, timeoutMs = null, runKey = null, onEvent = null } = {}) {
+    const wd = path.resolve(String(worktree || ''))
+    if (!fs.existsSync(wd)) return Promise.reject(new Error(`worktree 不存在：${wd}`))
+    if (!prompt || !String(prompt).trim()) return Promise.reject(new Error('prompt 不能为空'))
+    const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : this.timeoutFor(profile)
+    const sandbox = profile === 'planner' || profile === 'epic-planner' ? 'read-only' : 'workspace-write'
+    const outFile = path.join(os.tmpdir(), `polaris-codex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`)
+    const args = ['exec']
+    if (threadId) {
+      args.push('resume', '--all', '--skip-git-repo-check', '--json', '-o', outFile, String(threadId), '-')
+    } else {
+      args.push('--skip-git-repo-check', '--no-subagents', '-s', sandbox, '-C', wd, '--json', '-o', outFile, '-')
+    }
+    const { cmd, prefix, shell } = resolveCodexCommand(this.bin, this.env)
+
+    return new Promise((resolve) => {
+      const startedAt = Date.now()
+      const result = {
+        profile, threadId: threadId || null, finalMessage: '', usage: null, events: [],
+        exitCode: null, signal: null, stderrTail: '', stdoutTail: '',
+        timedOut: false, aborted: false, completed: false, errorText: '', errorKind: null,
+        durationMs: 0,
+      }
+      let child = null
+      let settled = false
+      let killTimer = null
+      let timeoutTimer = null
+      let stderrBuf = ''
+      let stdoutBuf = ''
+      let lineBuf = ''
+
+      const finish = (extra = {}) => {
+        if (settled) return
+        settled = true
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        if (killTimer) clearTimeout(killTimer)
+        if (signal) signal.removeEventListener?.('abort', onAbort)
+        if (runKey) this.active.delete(runKey)
+        result.durationMs = Date.now() - startedAt
+        result.exitCode = child?.exitCode ?? null
+        result.signal = child?.signalCode ?? null
+        result.stderrTail = stderrBuf.slice(-6000)
+        result.stdoutTail = stdoutBuf.slice(-3000)
+        // 没解析到最终消息时退回 -o 文件
+        if (!result.finalMessage) {
+          try { result.finalMessage = fs.readFileSync(outFile, 'utf8').trim() } catch {}
+        }
+        try { fs.rmSync(outFile, { force: true }) } catch {}
+        if (!result.errorKind) {
+          const text = `${result.errorText}\n${result.stderrTail}\n${result.stdoutTail}`
+          if (result.aborted) result.errorKind = 'aborted'
+          else if (result.timedOut) result.errorKind = 'timeout'
+          else if (isQuotaError(text)) result.errorKind = 'quota'
+          else if (result.exitCode !== 0 || (!result.completed && !result.finalMessage)) result.errorKind = 'codex_error'
+        }
+        resolve({ ...result, ...extra })
+      }
+
+      const kill = () => {
+        if (!child?.pid) return
+        killTree(child.pid)
+      }
+      const onAbort = () => {
+        result.aborted = true
+        kill()
+        killTimer = setTimeout(() => finish(), 2500)
+      }
+      if (signal) {
+        if (signal.aborted) { result.aborted = true; finish(); return }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      const handleEvent = (ev) => {
+        if (!ev || typeof ev !== 'object') return
+        const type = ev.type
+        if (type === 'thread.started' && ev.thread_id) {
+          result.threadId = ev.thread_id
+        } else if (type === 'turn.completed') {
+          result.completed = true
+          if (ev.usage) result.usage = ev.usage
+          // 回合已结束：立刻杀进程，别等它自己慢慢退出（实测还要 ~15 s）
+          killTimer = setTimeout(() => { kill(); setTimeout(() => finish(), 1500) }, 80)
+        } else if (type === 'turn.failed' || type === 'error') {
+          result.errorText += `\n${ev.message || ev.error?.message || JSON.stringify(ev).slice(0, 500)}`
+        } else if (type === 'item.completed' || type === 'item.started') {
+          const item = ev.item || {}
+          if (type === 'item.completed' && item.type === 'agent_message' && item.text) result.finalMessage = item.text
+          if (type === 'item.completed') {
+            const summary = item.type === 'agent_message' ? { itemType: item.type, text: String(item.text || '').slice(0, 1200) }
+              : item.type === 'command_execution' ? { itemType: item.type, command: String(item.command || '').slice(0, 400), exitCode: item.exit_code ?? null, status: item.status || null }
+                : item.type === 'file_change' ? { itemType: item.type, changes: item.changes || null, status: item.status || null }
+                  : { itemType: item.type || 'item', status: item.status || null }
+            result.events.push({ type: 'item', ts: Date.now(), ...summary })
+            if (result.events.length > 60) result.events.splice(0, result.events.length - 60)
+          }
+        }
+        if (type === 'item.completed' || type === 'turn.completed' || type === 'turn.started' || type === 'error' || type === 'turn.failed') {
+          try { onEvent?.({ type, raw: ev }) } catch {}
+        }
+      }
+
+      try {
+        child = spawn(cmd, [...prefix, ...args], {
+          cwd: wd,
+          env: { ...this.env, ...(this.env === process.env ? {} : {}) },
+          shell,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      } catch (err) {
+        result.errorText = `spawn 失败：${err?.message || err}`
+        result.errorKind = 'codex_error'
+        finish()
+        return
+      }
+      if (runKey) this.active.set(runKey, { pid: child.pid, startedAt, profile })
+
+      timeoutTimer = setTimeout(() => {
+        result.timedOut = true
+        kill()
+        killTimer = setTimeout(() => finish(), 2500)
+      }, effectiveTimeout)
+
+      child.on('error', (err) => {
+        result.errorText += `\n${err?.message || err}`
+        finish()
+      })
+      child.stdout.on('data', (chunk) => {
+        const text = chunk.toString('utf8')
+        stdoutBuf += text
+        lineBuf += text
+        let idx
+        while ((idx = lineBuf.indexOf('\n')) >= 0) {
+          const line = lineBuf.slice(0, idx).trim()
+          lineBuf = lineBuf.slice(idx + 1)
+          if (!line) continue
+          let ev = null
+          try { ev = JSON.parse(line) } catch { continue }
+          handleEvent(ev)
+        }
+      })
+      child.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString('utf8')
+        if (stderrBuf.length > 20000) stderrBuf = stderrBuf.slice(-12000)
+      })
+      child.on('close', (code, sig) => {
+        result.exitCode = code
+        result.signal = sig
+        // 正常情况下 turn.completed 已安排 finish；进程提前退出也收尾
+        if (!killTimer || result.completed) finish()
+        else setTimeout(() => finish(), 120)
+      })
+
+      try {
+        child.stdin.write(String(prompt))
+        child.stdin.end()
+      } catch (err) {
+        result.errorText += `\nstdin 写入失败：${err?.message || err}`
+        kill()
+      }
+    })
+  }
+
+  /** 中断某个正在跑的回合（daemon 通过 AbortController 也行，这里按 runKey 兜底） */
+  kill(runKey) {
+    const act = this.active.get(runKey)
+    if (act?.pid) killTree(act.pid)
+  }
+}
