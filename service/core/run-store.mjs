@@ -131,7 +131,7 @@ export class RunStore {
 
   list(userId, { status = null, limit = 50 } = {}) {
     const dir = this._dir(userId)
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).slice(-500)
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'))
     const runs = []
     for (const file of files) {
       const run = readJson(path.join(dir, file), null)
@@ -139,7 +139,7 @@ export class RunStore {
       if (status && run.status !== status) continue
       runs.push(run)
     }
-    return runs.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit)
+    return runs.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, Math.min(limit, 500))
   }
 
   events(userId, runId, limit = 500) {

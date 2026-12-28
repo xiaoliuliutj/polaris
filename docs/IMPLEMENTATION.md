@@ -322,6 +322,8 @@ runStore.events(userId, runId)
 runStore.scanInterrupted()   // 服务启动时 running → interrupted
 ```
 
+Run 列表先按 `startedAt` 倒序排序，再最多保留最近 500 条供查询，避免依赖文件系统目录顺序造成较新的 Run 被遗漏；`scripts/smoke-run-store.mjs` 覆盖超过 500 条时最新记录仍可查询。
+
 ### 3.7 调度与投递
 
 ```js
