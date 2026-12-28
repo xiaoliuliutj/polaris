@@ -138,6 +138,14 @@ function dailyRandomOn(day, kind, tz) {
   return start + Math.floor(hashRand(`sleep-default-${key}`) * 30 * 60_000)
 }
 
+/** 某个（配置时区的）整点小时是否落在安静时段内（支持跨午夜，如 { start: 23, end: 7 }） */
+function hourInQuiet(quiet, hour) {
+  if (!quiet || quiet.start === undefined || quiet.end === undefined) return false
+  if (quiet.start === quiet.end) return false
+  if (quiet.start < quiet.end) return hour >= quiet.start && hour < quiet.end
+  return hour >= quiet.start || hour < quiet.end
+}
+
 /**
  * 定时任务下一次触发时刻（ISO 字符串；idle 无固定时刻返回 null）：
  *   { type:'every', minutes } → from + minutes（绝对时间，与时区无关）
@@ -155,7 +163,16 @@ export function cronNextRun(schedule, from = new Date(), tz = 'Asia/Shanghai') {
   if (s.type === 'idle') return null
   if (s.type === 'every') {
     const minutes = Math.max(1, Number(s.minutes) || 60)
-    return new Date(base.getTime() + minutes * 60000).toISOString()
+    let ts = base.getTime() + minutes * 60000
+    // 安静时段（可选）：落在安静时段内的触发点一路顺延到结束
+    if (s.quietHours) {
+      for (let i = 0; i < 24 * 60; i += 1) {
+        const p0 = zonedParts(new Date(ts), tz)
+        if (!hourInQuiet(s.quietHours, p0.hour)) break
+        ts += minutes * 60000
+      }
+    }
+    return new Date(ts).toISOString()
   }
   if (s.type === 'at') {
     const ms = Number(s.at)
@@ -180,9 +197,10 @@ export function cronNextRun(schedule, from = new Date(), tz = 'Asia/Shanghai') {
   if (s.type === 'hourly') {
     let day = { year: p.year, month: p.month, day: p.day }
     let h = p.hour
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 48; i++) {
+      const skipQuiet = s.quietHours && hourInQuiet(s.quietHours, h)
       const candidate = zonedToInstant({ ...day, hour: h, minute, second: 0 }, tz)
-      if (candidate.getTime() > base.getTime()) return candidate.toISOString()
+      if (!skipQuiet && candidate.getTime() > base.getTime()) return candidate.toISOString()
       h += 1
       if (h >= 24) {
         h = 0

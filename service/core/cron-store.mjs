@@ -65,8 +65,18 @@ export function normalizeSchedule(input) {
       minute: intField(s.minute, 0, 59, '分钟'),
     }
   }
-  if (type === 'hourly') return { type, minute: intField(s.minute, 0, 59, '分钟') }
-  if (type === 'every') return { type, minutes: Math.max(1, Math.trunc(Number(s.minutes) || 60)) }
+  if (type === 'hourly') {
+    const out = { type, minute: intField(s.minute, 0, 59, '分钟') }
+    const quiet = parseQuietHours(s.quietHours)
+    if (quiet) out.quietHours = quiet
+    return out
+  }
+  if (type === 'every') {
+    const out = { type, minutes: Math.max(1, Math.trunc(Number(s.minutes) || 60)) }
+    const quiet = parseQuietHours(s.quietHours)
+    if (quiet) out.quietHours = quiet
+    return out
+  }
   if (type === 'at') {
     const ms = Number(s.at)
     if (!Number.isFinite(ms)) throw new Error('一次性时间 at 必须是毫秒时间戳')

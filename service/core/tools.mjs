@@ -1068,7 +1068,7 @@ export class ToolRegistry {
       return normalizeSchedule(copy)
     }
     const scheduleDesc = 'schedule 对象（8 类规则）：{type:"daily",hour,minute}｜{type:"weekly",dayOfWeek(0-6),hour,minute}｜'
-      + '{type:"monthly",dayOfMonth(1-31),hour,minute}｜{type:"hourly",minute}｜{type:"every",minutes}｜'
+      + '{type:"monthly",dayOfMonth(1-31),hour,minute}｜{type:"hourly",minute,quietHours?}｜{type:"every",minutes,quietHours?}（quietHours 形如 {start:23,end:7}，安静时段内不触发）｜'
       + '{type:"at",at:"YYYY-MM-DD HH:mm"}（一次性，执行后删除）｜{type:"dailyRandom",kind:"wake"|"sleep-start"}（每日随机时刻）｜'
       + `{type:"idle",idleHours,refireHours?,quietHours?:{start,end}}（空闲触发）。时间按 ${tz} 解释。`
     const scheduleProp = { type: 'object', description: scheduleDesc }
