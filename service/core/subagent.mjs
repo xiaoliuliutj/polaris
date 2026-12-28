@@ -440,14 +440,14 @@ export class SubagentService {
       if (task.status === 'completed') {
         const merged = task.merge?.merged
         const mergeFailed = task.merge && task.merge.merged === false
-        if (merged) content = '主人，刚才那个代码小任务搞定啦，验收通过已合并，回头再细说喵～'
-        else if (mergeFailed) content = '主人，刚才那个代码小任务做完啦，但自动合并没成，等你来收尾喵。'
-        else if (task.autoReview?.ok === false) content = '主人，刚才那个代码小任务做完啦，但自动验收没过，等你手动看看喵。'
-        else if (task.review?.verdict === 'pass') content = '主人，刚才那个代码小任务搞定啦，验收通过喵～'
-        else content = '主人，刚才那个代码小任务完成啦，等你验收喵～'
+        if (merged) content = '主人，我刚才那个代码小任务搞定啦，验收通过已合并，回头再细说喵～'
+        else if (mergeFailed) content = '主人，我把刚才那个代码小任务做完啦，但自动合并没成，等你来收尾喵。'
+        else if (task.autoReview?.ok === false) content = '主人，我把刚才那个代码小任务做完啦，但自动验收没过，等你手动看看喵。'
+        else if (task.review?.verdict === 'pass') content = '主人，我刚才那个代码小任务搞定啦，验收通过喵～'
+        else content = '主人，我这边把代码小任务完成啦，等你验收喵～'
       } else if (task.status === 'quota_exhausted') content = '主人，刚才那个代码小任务暂时没额度，我先记着，换个时间再弄喵～'
-      else if (task.status === 'failed') content = '主人，刚才那个代码小任务卡在执行阶段，没做成，晚点一起看看喵。'
-      else if (task.status === 'cancelled') content = '主人，刚才那个代码小任务先停下啦，等你想继续时再叫我喵～'
+      else if (task.status === 'failed') content = '主人，我这边卡在代码小任务的执行阶段，没做成，晚点一起看看喵。'
+      else if (task.status === 'cancelled') content = '主人，我先把刚才那个代码小任务停下啦，等你想继续时再叫我喵～'
       if (!content) return
 
       // 终态可能从多个收尾路径触发（取消竞态、自动验收异常等），持久标记和
