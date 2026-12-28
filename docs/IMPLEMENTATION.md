@@ -4,7 +4,7 @@
 > 至少要更新：对应模块说明、接口/协议变化、当前状态、变更记录。
 > 本文档是后续修改的第一查阅入口；设计概念以 `workspace/Polaris-*` 设计文档为准，本文负责「代码实际长什么样」。
 
-- 文档版本：v0.3.1（2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
+- 文档版本：v0.3.1（2026-12-28 子代理状态列表支持 limit；2026-12-28 解压符号链接统计修复；2026-12-27 心情结算 / 子代理线程修复 / 自定义 skill 迁移；2026-12-27 子代理骨架；2026-12-26 批次 4 更新；2026-12-26 批次 3 更新；2026-12-26 批次 2 更新；2026-12-26 批次 1 更新；2026-12-26 App v1 适配；2026-12-26 多模态全链路）
 - 代码版本：`package.json` 0.3.1
 - 分支：`feat/f1-core`
 - 平台：服务端 Linux / 天玑 Windows / 天权 Android
@@ -361,7 +361,7 @@ taskService.start()/stop()           // 租约心跳（15s，TTL 60s）
 ```js
 const subagent = new SubagentService({ config, dataDir, events })
 await subagent.dispatch(userId, { goal, workdir, acceptance, context, waitSeconds }) // 建任务入队并短暂等待终态
-subagent.status(userId, taskId)      // 单个任务（含日志尾部）；不传 taskId 列最近任务
+subagent.status(userId, taskId, { limit }) // 单个任务（含日志尾部）；不传 taskId 按 limit 列最近任务
 subagent.review(userId, taskId, { verdict: 'pass'|'reject', feedback }) // reject 最多返工 2 次
 subagent.cancel(userId, taskId)
 subagent.stop()                      // drain / shutdown 时取消队列并中断执行
@@ -854,6 +854,13 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - `service/core/unzip.mjs`：`countFiles` 改用 `lstatSync`，把符号链接作为叶节点计数，不递归其目标，避免自指链接造成栈溢出及目录外链接导致统计越界。
 - `scripts/smoke-extended-tools.mjs`：覆盖自指目录链接与指向解压目录外的链接。
 - 验证：`node --check` 与 `smoke:extended-tools`。
+
+### 2026-12-28 修复子代理状态列表忽略 limit
+
+- `service/core/subagent.mjs`：`status` 在未传 `taskId` 时透传并应用 `limit`，保持接口声明与实际返回数量一致。
+- `service/core/tools.mjs`：`subagent.status` 工具把调用参数 `limit` 传给服务层。
+- `scripts/smoke-subagent.mjs`：新增 `limit=1` 回归断言。
+- 验证：`node --check`、`smoke-subagent`。
 
 ### 2026-12-27 图片生成新增 OpenAI 兼容 provider（NeCodeX 中转站）
 

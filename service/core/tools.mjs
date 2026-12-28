@@ -1777,7 +1777,7 @@ export class ToolRegistry {
       taskId: { type: 'string', description: '子代理任务 ID（可选）' },
       limit: { type: 'number', description: '列表条数，默认 20' },
     }, [], async (args, ctx) => {
-      try { return JSON.stringify(sa.status(ctx.userId, args.taskId), null, 2) } catch (err) { throw fail(err) }
+      try { return JSON.stringify(sa.status(ctx.userId, args.taskId, { limit: args.limit }), null, 2) } catch (err) { throw fail(err) }
     }, { ownerOnly: true })
 
     add('subagent.review', '验收子代理任务：对照验收标准给 verdict=pass 或 reject（reject 需 feedback，最多返工 2 次后自动失败）。', {
