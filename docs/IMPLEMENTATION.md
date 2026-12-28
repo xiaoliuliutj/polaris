@@ -837,13 +837,13 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 3. **云端部署仍是 HTTP 明文测试期**：HTTPS/TLS 与域名未配置，17780 安全组未开（当前走 80 → 本地反代）。
 4. **Android 构建在 PC**：云端 2 核 1.8G 编不动，APK 需在天玑 PC 上用 gradle 8.10.2 编译再发布；Android 通知未做前后台去重。真机验收及通知改进见路线图 C1、C2、C4。
 5. **子代理界面**：App / 网页只有「子代理运行中 ×N」标志，没有任务列表 / 验收页面；跨任务不共享常驻线程上下文。
-6. **实时视频流理解未做**（排在 2027-01-05 日程）；视频理解仅抽帧，不做音频转写；具身外设（摄像头 / 麦克风）未开始。
+6. **实时视频流理解未做**（排在 2027-01-05 日程）；视频理解仅抽帧，不做音频转写；具身外设（摄像头 / 麦克风）方向按 2026-12-28 主人决定先不做了（含流通道预留，见 ROADMAP 暂缓记录）。
 7. **写锁粒度**：Agent Run 级持有（Run 结束释放）；直接设备调用按单次操作持有；TTL 60s 兜底。
 8. **安全/观测/计费**：按设计暂缓；仅保留令牌、目录隔离、traceId、用量记录。
 9. **Supervisor 控制口**：默认走本地 socket（Windows 命名管道 / Unix domain socket），保留 HTTP 127.0.0.1 兼容；旧客户端仍可用。
 10. **自定义 skill 为全局共享**：放在服务用户 home 与 data 目录，所有用户共用一套（单用户阶段无影响）。
 
-路线图中其余未完成项（C3 本地持久化、D3 流通道协议预留）及所有工作包状态见 [`docs/ROADMAP.md`](ROADMAP.md)。
+路线图中其余未完成项（C3 本地持久化等）及所有工作包状态见 [`docs/ROADMAP.md`](ROADMAP.md)；审计与观测看板设计方案见 [`docs/OBSERVABILITY-DESIGN.md`](OBSERVABILITY-DESIGN.md)。
 
 ---
 
