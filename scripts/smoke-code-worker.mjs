@@ -10,7 +10,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { CodeDaemon, loadWorkerConfig } from '../packages/tianji/code/daemon.mjs'
-import { buildDevPrompt, buildEpicPlannerPrompt, buildPlannerPrompt, buildQueryPrompt } from '../packages/tianji/code/prompts.mjs'
+import { buildDevPrompt, buildEpicPlannerPrompt, buildPlannerPrompt, buildQueryPrompt, buildTesterPrompt } from '../packages/tianji/code/prompts.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const FAKE_CODEX = path.join(ROOT, 'scripts', 'fixtures', 'code-worker-fake-codex.mjs')
@@ -75,7 +75,15 @@ try {
   const queryPrompt = buildQueryPrompt({ question: '排查云端问题' })
   const plannerPrompt = buildPlannerPrompt({ taskId: 'smoke', agentId: 'service', requirement: '排障' })
   const devPrompt = buildDevPrompt({ taskId: 'smoke', agentId: 'service', goal: '排障', repoDir: repo })
+  const testerPrompt = buildTesterPrompt({ taskId: 'smoke', agentId: 'service', goal: '排障' })
   const epicPlannerPrompt = buildEpicPlannerPrompt({ taskId: 'smoke', requirement: '云端服务与安卓问题' })
+  const externalCachePromptContract = (prompt) => ['GRADLE_USER_HOME', 'npm_config_cache', 'XDG_CACHE_HOME', 'TMPDIR', 'TMP', 'TEMP'].every((name) => prompt.includes(name))
+    && prompt.includes('worktree 外路径')
+    && prompt.includes('Gradle、npm、构建/测试缓存和临时文件')
+    && ['.gradle*', 'build/', 'dist/', 'node_modules'].every((name) => prompt.includes(name))
+    && prompt.includes('不要在 worktree 内生成缓存目录')
+  check('dev 提示要求缓存与临时文件写入 worker 提供的 worktree 外路径并禁止在 worktree 内生成缓存目录', externalCachePromptContract(devPrompt))
+  check('tester 提示要求缓存与临时文件写入 worker 提供的 worktree 外路径并禁止在 worktree 内生成缓存目录，且不修改源码、临时验证文件写到外部临时目录', externalCachePromptContract(testerPrompt) && testerPrompt.includes('不要修改源码') && testerPrompt.includes('临时验证文件必须写入上述外部临时目录'))
   check('query/planner/dev 提示鼓励 SSH 只读访问云端代码、日志与会话数据', [queryPrompt, plannerPrompt, devPrompt].every(cloudPromptContract))
   check('planner/dev/query 明确代码修改留在本地仓库/worktree', plannerPrompt.includes('本地仓库/worktree 修改') && devPrompt.includes('当前本地仓库/worktree 修改') && queryPrompt.includes('本地仓库/worktree 完成'))
   check('Epic planner 支持云端服务与安卓拆为并行子任务', epicPlannerPrompt.includes('云端服务与安卓的问题可以拆成并行子任务') && cloudPromptContract(epicPlannerPrompt))
