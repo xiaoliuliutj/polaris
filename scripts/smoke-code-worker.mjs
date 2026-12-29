@@ -34,6 +34,13 @@ git(['add', '-A'])
 git(['commit', '-q', '-m', 'init'])
 git(['push', '-q', '-u', 'origin', 'main'])
 
+const fakeAndroid = path.join(tmp, 'toolchain', 'android-sdk')
+const fakeJdk = path.join(tmp, 'toolchain', 'jdk-21')
+const fakeGradle = path.join(tmp, 'toolchain', 'gradle-8.10.2')
+fs.mkdirSync(fakeAndroid, { recursive: true })
+fs.mkdirSync(path.join(fakeJdk, 'bin'), { recursive: true })
+fs.mkdirSync(path.join(fakeGradle, 'bin'), { recursive: true })
+
 const cfgFile = path.join(tmp, 'config.json')
 fs.writeFileSync(cfgFile, JSON.stringify({
   repoDir: repo,
@@ -42,6 +49,8 @@ fs.writeFileSync(cfgFile, JSON.stringify({
   logDir: path.join(tmp, 'logs'),
   maxCodex: 2,
   codex: { bin: FAKE_CODEX, timeouts: { plannerMs: 15000, epicPlannerMs: 15000, devMs: 8000, testerMs: 15000, queryMs: 15000, conflictMs: 15000 } },
+  toolchain: { androidHome: fakeAndroid, javaHome: fakeJdk, gradleHome: fakeGradle },
+  providerRetryDelayMs: 20,
   model: {},
   checks: { nodeCheck: false, extraCommands: [] },
 }))
@@ -71,7 +80,7 @@ const send = (type, payload) => daemon.handleMessage({ v: 1, id: 'test', type, t
 const findMsg = (type, pred = () => true) => sent.find((m) => m.type === type && pred(m.payload || {}))
 const taskResult = (taskId, status = null) => sent.find((m) => m.type === 'code.task.result' && m.payload.taskId === taskId && (!status || m.payload.resultCard?.status === status))
 const excludeFile = (dir) => path.join(path.resolve(dir, git(['rev-parse', '--git-dir'], dir)), 'info', 'exclude')
-const cacheRules = ['node_modules/', '.gradle*', 'build/', 'dist/']
+const cacheRules = ['node_modules/', '.gradle*', '.gradle-task-home/', 'build/', 'dist/', '.kotlin/']
 
 try {
   const cloudPromptContract = (prompt) => prompt.includes('ssh polaris-cloud')
@@ -111,10 +120,20 @@ try {
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
   }
   check('Codex 子进程收到 worktree 外的六类缓存/临时环境变量', envNames.every((name) => childEnv[name] && fs.existsSync(childEnv[name]) && outside(cacheA, childEnv[name])))
+  check('Codex 子进程收到 worktree 外的 ANDROID_USER_HOME', !!childEnv.ANDROID_USER_HOME && fs.existsSync(childEnv.ANDROID_USER_HOME) && outside(cacheA, childEnv.ANDROID_USER_HOME))
   const envA = envNames.map((name) => childEnv[name])
   await envRunner.runTurn({ profile: 'dev', worktree: cacheB, prompt: 'env smoke', timeoutMs: 5000 })
   const childEnvB = JSON.parse(fs.readFileSync(envRecord, 'utf8'))
   check('不同 worktree 的 Codex 缓存路径互相隔离', envNames.every((name, i) => childEnvB[name] !== envA[i] && outside(cacheB, childEnvB[name])))
+
+  check('worker 配置加载 toolchain 路径', config.toolchain?.androidHome === fakeAndroid && config.toolchain?.javaHome === fakeJdk && config.toolchain?.gradleHome === fakeGradle, JSON.stringify(config.toolchain))
+  const toolRunner = new CodexRunner({ bin: envScript, env: { ...process.env, POLARIS_ENV_RECORD: envRecord }, toolchain: config.toolchain, timeouts: { devMs: 5000 } })
+  await toolRunner.runTurn({ profile: 'dev', worktree: cacheA, prompt: 'env smoke toolchain', timeoutMs: 5000 })
+  const toolEnv = JSON.parse(fs.readFileSync(envRecord, 'utf8'))
+  const toolPathKey = Object.keys(toolEnv).find((k) => k.toLowerCase() === 'path') || 'PATH'
+  const toolPathParts = String(toolEnv[toolPathKey] || '').split(path.delimiter)
+  check('Codex 子进程收到 Android/JDK/Gradle 工具链环境变量', toolEnv.ANDROID_HOME === fakeAndroid && toolEnv.ANDROID_SDK_ROOT === fakeAndroid && toolEnv.JAVA_HOME === fakeJdk && toolEnv.GRADLE_HOME === fakeGradle, JSON.stringify({ ANDROID_HOME: toolEnv.ANDROID_HOME, JAVA_HOME: toolEnv.JAVA_HOME, GRADLE_HOME: toolEnv.GRADLE_HOME }))
+  check('PATH 前置 gradle/bin 与 jdk/bin（仍然保留原有 PATH）', toolPathParts[0] === path.join(fakeGradle, 'bin') && toolPathParts[1] === path.join(fakeJdk, 'bin') && toolPathParts.length > 2, JSON.stringify(toolPathParts.slice(0, 4)))
 
   const cacheErrorOps = new GitOps({ repoDir: repo, worktreesDir: path.join(tmp, 'error-wt') })
   cacheErrorOps.statusPorcelain = () => '?? .gradle/corrupt.lock'
@@ -131,6 +150,34 @@ try {
   let ordinaryError = null
   try { ordinaryErrorOps.commitAll(path.join(tmp, 'error-wt'), 'ordinary error') } catch (err) { ordinaryError = err }
   check('其他 git add 错误保留原始错误线索', ordinaryError?.message.includes('fatal: index locked') && !ordinaryError.message.includes('这是构建缓存'))
+
+  // git 网络失败重试与代理回退
+  const netOps = new GitOps({ repoDir: repo, worktreesDir: path.join(tmp, 'net-wt'), log: { warn() {} }, networkRetries: 3, retryDelayMs: 0 })
+  netOps.ensureRepo = () => {}
+  const netCalls = []
+  netOps.git = (args) => {
+    netCalls.push(args)
+    if (netCalls.length < 3) throw new GitError('git fetch 失败：Recv failure: Connection was reset', { stderr: 'Recv failure: Connection was reset' })
+    return { ok: true, stdout: '', stderr: '' }
+  }
+  netOps.fetch()
+  check('git fetch 网络失败自动重试，后续尝试绕过代理', netCalls.length === 3 && netCalls[0][0] === 'fetch' && netCalls[1].slice(0, 4).join(' ') === '-c http.proxy= -c https.proxy=' && netCalls[2].slice(0, 4).join(' ') === '-c http.proxy= -c https.proxy=', JSON.stringify(netCalls))
+  const nonNetOps = new GitOps({ repoDir: repo, log: { warn() {} }, retryDelayMs: 0 })
+  nonNetOps.ensureRepo = () => {}
+  const nonNetCalls = []
+  nonNetOps.git = (args) => { nonNetCalls.push(args); throw new GitError('git push 失败：! [rejected] main -> main (non-fast-forward)') }
+  let pushRejected = null
+  try { nonNetOps.pushMain() } catch (err) { pushRejected = err }
+  check('git 非网络错误不重试', nonNetCalls.length === 1 && /rejected/.test(pushRejected?.message || ''))
+
+  // 工作区脏时 checkoutEpicBase 自动 stash 后切换分支
+  git(['branch', 'test-base'])
+  const stashAgent = 'stash-test'
+  const stashWt = daemon.git.ensureGroupWorktree(stashAgent, { base: 'test-base' }).dir
+  fs.writeFileSync(path.join(stashWt, 'leftover.txt'), 'dirty leftover\n')
+  fs.appendFileSync(path.join(stashWt, 'README.md'), 'dirty readme\n')
+  const stashCo = daemon.git.checkoutEpicBase(stashAgent, 'test-base')
+  check('checkoutEpicBase 遇到脏工作区自动 stash 并继续切换', stashCo.stashed === true && git(['status', '--porcelain'], stashWt) === '' && /auto-stash before epic test-base/.test(git(['stash', 'list'], stashWt)), JSON.stringify({ stashed: stashCo.stashed, status: git(['status', '--porcelain'], stashWt), stashList: git(['stash', 'list'], stashWt) }).slice(0, 300))
 
   // ── S1 单组修改 → ready → merge → push ───────────────────────────────────
   send('code.task.request', { taskId: 'ct_single1', kind: 'change', requirement: '更新 note.txt 内容', source: 'manual' })
@@ -203,6 +250,32 @@ try {
   const cp2 = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_p2'), 20000, 'push dec1')
   if (!cp2.payload.ok) console.log('push dec1 payload:', JSON.stringify(cp2.payload))
 
+  // ── S4b 工作区脏自动 stash；dev 自提交识别；中转站 5xx 分类与重试；无改动诊断 ──
+  fs.writeFileSync(path.join(wtDir, 'leftover-before-task.txt'), 'leftover\n')
+  fs.appendFileSync(path.join(wtDir, 'README.md'), 'dirty-before-task\n')
+  send('code.task.request', { taskId: 'ct_dirty1', kind: 'change', requirement: '更新 note.txt 内容', source: 'manual' })
+  const rdirty = await waitFor(() => taskResult('ct_dirty1', 'ready') || taskResult('ct_dirty1', 'failed'), 30000, 'ct_dirty1 result')
+  check('任务开始前工作区脏时自动 stash 并继续完成', rdirty.payload.resultCard.status === 'ready' && git(['stash', 'list'], wtDir).includes('auto-stash before rebase') && !fs.existsSync(path.join(wtDir, 'leftover-before-task.txt')), JSON.stringify({ status: rdirty.payload.resultCard.status, stash: git(['stash', 'list'], wtDir).slice(0, 200), err: rdirty.payload.resultCard.error }).slice(0, 400))
+
+  send('code.task.request', { taskId: 'ct_self1', kind: 'change', requirement: 'SELF_COMMIT 自提交测试', source: 'manual' })
+  const rself = await waitFor(() => taskResult('ct_self1', 'ready') || taskResult('ct_self1', 'failed'), 30000, 'ct_self1 result')
+  const selfLog = git(['log', '--format=%s', '-5', 'work/general'], wtDir)
+  check('dev 自行 git commit 时识别 HEAD 前进并成功 ready', rself.payload.resultCard.status === 'ready' && /dev self commit ct_self1/.test(selfLog) && (rself.payload.resultCard.filesChanged || []).includes('self-commit.txt'), JSON.stringify({ card: rself.payload.resultCard, selfLog }).slice(0, 500))
+
+  send('code.task.request', { taskId: 'ct_provflaky1', kind: 'change', requirement: 'PROVIDER_FLAKY 中转站偶发 512', source: 'manual' })
+  const rpf = await waitFor(() => taskResult('ct_provflaky1', 'ready') || taskResult('ct_provflaky1', 'failed'), 30000, 'ct_provflaky1 result')
+  const pfTask = daemon.store.getTask('ct_provflaky1')
+  check('中转站 512 归类 provider_error 并重试成功', rpf.payload.resultCard.status === 'ready' && (pfTask?.usage?.turns || 0) >= 4 && sent.some((m) => m.type === 'code.task.event' && m.payload.taskId === 'ct_provflaky1' && m.payload.data?.step === 'dev' && m.payload.data?.status === 'retry'), JSON.stringify({ card: rpf.payload.resultCard, usage: pfTask?.usage }).slice(0, 400))
+
+  send('code.task.request', { taskId: 'ct_provdown1', kind: 'change', requirement: 'PROVIDER_DOWN 中转站持续 512', source: 'manual' })
+  const rpd = await waitFor(() => taskResult('ct_provdown1', 'failed'), 30000, 'ct_provdown1 failed')
+  const pdTask = daemon.store.getTask('ct_provdown1')
+  check('中转站持续 512 重试一次后失败并标记 provider_error', rpd.payload.resultCard.errorKind === 'provider_error' && pdTask?.usage?.turns === 3, JSON.stringify({ card: rpd.payload.resultCard, usage: pdTask?.usage }).slice(0, 500))
+
+  send('code.task.request', { taskId: 'ct_nochange1', kind: 'change', requirement: 'NO_CHANGE 无改动诊断', source: 'manual' })
+  const rnc = await waitFor(() => taskResult('ct_nochange1', 'failed'), 30000, 'ct_nochange1 failed')
+  check('dev 多轮无改动失败信息明确', /dev 多轮没有产生任何改动/.test(rnc.payload.resultCard.error || '') && daemon.store.getTask('ct_nochange1')?.usage?.turns === 4, JSON.stringify(rnc.payload.resultCard).slice(0, 400))
+
   // ── S5 Epic 跨功能 ──────────────────────────────────────────────────────
   const origTriage = daemon.manager.triage.bind(daemon.manager)
   daemon.manager.triage = async () => ({ scope: 'epic', agentId: '', newTopic: '', reason: 'test epic' })
@@ -236,6 +309,20 @@ try {
   check('Epic 分支一次合入 main', cme.payload.ok === true && daemon.store.getEpic('ct_epic1').status === 'merged' && ['contract.txt', 'a.txt', 'b.txt'].every((f) => { try { git(['show', `main:${f}`]); return true } catch { return false } }), JSON.stringify(cme.payload).slice(0, 300))
   send('code.command', { commandId: 'cc_pe', actions: ['push'] })
   await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_pe' && p.ok), 20000, 'epic push')
+
+  // ── S5b Epic 子任务失败快速中止（取消兄弟子任务，不再死等） ───────────────
+  const epicFailStart = Date.now()
+  send('code.task.request', { taskId: 'ct_epicfail1', kind: 'change', requirement: 'EPICFAIL 跨功能故障注入', source: 'manual' })
+  const refail = await waitFor(() => taskResult('ct_epicfail1', 'failed'), 30000, 'epicfail failed fast')
+  const failSubs = await waitFor(() => {
+    const ef = daemon.store.getEpic('ct_epicfail1')
+    const list = (ef?.subtaskIds || []).map((id) => daemon.store.getTask(id)).filter(Boolean)
+    return list.length === 2 && list.every((s) => ['failed', 'cancelled'].includes(s.status)) ? list : null
+  }, 15000, 'epicfail subtasks settled')
+  const epicFail = daemon.store.getEpic('ct_epicfail1')
+  const epicFailElapsed = Date.now() - epicFailStart
+  check('Epic 子任务失败时快速失败、取消兄弟子任务并标记 Epic failed', refail.payload.resultCard.status === 'failed' && epicFail?.status === 'failed' && failSubs.some((s) => s.status === 'failed') && failSubs.some((s) => s.status === 'cancelled') && epicFailElapsed < 20000, JSON.stringify({ elapsed: epicFailElapsed, epic: epicFail?.status, subs: failSubs.map((s) => ({ key: s.epicSubtaskKey, status: s.status, err: s.resultCard?.error })) }).slice(0, 600))
+  check('Epic 失败后运行上下文已清空', !daemon.running.has('ct_epicfail1') && failSubs.every((s) => !daemon.running.has(s.taskId)), JSON.stringify([...daemon.running.keys()]))
   daemon.manager.triage = origTriage
   check('仓库 .gitignore 未被修改', (repoGitignoreBefore === null && !fs.existsSync(repoGitignore)) || (repoGitignoreBefore !== null && fs.readFileSync(repoGitignore, 'utf8') === repoGitignoreBefore))
 

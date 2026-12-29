@@ -5,6 +5,7 @@
  * 不是真实模型；只用于 smoke-code-worker.mjs。
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 
@@ -56,6 +57,18 @@ process.stdin.on('end', () => {
     return
   }
   if (prompt.includes('跨功能规划者（epic planner）')) {
+    if (prompt.includes('EPICFAIL')) {
+      emitMessage(JSON.stringify({
+        epicSummary: 'fake 跨功能 Epic 故障注入',
+        groups: [{ topic: 'group-a', modules: ['a/'] }, { topic: 'group-b', modules: ['b/'] }],
+        contract: { summary: 'fake 接口契约', files: [{ path: 'contract.txt', content: 'contract v1\n' }] },
+        tasks: [
+          { key: 't1', agentTopic: 'group-a', goal: 'A 子任务：SLOW_TASK 写 a.txt', acceptance: ['a.txt 存在'], writeSet: ['a.txt'], dependsOn: [] },
+          { key: 't2', agentTopic: 'group-b', goal: 'B 子任务：EPICFAIL 写 b.txt', acceptance: ['b.txt 存在'], writeSet: ['b.txt'], dependsOn: [] },
+        ],
+      }))
+      return
+    }
     emitMessage(JSON.stringify({
       epicSummary: 'fake 跨功能 Epic 完成',
       groups: [{ topic: 'group-a', modules: ['a/'] }, { topic: 'group-b', modules: ['b/'] }],
@@ -72,6 +85,11 @@ process.stdin.on('end', () => {
     return
   }
   if (prompt.includes('只读规划者（planner）')) {
+    if (prompt.includes('EPICFAIL') && prompt.includes('功能组：group-b')) {
+      // 模拟子任务失败：不输出最终消息直接退出 → codex_error
+      out({ type: 'error', message: 'fake subtask planner failure' })
+      return
+    }
     const req = (prompt.match(/原始需求：(.*)/) || [])[1] || ''
     let writeSet = ['note.txt']; let summary = 'fake 计划：更新 note.txt'; let acc = ['note.txt 已更新']
     if (prompt.includes('功能组：group-a')) { writeSet = ['a.txt']; summary = 'fake 计划：写 a.txt'; acc = ['a.txt 存在'] }
@@ -86,6 +104,20 @@ process.stdin.on('end', () => {
     return
   }
   if (prompt.includes('代码开发子代理（dev）')) {
+    if (prompt.includes('PROVIDER_DOWN')) {
+      // 模拟中转站持续 5xx HTML 错误页
+      out({ type: 'error', message: 'unexpected status 512 Payment Required: <html><head><title>订单状态异常</title></head></html>' })
+      return
+    }
+    if (prompt.includes('PROVIDER_FLAKY')) {
+      const marker = path.join(process.env.TMPDIR || os.tmpdir(), `fake-provider-flaky-${taskId}`)
+      if (!fs.existsSync(marker)) {
+        fs.mkdirSync(path.dirname(marker), { recursive: true })
+        fs.writeFileSync(marker, '1')
+        out({ type: 'error', message: 'unexpected status 512 Payment Required: <html><head><title>订单状态异常</title></head></html>' })
+        return
+      }
+    }
     if (prompt.includes('SLOW_TASK')) {
       // 模拟慢回合：不输出 turn.completed，等待被打断杀掉
       fs.writeFileSync(path.join(cwd, 'slow-marker.txt'), 'started\n')
@@ -97,6 +129,25 @@ process.stdin.on('end', () => {
     else if (prompt.includes('group-b')) file = 'b.txt'
     const abs = path.join(cwd, file)
     const prev = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : ''
+    if (prompt.includes('NO_CHANGE')) {
+      emitMessage(JSON.stringify({
+        summary: 'fake 开发：本轮没有任何改动', filesChanged: [], testsRun: [],
+        decisions: [], assumptions: [], openItems: [],
+      }))
+      return
+    }
+    if (prompt.includes('SELF_COMMIT')) {
+      fs.writeFileSync(path.join(cwd, 'self-commit.txt'), prev + `self commit ${taskId}\n`, 'utf8')
+      execFileSync('git', ['add', '-A'], { cwd, stdio: 'ignore' })
+      execFileSync('git', ['-c', 'user.name=fake-dev', '-c', 'user.email=fake@local', 'commit', '-m', `dev self commit ${taskId}`], { cwd, stdio: 'ignore' })
+      emitMessage(JSON.stringify({
+        summary: `fake 开发完成：dev 自行提交 self-commit.txt`,
+        filesChanged: ['self-commit.txt'],
+        testsRun: [{ name: 'fake-check', cmd: 'node --check', status: 'pass', output: 'ok' }],
+        decisions: [], assumptions: [], openItems: [],
+      }))
+      return
+    }
     fs.writeFileSync(abs, prev + `dev ${taskId}\n`, 'utf8')
     emitMessage(JSON.stringify({
       summary: `fake 开发完成：更新 ${file}`,
