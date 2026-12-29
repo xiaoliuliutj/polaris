@@ -107,6 +107,7 @@ function listDecisions(decisions = {}) {
 export function buildEpicPlannerPrompt({ taskId, requirement, context = '', agents = [], codeMap = '', decisions = {}, hotFiles = [] }) {
   return [
     '你是 Polaris 的一次性只读跨功能规划者（epic planner）。只在主仓库内只读分析（不要修改任何文件、不要创建分支）。',
+    '跨云端服务与安卓的问题可以拆成并行子任务，按依赖关系安排；排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题。代码仍在各自本地仓库/worktree 修改，不在云端改代码。',
     '任务：把下面这个跨功能需求拆成多个功能组（topic）可以并行/按依赖执行的子任务，并给出接口契约草案。',
     `需求编号：${taskId}`,
     `原始需求：${requirement}`,
@@ -137,6 +138,7 @@ export function buildEpicPlannerPrompt({ taskId, requirement, context = '', agen
 export function buildPlannerPrompt({ taskId, agentId, topic, requirement, context = '', agentNotes = '', codeMap = '', decisions = {}, contract = '', hotFiles = [], feedback = '' }) {
   return [
     '你是 Polaris 的只读规划者（planner）。只读分析仓库（不要修改文件、不要创建分支），为下面的需求产出可执行计划与验收标准。',
+    '排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题；代码仍在本地仓库/worktree 修改，不在云端改代码。',
     `任务：${taskId}；功能组：${agentId}${topic ? `（topic: ${topic}）` : ''}`,
     `原始需求：${requirement}`,
     context ? `补充上下文：${String(context).slice(0, 3000)}` : '',
@@ -162,6 +164,7 @@ export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = 
   const planText = plan ? JSON.stringify(plan, null, 2).slice(0, 8000) : '（无详细计划，按需求与验收标准自行设计最小改动）'
   return [
     '你是 Polaris 的代码开发子代理（dev）。你在自己的功能分支/worktree 里工作，直接修改文件并自测。',
+    '排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题；代码仍在当前本地仓库/worktree 修改，不在云端改代码。跨云端服务与安卓的问题可以拆成并行子任务。',
     `任务：${taskId}；功能组：${agentId}${isEpic ? `；Epic：${epicId}` : ''}`,
     `目标：${goal}`,
     `验收标准：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n') || '（无）'}`,
@@ -253,6 +256,7 @@ export function buildConflictPrompt({ taskId, agentId, goal, acceptance = [], co
 export function buildQueryPrompt({ question, context = '', agents = [], codeMap = '', agentNotes = '' }) {
   return [
     '你是 Polaris 的只读代码查询子代理。只读分析当前仓库代码，回答主人的问题；不要修改任何文件、不要创建分支。',
+    '排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题；代码修改仍在本地仓库/worktree 完成，不在云端改代码。跨云端服务与安卓的问题可以拆成并行子任务。',
     `问题：${question}`,
     context ? `补充上下文：${String(context).slice(0, 2000)}` : '',
     agents.length ? `\n## 现有功能组\n${listAgents(agents)}` : '',

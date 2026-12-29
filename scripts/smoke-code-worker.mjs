@@ -10,6 +10,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { CodeDaemon, loadWorkerConfig } from '../packages/tianji/code/daemon.mjs'
+import { buildDevPrompt, buildEpicPlannerPrompt, buildPlannerPrompt, buildQueryPrompt } from '../packages/tianji/code/prompts.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const FAKE_CODEX = path.join(ROOT, 'scripts', 'fixtures', 'code-worker-fake-codex.mjs')
@@ -67,6 +68,18 @@ const findMsg = (type, pred = () => true) => sent.find((m) => m.type === type &&
 const taskResult = (taskId, status = null) => sent.find((m) => m.type === 'code.task.result' && m.payload.taskId === taskId && (!status || m.payload.resultCard?.status === status))
 
 try {
+  const cloudPromptContract = (prompt) => prompt.includes('ssh polaris-cloud')
+    && ['/opt/polaris/src', '/opt/polaris/logs', '/opt/polaris/data'].every((p) => prompt.includes(p))
+    && prompt.includes('只读访问')
+    && prompt.includes('代码')
+  const queryPrompt = buildQueryPrompt({ question: '排查云端问题' })
+  const plannerPrompt = buildPlannerPrompt({ taskId: 'smoke', agentId: 'service', requirement: '排障' })
+  const devPrompt = buildDevPrompt({ taskId: 'smoke', agentId: 'service', goal: '排障', repoDir: repo })
+  const epicPlannerPrompt = buildEpicPlannerPrompt({ taskId: 'smoke', requirement: '云端服务与安卓问题' })
+  check('query/planner/dev 提示鼓励 SSH 只读访问云端代码、日志与会话数据', [queryPrompt, plannerPrompt, devPrompt].every(cloudPromptContract))
+  check('planner/dev/query 明确代码修改留在本地仓库/worktree', plannerPrompt.includes('本地仓库/worktree 修改') && devPrompt.includes('当前本地仓库/worktree 修改') && queryPrompt.includes('本地仓库/worktree 完成'))
+  check('Epic planner 支持云端服务与安卓拆为并行子任务', epicPlannerPrompt.includes('云端服务与安卓的问题可以拆成并行子任务') && cloudPromptContract(epicPlannerPrompt))
+
   // ── S1 单组修改 → ready → merge → push ───────────────────────────────────
   send('code.task.request', { taskId: 'ct_single1', kind: 'change', requirement: '更新 note.txt 内容', source: 'manual' })
   const r1 = await waitFor(() => taskResult('ct_single1', 'ready'), 30000, 'ct_single1 ready')
