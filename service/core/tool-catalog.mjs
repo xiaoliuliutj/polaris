@@ -95,6 +95,7 @@ export const BUILTIN_TOOL_META = Object.freeze({
   },
   ledger: { summary: '记账本：查账、补录、纠错、预算、账单图表', icon: '📒', category: '效率', risk: 'low' },
   screenshot: { summary: '截取屏幕并发给用户（需 PC 执行器在线）', icon: '📸', category: '系统', risk: 'medium' },
+  camera: { summary: '用 PC 摄像头拍摄照片并发给用户（仅主人，需 PC 执行器在线）', icon: '📷', category: '系统', risk: 'medium' },
   mouse_control: { summary: '模拟鼠标操作（仅主人，需 PC 执行器在线）', icon: '🖱️', category: '系统', risk: 'high' },
   keyboard_control: { summary: '模拟键盘操作（仅主人，需 PC 执行器在线）', icon: '⌨️', category: '系统', risk: 'high' },
   input_session: { summary: '键鼠快速控制会话（仅主人，需 PC 执行器在线）', icon: '🕹️', category: '系统', risk: 'high' },

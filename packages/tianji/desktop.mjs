@@ -181,6 +181,80 @@ export function screenshot(args = {}) {
 
 // ── 键鼠模拟（复用 win32-input.mjs） ──────────────────────────────────────────
 
+const FFMPEG_PATH = 'E:\\Jarvis\\tools\\ffmpeg\\bin\\ffmpeg.exe'
+
+function jpegDimensions(buffer) {
+  let offset = 2
+  while (offset + 4 < buffer.length) {
+    if (buffer[offset] !== 0xff) { offset++; continue }
+    const marker = buffer[offset + 1]
+    offset += 2
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    const length = buffer.readUInt16BE(offset)
+    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+      return { height: buffer.readUInt16BE(offset + 3), width: buffer.readUInt16BE(offset + 5) }
+    }
+    offset += length
+  }
+  return {}
+}
+
+function cameraCaptureError(cameraName, err) {
+  const detail = String(err?.stderr || err?.message || err || '').trim()
+  const text = detail.toLowerCase()
+  let reason = 'ffmpeg 抓取失败'
+  if (text.includes('no devices found') || text.includes('could not find video device')
+    || text.includes('does not exist') || text.includes('cannot find')) {
+    reason = '摄像头设备不存在或无法访问'
+  } else if (text.includes('busy') || text.includes('in use') || text.includes('already in use')
+    || text.includes('could not start graph') || text.includes('failed to start')) {
+    reason = '摄像头设备可能已被其他程序占用或无法启动'
+  } else if (text.includes('permission') || text.includes('access is denied') || text.includes('not permitted')) {
+    reason = '摄像头权限失败'
+  } else if (['ENOENT', 'EACCES', 'EPERM'].includes(err?.code)
+    && String(err?.syscall || '').toLowerCase().includes('spawn')) {
+    reason = 'ffmpeg 不可用'
+  }
+  return new Error(`摄像头“${cameraName}”${reason}：${detail || '未返回 ffmpeg 诊断信息'}`)
+}
+
+export function camera(args = {}) {
+  if (process.platform !== 'win32') throw new Error('camera 仅支持 Windows 天玑 PC 执行器')
+  const cameraName = String(args.cameraName || '1080P USB Camera')
+  const out = path.join(os.tmpdir(), `polaris_camera_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`)
+  const input = `video=${cameraName}`
+  const run = (request1080p) => execFileSync(FFMPEG_PATH, [
+    '-hide_banner', '-loglevel', 'error', '-f', 'dshow',
+    ...(request1080p ? ['-video_size', '1920x1080'] : []),
+    '-i', input, '-frames:v', '1', '-q:v', '2', '-y', out,
+  ], { encoding: 'utf8', timeout: 25000, stdio: 'pipe', windowsHide: true })
+  try {
+    if (!fs.existsSync(FFMPEG_PATH)) throw new Error(`找不到 ffmpeg：${FFMPEG_PATH}`)
+    try { run(true) } catch {
+      try { run(false) } catch (err) {
+        throw cameraCaptureError(cameraName, err)
+      }
+    }
+    const buffer = fs.readFileSync(out)
+    if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) {
+      throw new Error(`摄像头“${cameraName}”未生成有效 JPEG 图片`)
+    }
+    return {
+      imageBase64: buffer.toString('base64'),
+      mime: 'image/jpeg',
+      fileName: args.fileName || `camera_${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}.jpg`,
+      sendToUser: args.sendToUser !== false,
+      ...jpegDimensions(buffer),
+    }
+  } catch (err) {
+    const message = String(err?.message || '')
+    if (message.startsWith('找不到 ffmpeg：') || message.startsWith('摄像头“')) throw err
+    throw cameraCaptureError(cameraName, err)
+  } finally {
+    fs.rmSync(out, { force: true })
+  }
+}
+
 const MOUSE_OVERLAY = {
   move: 'Polaris 正在移动鼠标…',
   click: 'Polaris 正在操作鼠标（点击）…',
