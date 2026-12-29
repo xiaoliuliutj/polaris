@@ -97,6 +97,10 @@ const devices = {
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
       return { width: 1, height: 1, sizeBytes: png.length, fileName: 'shot.png', mime: 'image/png', imageBase64: png.toString('base64'), sendToUser: true }
     }
+    if (tool === 'camera') {
+      const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+      return { width: 1920, height: 1080, fileName: args.fileName || 'camera.jpg', mime: 'image/jpeg', imageBase64: jpg.toString('base64'), sendToUser: args.sendToUser !== false }
+    }
     return { ok: true, tool, args }
   },
 }
@@ -377,10 +381,30 @@ try {
   check('设置页保存 amap 密钥', saved.hasSecrets?.key === true && readToolSettings(dataDir, 'u1').secrets?.amap?.key === 'from-settings')
 
   // ── 设备工具（天玑桌面）：owner 限定 + 截图回传媒体 ─────────────────────────────
-  check('天玑能力表含桌面工具', ['screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control'].every((c) => TIANJI_CAPS.includes(c)))
+  check('天玑能力表含桌面工具', ['screenshot', 'camera', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control'].every((c) => TIANJI_CAPS.includes(c)))
   check('键鼠模拟工具仅 owner 可见', schemaNames(ownerCtx).includes('screenshot') && schemaNames(ownerCtx).includes('mouse_control')
     && schemaNames(ownerCtx).includes('browser_control') && !schemaNames(userCtx).includes('screenshot') && !schemaNames(userCtx).includes('mouse_control'))
   check('普通用户执行桌面设备工具被拒绝', await rejects(() => registry.execute('mouse_control', { action: 'position' }, userCtx), /仅 owner/))
+  const cameraSchema = registry.schemas({ userId: ownerCtx.userId, role: ownerCtx.role }).find((t) => t.name === 'camera')
+  check('camera schema 仅 owner 可见并暴露约定参数', !!cameraSchema && !schemaNames(userCtx).includes('camera')
+    && ['device', 'cameraName', 'sendToUser', 'fileName'].every((key) => cameraSchema.inputSchema.properties[key])
+    && cameraSchema.inputSchema.properties.cameraName.description.includes('1080P USB Camera'))
+  check('普通用户执行 camera 被拒绝', await rejects(() => registry.execute('camera', {}, userCtx), /仅 owner/))
+  const cameraBefore = ownerCtx.media.length
+  const cameraResult = await registry.execute('camera', { device: 'pc-camera-1', cameraName: '1080P USB Camera', fileName: 'front.jpeg' }, ownerCtx)
+  const cameraCall = deviceCalls.findLast((c) => c.tool === 'camera')
+  const cameraFile = files.get('u1', cameraResult.data.fileId)
+  check('camera 经设备路由并转存为 JPEG 图片消息', cameraCall?.options.target === 'pc-camera-1'
+    && cameraCall?.args.cameraName === '1080P USB Camera' && cameraCall?.options.timeoutMs === 60000
+    && cameraResult.data.mime === 'image/jpeg' && cameraResult.data.fileName === 'front.jpg'
+    && /^file_/.test(cameraResult.data.fileId || '') && ownerCtx.media.length === cameraBefore + 1
+    && cameraFile?.mime === 'image/jpeg', JSON.stringify(cameraResult.data))
+  const noSendBefore = ownerCtx.media.length
+  const noSendResult = await registry.execute('camera', { sendToUser: false }, ownerCtx)
+  const noSendFile = files.get('u1', noSendResult.data.fileId)
+  check('camera sendToUser=false 仍保存且不发送', !!noSendFile && noSendFile.mime === 'image/jpeg'
+    && noSendResult.data.fileName.endsWith('.jpg') && ownerCtx.media.length === noSendBefore
+    && /未发送/.test(noSendResult.data.note || ''), JSON.stringify(noSendResult.data))
   const shotBefore = ownerCtx.media.length
   const shotRes = await registry.execute('screenshot', { mode: 'screen' }, ownerCtx)
   check('screenshot 返回 fileId 并进入媒体队列（去掉 imageBase64）', /^file_/.test(shotRes.data.fileId || '') && shotRes.data.imageBase64 === undefined
