@@ -80,6 +80,7 @@ try {
   const externalCachePromptContract = (prompt) => ['GRADLE_USER_HOME', 'npm_config_cache', 'XDG_CACHE_HOME', 'TMPDIR', 'TMP', 'TEMP'].every((name) => prompt.includes(name))
     && prompt.includes('worktree 外路径')
     && prompt.includes('Gradle、npm、构建/测试缓存和临时文件')
+    && prompt.includes('均指向 worker 为当前 worktree 提供的外部路径')
     && ['.gradle*', 'build/', 'dist/', 'node_modules'].every((name) => prompt.includes(name))
     && prompt.includes('不要在 worktree 内生成缓存目录')
   check('dev 提示要求缓存与临时文件写入 worker 提供的 worktree 外路径并禁止在 worktree 内生成缓存目录', externalCachePromptContract(devPrompt))
