@@ -733,10 +733,26 @@
     button.textContent = '正在压缩上下文…'
     let data = null
     let failure = ''
+    let compactedSeqBefore = null
+    try {
+      const current = await api('/api/v1/session/current')
+      compactedSeqBefore = Number(current.session?.compactedSeq || 0)
+    } catch {}
     try {
       data = await api('/api/v1/session/compact', { method: 'POST', body: {} })
     } catch (err) {
-      failure = err.message
+      if (compactedSeqBefore !== null) {
+        try {
+          const current = await api('/api/v1/session/current')
+          const compactedSeqAfter = Number(current.session?.compactedSeq || 0)
+          if (compactedSeqAfter > compactedSeqBefore) {
+            state.context = current.context || state.context
+            renderContext(state.context)
+            data = { ok: true, partial: false, reconciled: true }
+          }
+        } catch {}
+      }
+      if (!data) failure = err.message
     } finally {
       state.compactRunning = false
     }

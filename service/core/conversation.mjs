@@ -415,6 +415,7 @@ export class ConversationService {
   }
 
   async _compactSession(userId, sessionId) {
+    const startedAt = Date.now()
     const meta = this.sessions.get(userId, sessionId)
     const compactedSeq = Number(meta.compactedSeq) || 0
     const rows = this.sessions.history(userId, sessionId, { limit: 0 })
@@ -441,12 +442,13 @@ export class ConversationService {
       }
     } catch (err) {
       const diagnostics = compactResponseDiagnostics(lastResult)
-      console.warn(`[compact] model call failed: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens} error=${err?.message || 'unknown'}`)
+      const layer = err?.code === ERROR_CODES.MODEL_TIMEOUT ? 'model' : 'service'
+      console.warn(`[compact] model call failed: userId=${userId} sessionId=${sessionId} elapsed_ms=${Date.now() - startedAt} timeout_layer=${layer} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens} error=${err?.message || 'unknown'}`)
       return { ok: false, error: `压缩失败：${err?.message || '模型调用失败'}` }
     }
     if (!summaryText) {
       const diagnostics = compactResponseDiagnostics(lastResult)
-      console.warn(`[compact] empty summary after retry: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens}`)
+      console.warn(`[compact] empty summary after retry: userId=${userId} sessionId=${sessionId} elapsed_ms=${Date.now() - startedAt} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens}`)
       return { ok: false, error: '模型没有返回摘要' }
     }
     if (summaryText.length > summaryMaxChars) {
@@ -464,6 +466,7 @@ export class ConversationService {
       context = this.contextStore.markCompacted(userId, sessionId, { handoffChars: summaryText.length })
       if (context) this.emit(userId, 'context.updated', { sessionId, context })
     }
+    console.info(`[compact] persisted: userId=${userId} sessionId=${sessionId} compacted_upto=${lastSeq} elapsed_ms=${Date.now() - startedAt}`)
     return { ok: true, partial: false, compactedUpto: lastSeq, context }
   }
 

@@ -159,6 +159,19 @@ async function api(pathname, { method = 'GET', body, token, headers = {}, rawBod
   return { status: res.status, json, text }
 }
 
+async function abortCompact(token, delayMs = 100) {
+  const controller = new AbortController()
+  const request = fetch(base + '/api/v1/session/compact', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: '{}',
+    signal: controller.signal,
+  }).catch((err) => err)
+  await sleep(delayMs)
+  controller.abort()
+  return request
+}
+
 function connectWs(url) {
   const ws = new WebSocket(url)
   const events = []
@@ -266,6 +279,24 @@ try {
   check('session/current 带上下文明细', Array.isArray(ctxInCurrent.json.context?.categories))
   const compact = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })
   check('compact 压缩上下文', compact.status === 200 && compact.json.ok === true && compact.json.partial === false && Number(compact.json.compactedUpto) > 0, JSON.stringify(compact.json))
+  const compactCurrent = await api('/api/v1/session/current', { token })
+  check('compact 成功后 session/current 暴露持久化序号', Number(compactCurrent.json.session?.compactedSeq) === Number(compact.json.compactedUpto), JSON.stringify({ current: compactCurrent.json.session, compactedUpto: compact.json.compactedUpto }))
+  const compactBoundarySince = conn.events.length
+  const slowCompactMessage = await api('/api/v1/session/message', { method: 'POST', token, body: { text: '[slow] compact response boundary', clientMessageId: 'cm-v1-compact-boundary' } })
+  check('compact 边界测试消息已接受', slowCompactMessage.status === 200 && slowCompactMessage.json.ok === true, JSON.stringify(slowCompactMessage.json))
+  check('compact 边界测试回合完成', await waitFor(() => conn.events.slice(compactBoundarySince).some((e) => e.type === 'turn_status' && e.state === 'done'), 8000))
+  const compactBeforeAbort = await api('/api/v1/session/current', { token })
+  const abortResult = await abortCompact(token)
+  const compactAfterAbort = await (async () => {
+    let current = compactBeforeAbort
+    await waitFor(async () => {
+      current = await api('/api/v1/session/current', { token })
+      return Number(current.json.session?.compactedSeq) > Number(compactBeforeAbort.json.session?.compactedSeq)
+    }, 5000, 100)
+    return current
+  })()
+  check('客户端中断后压缩仍落盘且可核对成功', (abortResult instanceof Error || abortResult?.name === 'AbortError') && Number(compactAfterAbort.json.session?.compactedSeq) > Number(compactBeforeAbort.json.session?.compactedSeq), JSON.stringify({ before: compactBeforeAbort.json.session, after: compactAfterAbort.json.session, error: abortResult.message }))
+  check('压缩日志区分 HTTP 中断边界', logs.includes('request aborted') && logs.includes('layer=http_client_or_intermediary'), logs.slice(-1000))
   const ctx = await api('/api/v1/context', { token })
   check('压缩后上下文快照标 pendingCompact', ctx.json.context?.pendingCompact === true && Array.isArray(ctx.json.context?.categories), JSON.stringify(ctx.json))
   const compactAgain = await api('/api/v1/session/compact', { method: 'POST', token, body: {} })

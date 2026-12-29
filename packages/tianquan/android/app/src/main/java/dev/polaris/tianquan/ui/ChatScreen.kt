@@ -941,6 +941,10 @@ private fun ContextDialog(
                     if (running) return@PrimaryButton
                     running = true
                     scope.launch {
+                        val compactedSeqBefore = client.getJson("/api/v1/session/current")
+                            .getOrNull()
+                            ?.optJSONObject("session")
+                            ?.optLong("compactedSeq", 0L)
                         client.postJson("/api/v1/session/compact", JSONObject())
                             .onSuccess { res ->
                                 running = false
@@ -949,8 +953,16 @@ private fun ContextDialog(
                                 onRefreshContext()
                             }
                             .onFailure { err ->
+                                val compactedSeqAfter = client.getJson("/api/v1/session/current")
+                                    .getOrNull()
+                                    ?.optJSONObject("session")
+                                    ?.optLong("compactedSeq", 0L)
                                 running = false
-                                showToast(context, "压缩失败：${err.message ?: "未知错误"}")
+                                if (compactedSeqBefore != null && compactedSeqAfter != null && compactedSeqAfter > compactedSeqBefore) {
+                                    showToast(context, "压缩完成，上下文条已按压缩后整理")
+                                } else {
+                                    showToast(context, "压缩失败：${err.message ?: "未知错误"}")
+                                }
                                 onRefreshContext()
                             }
                     }
