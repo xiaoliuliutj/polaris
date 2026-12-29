@@ -403,7 +403,7 @@ export class ConversationService {
   }
 
   compactSession(userId, sessionId = 'default') {
-    const key = `${userId}:${sessionId}`
+    const key = JSON.stringify([userId, sessionId])
     const inFlight = this.compactInFlight.get(key)
     if (inFlight) return inFlight
     const current = this._compactSession(userId, sessionId)
@@ -440,12 +440,14 @@ export class ConversationService {
         if (summaryText) break
       }
     } catch (err) {
+      const diagnostics = compactResponseDiagnostics(lastResult)
+      console.warn(`[compact] model call failed: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens} error=${err?.message || 'unknown'}`)
       return { ok: false, error: `压缩失败：${err?.message || '模型调用失败'}` }
     }
     if (!summaryText) {
       const diagnostics = compactResponseDiagnostics(lastResult)
-      console.warn(`[compact] empty summary after retry: stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens}`)
-      return { ok: false, error: 'empty summary after retry' }
+      console.warn(`[compact] empty summary after retry: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens}`)
+      return { ok: false, error: '模型没有返回摘要' }
     }
     if (summaryText.length > summaryMaxChars) {
       summaryText = `${summaryText.slice(0, summaryMaxChars - 1)}…`
