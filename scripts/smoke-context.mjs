@@ -89,9 +89,9 @@ try {
   check('摘要写入会话 meta 且 rotate Agent 会话', meta.handoff === '交接摘要：用户喜欢猫，明天要买猫粮' && meta.compactedSeq === comp.compactedUpto && meta.agentSessionId === null, JSON.stringify({ handoff: meta.handoff, compactedSeq: meta.compactedSeq }))
   check('压缩后上下文快照 pendingCompact', comp.context?.pendingCompact === true && contextStore.read('u1', 'default')?.pendingCompact === true)
   const compAgain = await conv.compactSession('u1', 'default')
-  const appendCompactPair = (suffix, sessionId = 'default') => {
-    sessions.append('u1', sessionId, { type: 'user', role: 'user', text: `压缩测试用户 ${suffix}` })
-    sessions.append('u1', sessionId, { type: 'assistant', role: 'assistant', text: `压缩测试助手 ${suffix}` })
+  const appendCompactPair = (suffix, sessionId = 'default', userId = 'u1') => {
+    sessions.append(userId, sessionId, { type: 'user', role: 'user', text: `压缩测试用户 ${suffix}` })
+    sessions.append(userId, sessionId, { type: 'assistant', role: 'assistant', text: `压缩测试助手 ${suffix}` })
   }
   const compactCalls = () => calls.filter((call) => String(call.system || '').includes('对话压缩助手'))
 
@@ -167,6 +167,20 @@ try {
   const [defaultSessionResult, otherSessionResult] = await Promise.all([defaultSessionPromise, otherSessionPromise])
   compactDelay = 0
   check('不同会话并发压缩互不共享结果', defaultSessionPromise !== otherSessionPromise && defaultSessionResult.ok && otherSessionResult.ok && compactCalls().length === 2, JSON.stringify({ calls: compactCalls().length, samePromise: defaultSessionPromise === otherSessionPromise }))
+
+  appendCompactPair('first-user-isolation', 'shared-name', 'u1')
+  appendCompactPair('second-user-isolation', 'shared-name', 'u2')
+  calls.length = 0
+  compactDelay = 20
+  compactResponses = [
+    { text: '用户一摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 5 } },
+    { text: '用户二摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 6 } },
+  ]
+  const firstUserPromise = conv.compactSession('u1', 'shared-name')
+  const secondUserPromise = conv.compactSession('u2', 'shared-name')
+  const [firstUserResult, secondUserResult] = await Promise.all([firstUserPromise, secondUserPromise])
+  compactDelay = 0
+  check('不同用户同名会话并发压缩互不共享结果', firstUserPromise !== secondUserPromise && firstUserResult.ok && secondUserResult.ok && compactCalls().length === 2, JSON.stringify({ calls: compactCalls().length, samePromise: firstUserPromise === secondUserPromise }))
 
   appendCompactPair('truncate')
   compactResponses = [{ text: 'x'.repeat(20001), raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 20 } }]
