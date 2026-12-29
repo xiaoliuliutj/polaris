@@ -1203,3 +1203,9 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - **代码地图**：`scripts/build-code-map.mjs` 聚合 `docs/code-map/*.md` → `docs/CODE-MAP.md`。
 - **测试**：`scripts/smoke-code-bridge.mjs`（27）、`scripts/smoke-code-autoevolve.mjs`（16）、`scripts/smoke-code-worker.mjs`（21，fake codex + 本地 git）。
 - **暂缓/不做**：App「代码/任务」页暂缓；TLS/域名/数据备份不做；多会话改造不做。
+
+### Complete overrides and compaction
+
+- `complete({ system, messages, tools, signal, maxTokens })` accepts an optional positive integer `maxTokens`. Omitted values use `config.model.maxTokens`; explicit values have no additional upper limit. OpenAI and Anthropic non streaming requests send the effective value in `max_tokens`; streaming requests retain their existing configuration behavior.
+- Compaction uses `max(8192, runtime.config.model.maxTokens)` for each summary request and limits the summary to `min(20000, floor(compactMaxTokens * 3))` characters. Empty text triggers one retry; a second empty result fails and logs `stop_reason`, content block types, and output tokens.
+- Concurrent `compactSession(userId, sessionId)` calls reuse one in flight Promise per user and session. Android HTTP timeouts are connect 30s and read/write/call 180s; the debug app version is 0.1.35 (versionCode 36).

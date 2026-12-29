@@ -22,6 +22,8 @@ function check(name, ok, detail = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /* ---------------- 1. SSE 解析 ---------------- */
+let lastOpenAiBody = null
+let lastAnthropicBody = null
 const server = http.createServer((req, res) => {
   let body = ''
   req.on('data', (c) => { body += c })
@@ -37,7 +39,12 @@ const server = http.createServer((req, res) => {
       return
     }
     if (url === '/v1/openai/chat/completions') {
-      if (!parsed.stream) { res.writeHead(400); res.end('stream not requested'); return }
+      if (!parsed.stream) {
+        lastOpenAiBody = parsed
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ choices: [{ message: { content: 'complete' } }], usage: { prompt_tokens: 1, completion_tokens: 2 } }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
       send({ choices: [{ delta: { content: '你好' } }] })
@@ -52,7 +59,12 @@ const server = http.createServer((req, res) => {
       return
     }
     if (url === '/v1/anthropic/messages') {
-      if (!parsed.stream) { res.writeHead(400); res.end('stream not requested'); return }
+      if (!parsed.stream) {
+        lastAnthropicBody = parsed
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ content: [{ type: 'text', text: 'complete' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 2 } }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const ev = (name, obj) => res.write(`event: ${name}\ndata: ${JSON.stringify(obj)}\n\n`)
       ev('message_start', { type: 'message_start', message: { usage: { input_tokens: 4, output_tokens: 0 } } })
@@ -98,6 +110,13 @@ try {
     check('openai：text 拼接正确', res.text === '你好，世界', res.text)
     check('openai：流式 tool_calls 拼出完整 JSON', res.toolCalls.length === 1 && res.toolCalls[0].name === 'memory.add' && res.toolCalls[0].args?.type === 'fact' && res.toolCalls[0].args?.content === '流式', JSON.stringify(res.toolCalls))
     check('openai：usage 记账', res.usage.input === 5 && res.usage.output === 7, JSON.stringify(res.usage))
+    await client.complete({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    check('openai complete：缺省沿用配置 max_tokens', lastOpenAiBody?.max_tokens === 100, JSON.stringify(lastOpenAiBody))
+    await client.complete({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [], maxTokens: 1000001 })
+    check('openai complete：按次覆盖 max_tokens 且无额外上限', lastOpenAiBody?.max_tokens === 1000001, JSON.stringify(lastOpenAiBody))
+    const invalidValues = [0, -1, 1.5, '10']
+    const invalidResults = await Promise.all(invalidValues.map((maxTokens) => client.complete({ system: 's', messages: [], maxTokens }).then(() => null, (err) => err)))
+    check('complete：拒绝非正整数 maxTokens', invalidResults.every((err) => !!err && /positive integer/.test(err.message)), JSON.stringify(invalidResults.map((err) => err?.message)))
   }
 
   // Anthropic 流
@@ -114,6 +133,10 @@ try {
     check('anthropic：text 拼接正确', res.text === '你好', res.text)
     check('anthropic：流式 tool_use 拼出参数', res.toolCalls.length === 1 && res.toolCalls[0].name === 'memory.add' && res.toolCalls[0].args?.content === '流式', JSON.stringify(res.toolCalls))
     check('anthropic：usage 记账', res.usage.input === 4 && res.usage.output === 6, JSON.stringify(res.usage))
+    await client.complete({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    check('anthropic complete：缺省沿用配置 max_tokens', lastAnthropicBody?.max_tokens === 100, JSON.stringify(lastAnthropicBody))
+    await client.complete({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [], maxTokens: 1000001 })
+    check('anthropic complete：按次覆盖 max_tokens 且无额外上限', lastAnthropicBody?.max_tokens === 1000001, JSON.stringify(lastAnthropicBody))
   }
 
   // 中断
