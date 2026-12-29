@@ -448,7 +448,7 @@ export class ConversationService {
       return { ok: false, error: 'empty summary after retry' }
     }
     if (summaryText.length > summaryMaxChars) {
-      summaryText = `${summaryText.slice(0, summaryMaxChars)}…`
+      summaryText = `${summaryText.slice(0, summaryMaxChars - 1)}…`
     }
     const lastSeq = rows[rows.length - 1].seq
     this.sessions.updateMeta(userId, sessionId, {

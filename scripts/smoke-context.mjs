@@ -153,6 +153,11 @@ try {
   const [dedupeOne, dedupeTwo] = await Promise.all([compactP1, compactP2])
   compactDelay = 0
   check('同一会话并发压缩复用 Promise 且模型只调用一次', compactP1 === compactP2 && dedupeOne.ok === true && dedupeTwo.ok === true && compactCalls().length === 1, JSON.stringify({ samePromise: compactP1 === compactP2, calls: compactCalls().length }))
+
+  appendCompactPair('truncate')
+  compactResponses = [{ text: 'x'.repeat(20001), raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 20 } }]
+  const truncationComp = await conv.compactSession('u1', 'default')
+  check('摘要截断后长度不超过字符上限', truncationComp.ok === true && sessions.get('u1', 'default').handoff.length === 20000, String(sessions.get('u1', 'default').handoff.length))
   forceSilent = true
   const histBefore = sessions.history('u1', 'default', { limit: 1000 }).length
   const silentRes = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '【短信监控】测试静默', channel: 'device-event' })
