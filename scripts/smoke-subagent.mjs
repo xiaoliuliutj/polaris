@@ -615,7 +615,17 @@ process.stdin.on('end', () => {
     toolHints: [{ name: 'subagent.dispatch', description: '派单' }],
   })
   check('系统提示包含子代理路由指引', /## 子代理/.test(promptText) && /主人的需求必须由你自己接管做完/.test(promptText))
+  const codePrompt = buildSystemPrompt({
+    root: ROOT,
+    dataDir,
+    userId: 'u1',
+    toolHints: [{ name: 'pc.code_task', description: '派给 PC 代码代理' }],
+  })
   const promptNone = buildSystemPrompt({ root: ROOT, dataDir, userId: 'u1', toolHints: [] })
+  check('代码查询/读代码/查实现/排障派 query，修改派 change', /代码查询\/读代码、查实现、排障（包括查云端日志和会话数据）使用 kind=query；代码修改使用 kind=change/.test(codePrompt) && /必须先调 pc\.code_task/.test(codePrompt))
+  check('主会话禁止自行用本机工具翻源码或日志，只有不可用或没额度时接管', /不要自行使用本机工具翻源码或日志；只有 PC 代码代理不可用或没额度时，才允许自己接管/.test(codePrompt))
+  check('主会话保留日常聊天/日程/提醒禁调用规则', codePrompt.includes('日常聊天/日程/提醒不要调用'))
+  check('无 pc.code_task 时不出现 PC 代码代理指引', !/## PC 代码代理/.test(promptNone))
   check('无 subagent 工具时不出现子代理指引', !/## 子代理/.test(promptNone))
 } catch (err) {
   failed++

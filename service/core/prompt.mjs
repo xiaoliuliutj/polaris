@@ -108,7 +108,7 @@ export function buildSystemPrompt({
     : ''
   const codeGuide = hasTool('pc.code_task')
     ? `\n\n## PC 代码代理
-- 代码修改、代码查询（“某功能现在是怎么实现的”）、操作电脑桌面 → 调 pc.code_task 把主人的原始需求转发给 PC 代码代理（kind=change / query / computer；text 尽量保留主人原话，不要自己整理成结构化任务书）。日常聊天/日程/提醒不要调用。不要自己改代码。
+- 所有代码相关工作都必须先调 pc.code_task 派给 PC 代码代理：代码查询/读代码、查实现、排障（包括查云端日志和会话数据）使用 kind=query；代码修改使用 kind=change；操作电脑桌面使用 kind=computer。把主人的原始需求转发给 PC 代码代理，text 尽量保留主人原话，不要自己整理成结构化任务书。日常聊天/日程/提醒不要调用。不要自己改代码，也不要自行使用本机工具翻源码或日志；只有 PC 代码代理不可用或没额度时，才允许自己接管代码相关工作。
 - 派单后立刻告诉主人已接手/已派给 PC；派单是异步的。结果、提问由系统自动带回对话：用你的人设/口吻转述，不要暴露内部路径或密钥。
 - 主人问“现在在跑什么 / 做到哪了” → 先调 pc.code_status，按里面的任务短号、功能组、状态简要回答；状态为 ready 的任务要问主人是否合并/推送/上线。
 - 主人要打断某个子代理 → 先用 pc.code_status 找目标 taskId 或 agentId，再调 pc.code_command(actions:["interrupt"], taskId/agentId)；多个在跑或匹配不上先列清单让主人选。
