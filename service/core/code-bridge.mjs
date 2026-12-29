@@ -84,13 +84,15 @@ export class CodeBridge {
       const deploying = state.deploying
       const cur = state.commands?.[deploying.commandId]
       const commit = this._manifestCommit()
+      const healthCommit = this._healthCommit()
       const ok = !!deploying.expectedCommit && !!commit && commit === deploying.expectedCommit
+        && !!healthCommit && healthCommit === deploying.expectedCommit
       if (cur) {
         cur.status = ok ? 'deployed' : 'failed'
-        cur.error = ok ? null : `deploy commit mismatch: expected ${deploying.expectedCommit || '(missing)'}, actual ${commit || '(missing)'}`
+        cur.error = ok ? null : `deploy commit mismatch: expected ${deploying.expectedCommit || '(missing)'}, manifest ${commit || '(missing)'}, health ${healthCommit || '(missing)'}`
         cur.updatedAt = nowIso()
       }
-      state._deployBootNotify = { commandId: deploying.commandId || null, expectedCommit: deploying.expectedCommit || null, commit, ok, error: cur?.error || null, at: nowIso() }
+      state._deployBootNotify = { commandId: deploying.commandId || null, expectedCommit: deploying.expectedCommit || null, commit, healthCommit, ok, error: cur?.error || null, at: nowIso() }
       state.deploying = null
       if (ok) state.deployedCommit = commit
       writeJson(this._stateFile(userId), state)
@@ -113,6 +115,15 @@ export class CodeBridge {
     } catch { return null }
   }
 
+  _extractHealthCommit(health) {
+    const commit = health?.body?.commit || health?.commit
+    return typeof commit === 'string' && commit.trim() ? commit.trim() : null
+  }
+
+  _healthCommit() {
+    return this._manifestCommit()
+  }
+
   /** 服务启动后调用：补发“上线完成”唤醒（部署重启会中断 _triggerDeploy 的 await） */
   notifyBootDeploy() {
     let dirs = []
@@ -120,10 +131,10 @@ export class CodeBridge {
     for (const userId of dirs) {
       const state = this._load(userId)
       if (!state._deployBootNotify) continue
-      const { commit, ok, error, expectedCommit } = state._deployBootNotify
+      const { commit, healthCommit, ok, error, expectedCommit } = state._deployBootNotify
       delete state._deployBootNotify
       this._save(userId)
-      this._emit(userId, 'code.deploy', { status: ok ? 'ok' : 'failed', commit, expectedCommit, error, at: nowIso() })
+      this._emit(userId, 'code.deploy', { status: ok ? 'ok' : 'failed', commit, healthCommit, expectedCommit, error, at: nowIso() })
       if (ok && this.config?.code?.wakeMain !== false) {
         this._wakeMain(userId, `【代码上线完成】云端已部署最新 main（commit：${commit || '未知'}），服务已通过健康检查。用你的人设/口吻告诉主人已上线。`)
       } else if (!ok && this.config?.code?.wakeMain !== false) {
@@ -595,6 +606,8 @@ export class CodeBridge {
       })
       if (res?.ok === false) throw new Error(res?.error || '部署失败')
       if (!res?.commit || res.commit !== expectedCommit) throw new Error(`self-update commit 不匹配：expected ${expectedCommit}，actual ${res?.commit || '(missing)'}`)
+      const healthCommit = this._extractHealthCommit(res?.health)
+      if (!healthCommit || healthCommit !== expectedCommit) throw new Error(`部署 health commit 不匹配：expected ${expectedCommit}，actual ${healthCommit || '(missing)'}`)
       const manifestCommit = this._manifestCommit()
       if (!manifestCommit || manifestCommit !== expectedCommit) throw new Error(`部署 manifest commit 不匹配：expected ${expectedCommit}，actual ${manifestCommit || '(missing)'}`)
       state.deployedCommit = manifestCommit

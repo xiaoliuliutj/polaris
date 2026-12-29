@@ -46,10 +46,11 @@ const fakeConversation = {
 const selfUpdateCalls = []
 let manifestCommit = 'abc1234'
 let selfUpdateCommit = 'abc1234'
+let healthCommit = 'abc1234'
 const selfUpdate = {
   async requestUpdate(req) {
     selfUpdateCalls.push(req)
-    return { ok: true, current: 'rel_test', commit: selfUpdateCommit }
+    return { ok: true, current: 'rel_test', commit: selfUpdateCommit, health: healthCommit === null ? undefined : { ok: true, body: { commit: healthCommit } } }
   },
 }
 const sessionStore = { getCurrentId: () => 'default' }
@@ -133,14 +134,29 @@ check('hello 重投使用原 commandId', !!resent && resent.payload.commandId ==
 const pushFail = cb.command(userId, { taskId: r1.taskId, actions: ['merge', 'push', 'deploy'] })
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: pushFail.commandId, ok: true, data: { actions: [{ action: 'merge', ok: false, error: 'merge rejected' }, { action: 'push', ok: true, commit: 'newcommit' }] } } } })
 check('push 失败不部署', cb._load(userId).commands[pushFail.commandId]?.status === 'failed' && selfUpdateCalls.length === deployCalls)
+manifestCommit = 'newcommit'
+selfUpdateCommit = 'newcommit'
+healthCommit = 'oldhealth'
+const healthMismatch = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
+const wakeBeforeHealthMismatch = wakes.length
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: healthMismatch.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('health commit 不一致失败且唤醒失败', cb._load(userId).commands[healthMismatch.commandId]?.status === 'failed' && wakes.length === wakeBeforeHealthMismatch + 1 && emitted.some((e) => e.type === 'code.deploy' && e.status === 'failed'))
+healthCommit = null
+const healthMissing = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: healthMissing.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('health commit 缺失失败', cb._load(userId).commands[healthMissing.commandId]?.status === 'failed')
 manifestCommit = 'f12f5d8'
 selfUpdateCommit = 'f12f5d8'
+healthCommit = 'f12f5d8'
 const stale = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: stale.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
 await new Promise((r) => setTimeout(r, 20))
-check('旧 commit 部署误报为失败', cb._load(userId).commands[stale.commandId]?.status === 'failed' && !emitted.some((e) => e.type === 'code.deploy' && e.data?.status === 'ok' && e.data?.commit === 'f12f5d8'))
+check('旧 commit 部署误报为失败', cb._load(userId).commands[stale.commandId]?.status === 'failed' && !emitted.some((e) => e.type === 'code.deploy' && e.status === 'ok' && e.commit === 'f12f5d8'))
 manifestCommit = 'newcommit'
 selfUpdateCommit = 'newcommit'
+healthCommit = 'newcommit'
 const fresh = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: fresh.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
 await new Promise((r) => setTimeout(r, 20))
@@ -150,9 +166,19 @@ bootState.commands.cc_boot = { commandId: 'cc_boot', status: 'deploying', expect
 bootState.deploying = { commandId: 'cc_boot', expectedCommit: 'newcommit', pid: process.pid + 1, startedAt: new Date().toISOString() }
 cb._save(userId)
 const cbBoot = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, log: { error: (...a) => console.error('[cb-boot]', ...a) } })
-cbBoot._manifestCommit = () => 'oldcommit'
+cbBoot._manifestCommit = () => 'newcommit'
+cbBoot._healthCommit = () => 'oldhealth'
 cbBoot.notifyBootDeploy()
-check('重启收尾旧 manifest 恢复失败', cbBoot._load(userId).commands.cc_boot?.status === 'failed')
+check('重启收尾 health commit 不一致恢复失败', cbBoot._load(userId).commands.cc_boot?.status === 'failed')
+const bootStateOk = cbBoot._load(userId)
+bootStateOk.commands.cc_boot_ok = { commandId: 'cc_boot_ok', status: 'deploying', expectedCommit: 'newcommit', createdAt: new Date().toISOString() }
+bootStateOk.deploying = { commandId: 'cc_boot_ok', expectedCommit: 'newcommit', pid: process.pid + 1, startedAt: new Date().toISOString() }
+cbBoot._save(userId)
+const cbBootOk = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, log: { error: (...a) => console.error('[cb-boot-ok]', ...a) } })
+cbBootOk._manifestCommit = () => 'newcommit'
+cbBootOk._healthCommit = () => 'newcommit'
+cbBootOk.notifyBootDeploy()
+check('重启收尾 manifest 与 health commit 一致成功', cbBootOk._load(userId).commands.cc_boot_ok?.status === 'deployed')
 
 // 5) 打断
 const r2 = cb.requestTask(userId, { kind: 'change', requirement: '第二个需求' })
@@ -171,7 +197,7 @@ check('heartbeat.ack 回发 deployedCommit', sentToPc.some((m) => m.type === 'co
 // 只 deploy 指令
 const c3 = cb.command(userId, { actions: ['deploy'] })
 await new Promise((r) => setTimeout(r, 20))
-check('仅 deploy 指令不触发上线', c3.deployQueued === true && selfUpdateCalls.length === 3 && cb._load(userId).commands[c3.commandId]?.status === 'failed')
+check('仅 deploy 指令不触发上线', c3.deployQueued === true && selfUpdateCalls.length === 5 && cb._load(userId).commands[c3.commandId]?.status === 'failed')
 
 // 未知动作
 let bad = false
