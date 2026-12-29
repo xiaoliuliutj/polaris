@@ -75,6 +75,7 @@ export class CodeDaemon {
     this.waitingQuestions = new Map() // questionId -> { resolve, taskId }
     this.locks = new Map() // path -> taskId
     this.remoteDeployedCommit = null
+    this.commandInFlight = new Map()
     this.started = false
     this._pumpScheduled = false
     this._timers = []
@@ -1201,7 +1202,34 @@ export class CodeDaemon {
   /* ---------------- 指令：打断 / 取消 / 合并 / 推送 ---------------- */
 
   async _onCommand(payload = {}) {
-    const commandId = payload.commandId || newId('cc')
+    const commandId = typeof payload.commandId === 'string' && payload.commandId.trim() ? payload.commandId : null
+    if (!commandId) {
+      this._send('code.command.result', { commandId: null, ok: false, error: 'commandId is required', data: { commit: null, actions: [] } })
+      return { ok: false, error: 'commandId is required', results: [] }
+    }
+    const cached = this.store.getCommandResult(commandId)
+    if (cached) {
+      this._send('code.command.result', cached)
+      return { ok: cached.ok, results: cached.data?.actions || [] }
+    }
+    const running = this.commandInFlight.get(commandId)
+    if (running) {
+      const result = await running
+      this._send('code.command.result', result)
+      return { ok: result.ok, results: result.data?.actions || [] }
+    }
+    const work = this._executeCommand(commandId, payload)
+    this.commandInFlight.set(commandId, work)
+    try {
+      const result = await work
+      this._send('code.command.result', result)
+      return { ok: result.ok, results: result.data.actions }
+    } finally {
+      this.commandInFlight.delete(commandId)
+    }
+  }
+
+  async _executeCommand(commandId, payload = {}) {
     const actions = Array.isArray(payload.actions) ? payload.actions : []
     const results = []
     let overallOk = true
@@ -1221,8 +1249,9 @@ export class CodeDaemon {
       if (!r.ok) { overallOk = false; if (!firstError) firstError = r.error }
     }
     const commit = results.find((r) => r.commit)?.commit || null
-    this._send('code.command.result', { commandId, ok: overallOk, error: firstError, data: { commit, actions: results } })
-    return { ok: overallOk, results }
+    const result = { commandId, ok: overallOk, error: firstError, data: { commit, actions: results } }
+    this.store.saveCommandResult(commandId, result)
+    return result
   }
 
   _findTaskForCommand({ taskId, agentId, epicId }) {
