@@ -9,6 +9,7 @@
  *   - 错误分类：quota / timeout / aborted / codex_error
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -41,6 +42,28 @@ export function resolveCodexCommand(bin = 'codex', env = process.env) {
 
 export function isQuotaError(text) {
   return /quota_exhausted|预扣费额度失败|额度耗尽|额度不足|insufficient_quota|exceeded your current quota|status 403|403 Forbidden|401 Unauthorized|authentication failed|invalid api key/i.test(String(text || ''))
+}
+
+export function worktreeCacheEnv(worktree) {
+  const wd = path.resolve(String(worktree || ''))
+  const suffix = createHash('sha256').update(wd).digest('hex').slice(0, 20)
+  const root = path.join(os.tmpdir(), `polaris-codex-cache-${suffix}`)
+  const dirs = {
+    gradle: path.join(root, 'gradle'),
+    npm: path.join(root, 'npm'),
+    xdg: path.join(root, 'xdg'),
+    tmp: path.join(root, 'tmp'),
+  }
+  fs.mkdirSync(root, { recursive: true })
+  Object.values(dirs).forEach((dir) => fs.mkdirSync(dir, { recursive: true }))
+  return {
+    GRADLE_USER_HOME: dirs.gradle,
+    npm_config_cache: dirs.npm,
+    XDG_CACHE_HOME: dirs.xdg,
+    TMPDIR: dirs.tmp,
+    TMP: dirs.tmp,
+    TEMP: dirs.tmp,
+  }
 }
 
 export class CodexRunner {
@@ -94,6 +117,7 @@ export class CodexRunner {
       args.push('--skip-git-repo-check', '--no-subagents', ...winSandbox, '-s', sandbox, '-C', wd, '--json', '-o', outFile, '-')
     }
     const { cmd, prefix, shell } = resolveCodexCommand(this.bin, this.env)
+    const childEnv = { ...this.env, ...worktreeCacheEnv(wd) }
 
     return new Promise((resolve) => {
       const startedAt = Date.now()
@@ -185,7 +209,7 @@ export class CodexRunner {
       try {
         child = spawn(cmd, [...prefix, ...args], {
           cwd: wd,
-          env: { ...this.env, ...(this.env === process.env ? {} : {}) },
+          env: childEnv,
           shell,
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],

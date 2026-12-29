@@ -28,6 +28,12 @@ export class ConflictError extends Error {
 }
 
 const FORBIDDEN_FILE = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
+const LOCAL_EXCLUDE_RULES = [
+  'node_modules/', '.gradle*', 'build/', 'dist/', '.cache/', '.npm/',
+  '.yarn/cache/', '.pnpm-store/', '.parcel-cache/', '.turbo/', '.vite/',
+  '.next/', 'coverage/', '.pytest_cache/', '__pycache__/', 'tmp/', '.tmp/',
+]
+const CACHE_READ_ERROR = /permission denied|access is denied|operation not permitted|permission error|cannot (?:open|read|stat)|could not (?:open|read|stat)|unable to (?:open|read|stat)|failed to (?:open|read|stat)|error (?:reading|opening|stat)|input\/output error|拒绝访问|权限错误|无法(?:读取|打开|访问)|读取失败|打开失败/i
 
 export class GitOps {
   constructor({ repoDir, worktreesDir, log = console } = {}) {
@@ -91,6 +97,20 @@ export class GitOps {
     fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')
   }
 
+  ensureLocalExclude(dir) {
+    const gitDir = this.git(['rev-parse', '--git-dir'], { cwd: dir }).stdout
+    const absolutePath = path.join(path.resolve(dir, gitDir), 'info', 'exclude')
+    fs.mkdirSync(path.dirname(absolutePath), { recursive: true })
+    const existing = fs.existsSync(absolutePath) ? fs.readFileSync(absolutePath, 'utf8') : ''
+    const lines = existing.split(/\r?\n/)
+    const missing = LOCAL_EXCLUDE_RULES.filter((rule) => !lines.includes(rule))
+    if (missing.length) {
+      const prefix = existing && !existing.endsWith('\n') ? '\n' : ''
+      fs.appendFileSync(absolutePath, `${prefix}# Polaris worker local build and cache files\n${missing.join('\n')}\n`, 'utf8')
+    }
+    return absolutePath
+  }
+
   pruneWorktrees() { try { this.git(['worktree', 'prune'], { allowFail: true }) } catch {} }
 
   groupPaths(agentId) {
@@ -113,12 +133,13 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir, branch } = this.groupPaths(agentId)
-    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir, branch } }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); this.ensureLocalExclude(dir); return { dir, branch } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     if (this.branchExists(branch)) this.git(['worktree', 'add', dir, branch])
     else this.git(['worktree', 'add', '-b', branch, dir, base])
     this.linkSharedNodeModules(dir)
+    this.ensureLocalExclude(dir)
     return { dir, branch }
   }
 
@@ -127,11 +148,12 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir } = this.testerPaths(agentId)
-    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir } }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); this.ensureLocalExclude(dir); return { dir } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     this.git(['worktree', 'add', '--detach', dir, 'origin/main'])
     this.linkSharedNodeModules(dir)
+    this.ensureLocalExclude(dir)
     return { dir }
   }
 
@@ -148,12 +170,13 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir, branch } = this.epicPaths(epicId)
-    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir, branch } }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); this.ensureLocalExclude(dir); return { dir, branch } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     if (this.branchExists(branch)) this.git(['worktree', 'add', dir, branch])
     else this.git(['worktree', 'add', '-b', branch, dir, base])
     this.linkSharedNodeModules(dir)
+    this.ensureLocalExclude(dir)
     return { dir, branch }
   }
 
@@ -217,7 +240,18 @@ export class GitOps {
     const paths = status.split('\n').map((l) => l.slice(3).trim().replace(/^"|"$/g, '')).filter(Boolean)
     const forbidden = paths.filter((p) => FORBIDDEN_FILE.test(p.replace(/\\/g, '/')))
     if (forbidden.length) throw new GitError(`工作区包含禁止提交的文件：${forbidden.join(', ')}`)
-    this.git(['add', '-A'], { cwd })
+    try {
+      this.git(['add', '-A'], { cwd })
+    } catch (err) {
+      const detail = [err?.message, err?.stderr, err?.stdout].filter(Boolean).join('\n')
+      if (CACHE_READ_ERROR.test(detail)) {
+        const related = paths.join(', ') || '(git add -A 未能确定路径)'
+        throw new GitError(`git add -A 失败：${detail}\n这是构建缓存，请放在 worktree 外面。相关路径：${related}`, {
+          stdout: err?.stdout || '', stderr: err?.stderr || '', status: err?.status, cause: err,
+        })
+      }
+      throw err
+    }
     const staged = this.git(['diff', '--cached', '--name-only'], { cwd }).stdout
     if (!staged) return null
     this.git(['-c', 'user.name=Polaris Worker', '-c', 'user.email=polaris-worker@local', 'commit', '-m', String(message).slice(0, 4000)], { cwd })

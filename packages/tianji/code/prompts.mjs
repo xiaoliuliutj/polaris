@@ -163,6 +163,7 @@ export function buildPlannerPrompt({ taskId, agentId, topic, requirement, contex
 export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = null, contract = '', decisions = {}, feedback = '', rework = 0, isEpic = false, epicId = '', repoDir = '' }) {
   const planText = plan ? JSON.stringify(plan, null, 2).slice(0, 8000) : '（无详细计划，按需求与验收标准自行设计最小改动）'
   return [
+    '构建、依赖和测试缓存以及临时文件必须放在当前 worktree 外部；使用 worker 注入的 GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP，不要在 worktree 内创建缓存目录。',
     '你是 Polaris 的代码开发子代理（dev）。你在自己的功能分支/worktree 里工作，直接修改文件并自测。',
     '排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题；代码仍在当前本地仓库/worktree 修改，不在云端改代码。跨云端服务与安卓的问题可以拆成并行子任务。',
     `任务：${taskId}；功能组：${agentId}${isEpic ? `；Epic：${epicId}` : ''}`,
@@ -192,6 +193,7 @@ export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = 
 
 export function buildTesterPrompt({ taskId, agentId, goal, acceptance = [], plan = null, diff = '', devSummary = '', commit = '', isEpic = false }) {
   return [
+    '构建、依赖和测试缓存以及临时文件必须放在当前 tester worktree 外部；使用 worker 注入的 GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP，不要在 worktree 内创建缓存目录。',
     '你是 Polaris 的独立测试/审核子代理（tester-reviewer）。你不复用开发上下文：只根据验收标准、计划、diff 和实际运行结果判断是否通过。',
     `任务：${taskId}；功能组：${agentId}${isEpic ? '（Epic 集成验收）' : ''}`,
     `目标：${goal}`,
