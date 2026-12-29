@@ -44,6 +44,46 @@ export function isQuotaError(text) {
   return /quota_exhausted|预扣费额度失败|额度耗尽|额度不足|insufficient_quota|exceeded your current quota|status 403|403 Forbidden|401 Unauthorized|authentication failed|invalid api key/i.test(String(text || ''))
 }
 
+/** 中转站/上游 5xx 或 HTML 错误页（如 "unexpected status 512 ... 订单状态异常"），与 codex 自身逻辑错误区分 */
+export function isProviderError(text) {
+  const s = String(text || '')
+  if (!s) return false
+  if (/订单状态异常/.test(s)) return true
+  if (/unexpected status 5\d\d\b/i.test(s)) return true
+  if (/\b(?:500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|512 Payment Required|520|521|522|523|524)\b/i.test(s)) return true
+  if (/(?:status|HTTP)[^\n]{0,24}\b5\d\d\b[^\n]{0,80}(?:<!doctype html|<html|<title)/i.test(s)) return true
+  return false
+}
+
+/** 从 worker 配置读取工具链路径，注入 codex 子进程环境（Android SDK / JDK / Gradle） */
+export function toolchainEnv(toolchain = {}, baseEnv = process.env) {
+  const out = {}
+  const androidHome = String(toolchain?.androidHome || '').trim()
+  const javaHome = String(toolchain?.javaHome || '').trim()
+  const gradleHome = String(toolchain?.gradleHome || '').trim()
+  if (androidHome) {
+    out.ANDROID_HOME = androidHome
+    out.ANDROID_SDK_ROOT = androidHome
+  }
+  if (javaHome) out.JAVA_HOME = javaHome
+  const prepend = []
+  if (gradleHome) {
+    out.GRADLE_HOME = gradleHome
+    const gradleBin = path.join(gradleHome, 'bin')
+    if (fs.existsSync(gradleBin)) prepend.push(gradleBin)
+  }
+  if (javaHome) {
+    const javaBin = path.join(javaHome, 'bin')
+    if (fs.existsSync(javaBin)) prepend.push(javaBin)
+  }
+  if (prepend.length) {
+    const pathKey = Object.keys(baseEnv || {}).find((k) => k.toLowerCase() === 'path') || 'PATH'
+    const cur = String(baseEnv?.[pathKey] || '')
+    out[pathKey] = [...prepend, cur].filter(Boolean).join(path.delimiter)
+  }
+  return out
+}
+
 export function worktreeCacheEnv(worktree) {
   const wd = path.resolve(String(worktree || ''))
   const suffix = createHash('sha256').update(wd).digest('hex').slice(0, 20)
@@ -52,6 +92,7 @@ export function worktreeCacheEnv(worktree) {
     gradle: path.join(root, 'gradle'),
     npm: path.join(root, 'npm'),
     xdg: path.join(root, 'xdg'),
+    android: path.join(root, 'android'),
     tmp: path.join(root, 'tmp'),
   }
   fs.mkdirSync(root, { recursive: true })
@@ -60,6 +101,7 @@ export function worktreeCacheEnv(worktree) {
     GRADLE_USER_HOME: dirs.gradle,
     npm_config_cache: dirs.npm,
     XDG_CACHE_HOME: dirs.xdg,
+    ANDROID_USER_HOME: dirs.android,
     TMPDIR: dirs.tmp,
     TMP: dirs.tmp,
     TEMP: dirs.tmp,
@@ -67,11 +109,12 @@ export function worktreeCacheEnv(worktree) {
 }
 
 export class CodexRunner {
-  constructor({ bin = 'codex', timeouts = {}, log = console, env = process.env } = {}) {
+  constructor({ bin = 'codex', timeouts = {}, log = console, env = process.env, toolchain = {} } = {}) {
     this.bin = bin
     this.timeouts = { plannerMs: 600000, epicPlannerMs: 900000, devMs: 1800000, testerMs: 1200000, queryMs: 600000, conflictMs: 900000, ...(timeouts || {}) }
     this.log = log
     this.env = env
+    this.toolchain = toolchain || {}
     this.active = new Map() // runId -> { pid, startedAt, profile }
   }
 
@@ -117,7 +160,7 @@ export class CodexRunner {
       args.push('--skip-git-repo-check', '--no-subagents', ...winSandbox, '-s', sandbox, '-C', wd, '--json', '-o', outFile, '-')
     }
     const { cmd, prefix, shell } = resolveCodexCommand(this.bin, this.env)
-    const childEnv = { ...this.env, ...worktreeCacheEnv(wd) }
+    const childEnv = { ...this.env, ...worktreeCacheEnv(wd), ...toolchainEnv(this.toolchain, this.env) }
 
     return new Promise((resolve) => {
       const startedAt = Date.now()
@@ -158,7 +201,9 @@ export class CodexRunner {
           else if (result.timedOut) result.errorKind = 'timeout'
           else if (isQuotaError(text)) result.errorKind = 'quota'
           // 回合已正常 turn.completed 且拿到最终消息时，进程是我们按约定主动 kill 的（exitCode 非 0 属正常），不算失败
-          else if (!result.completed || !result.finalMessage) result.errorKind = 'codex_error'
+          else if (!result.completed || !result.finalMessage) {
+            result.errorKind = isProviderError(text) ? 'provider_error' : 'codex_error'
+          }
         }
         resolve({ ...result, ...extra })
       }
