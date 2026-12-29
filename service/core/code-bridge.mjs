@@ -48,7 +48,7 @@ function emptyState(userId) {
 }
 
 export class CodeBridge {
-  constructor({ config, dataDir, events = null, deliveryStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, log = console } = {}) {
+  constructor({ config, dataDir, events = null, deliveryStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, healthCheck = null, log = console } = {}) {
     this.config = config
     this.dataDir = dataDir
     this.events = events
@@ -57,6 +57,7 @@ export class CodeBridge {
     this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
     this.devices = devices
     this.selfUpdate = selfUpdate
+    this.healthCheck = typeof healthCheck === 'function' ? healthCheck : null
     this.log = log
     this.cache = new Map()
     this.onTaskResult = null
@@ -79,15 +80,24 @@ export class CodeBridge {
     if (this.cache.has(userId)) return this.cache.get(userId)
     const raw = readJson(this._stateFile(userId), null)
     const state = raw && typeof raw === 'object' ? { ...emptyState(userId), ...raw } : emptyState(userId)
-    // 服务重启后残留的 deploying 标记：若 pid 不是当前进程，说明部署已成功切到新 release —— 收尾并安排唤醒主会话
+    // 服务重启后残留的 deploying 标记：若 pid 不是当前进程，按 expectedCommit 校验后收尾并安排通知
     if (state.deploying && state.deploying.pid && state.deploying.pid !== process.pid) {
-      const cur = state.commands?.[state.deploying.commandId]
-      if (cur) { cur.status = 'deployed'; cur.updatedAt = nowIso() }
-      state._deployBootNotify = { commandId: state.deploying.commandId || null, at: nowIso() }
+      const deploying = state.deploying
+      const cur = state.commands?.[deploying.commandId]
+      const commit = this._manifestCommit()
+      const health = this._healthStatus()
+      const healthCommit = this._extractHealthCommit(health)
+      const ok = !!deploying.expectedCommit && !!commit && commit === deploying.expectedCommit
+        && health?.ok === true && !!healthCommit && healthCommit === deploying.expectedCommit
+      if (cur) {
+        cur.status = ok ? 'deployed' : 'failed'
+        cur.error = ok ? null : `deploy commit mismatch: expected ${deploying.expectedCommit || '(missing)'}, manifest ${commit || '(missing)'}, health ${healthCommit || '(missing)'}`
+        cur.updatedAt = nowIso()
+      }
+      state._deployBootNotify = { commandId: deploying.commandId || null, expectedCommit: deploying.expectedCommit || null, commit, healthCommit, ok, error: cur?.error || null, at: nowIso() }
       state.deploying = null
-      const mc = this._manifestCommit()
-      if (mc) state.deployedCommit = mc
-      try { writeJson(this._stateFile(userId), state) } catch {}
+      if (ok) state.deployedCommit = commit
+      writeJson(this._stateFile(userId), state)
     }
     this.cache.set(userId, state)
     return state
@@ -107,6 +117,17 @@ export class CodeBridge {
     } catch { return null }
   }
 
+  _extractHealthCommit(health) {
+    const commit = health?.body?.commit || health?.commit
+    return typeof commit === 'string' && commit.trim() ? commit.trim() : null
+  }
+
+  _healthStatus() {
+    if (!this.healthCheck) return null
+    const health = this.healthCheck()
+    return health && typeof health === 'object' ? health : null
+  }
+
   /** 服务启动后调用：补发“上线完成”唤醒（部署重启会中断 _triggerDeploy 的 await） */
   notifyBootDeploy() {
     let dirs = []
@@ -114,12 +135,14 @@ export class CodeBridge {
     for (const userId of dirs) {
       const state = this._load(userId)
       if (!state._deployBootNotify) continue
-      const commit = state.deployedCommit || this._manifestCommit()
+      const { commit, healthCommit, ok, error, expectedCommit } = state._deployBootNotify
       delete state._deployBootNotify
       this._save(userId)
-      this._emit(userId, 'code.deploy', { status: 'ok', commit, at: nowIso() })
-      if (this.config?.code?.wakeMain !== false) {
+      this._emit(userId, 'code.deploy', { status: ok ? 'ok' : 'failed', commit, healthCommit, expectedCommit, error, at: nowIso() })
+      if (ok && this.config?.code?.wakeMain !== false) {
         this._wakeMain(userId, `【代码上线完成】云端已部署最新 main（commit：${commit || '未知'}），服务已通过健康检查。用你的人设/口吻告诉主人已上线。`)
+      } else if (!ok && this.config?.code?.wakeMain !== false) {
+        this._wakeMain(userId, `【代码上线失败】${error || 'deploy commit mismatch'}。用你的人设/口吻告诉主人失败原因。`)
       }
     }
   }
@@ -243,7 +266,7 @@ export class CodeBridge {
       actions: pcActions,
       wantsDeploy,
       note: String(note || '').slice(0, 500),
-      status: 'sent',
+      status: 'pending',
       ok: null,
       error: null,
       data: null,
@@ -254,22 +277,14 @@ export class CodeBridge {
     this._save(userId)
     let sent = false
     if (pcActions.length) {
-      const res = this._send(userId, 'code.command', {
-        commandId,
-        taskId: command.taskId,
-        epicId: command.epicId,
-        agentId: command.agentId,
-        actions: pcActions,
-        note: command.note,
-      })
-      sent = res.sent
-      command.sent = sent
+      sent = this._dispatchCommand(userId, command)
     }
     // 只要求 deploy（没有 merge/push）：直接由云端触发上线
     if (wantsDeploy && !pcActions.length) {
-      command.status = 'deploying'
+      command.status = 'failed'
+      command.error = '缺少成功 push 的 expectedCommit'
       this._save(userId)
-      this._triggerDeploy(userId, { commandId, taskId: command.taskId })
+      this._emit(userId, 'code.command', { command: this._commandSummary(command) })
     }
     this._emit(userId, 'code.command', { command: this._commandSummary(command) })
     return { commandId, sent, actions: list, deployQueued: wantsDeploy, pcOnline: this.online(userId) }
@@ -338,7 +353,30 @@ export class CodeBridge {
   onDeviceHello(userId, deviceId, caps = []) {
     if (!Array.isArray(caps) || !caps.includes(CODE_CAP)) return
     this.flushOutbox(userId)
+    for (const command of Object.values(this._load(userId).commands || {})) {
+      if (['pending', 'sent'].includes(command.status) && command.actions?.length) this._dispatchCommand(userId, command)
+    }
     this._send(userId, 'code.snapshot.request', {}, { queue: false })
+  }
+
+  _dispatchCommand(userId, command) {
+    const device = this._codeDevice(userId)
+    if (!device?.ws) return false
+    const msg = { v: 1, id: newId('code'), type: 'code.command', ts: Date.now(), payload: {
+      commandId: command.commandId, taskId: command.taskId, epicId: command.epicId,
+      agentId: command.agentId, actions: command.actions, note: command.note,
+    } }
+    try {
+      device.ws.send(JSON.stringify(msg))
+      command.sent = true
+      command.lastSentAt = nowIso()
+      this._save(userId)
+      return true
+    } catch {
+      command.sent = false
+      this._save(userId)
+      return false
+    }
   }
 
   handleDeviceMessage({ userId, deviceId, msg } = {}) {
@@ -493,22 +531,34 @@ export class CodeBridge {
   _applyCommandResult(userId, payload = {}) {
     const state = this._load(userId)
     const id = payload.commandId
-    if (!id) return
-    const cmd = state.commands[id] || { commandId: id, actions: payload.actions || [], wantsDeploy: false, createdAt: nowIso() }
-    cmd.ok = payload.ok !== false
+    const cmd = id && state.commands[id]
+    if (!cmd || !['pending', 'sent'].includes(cmd.status)) return
+    const data = payload.data && typeof payload.data === 'object' ? payload.data : null
+    const results = Array.isArray(data?.actions) ? data.actions : null
+    const pushResult = results?.find((x) => x?.action === 'push')
+    const expectedCommit = pushResult?.ok === true && typeof pushResult.commit === 'string' && pushResult.commit.trim() ? pushResult.commit.trim() : null
+    const actionsOk = Array.isArray(results) && results.length === cmd.actions.length
+      && cmd.actions.every((action, index) => results[index]?.action === action && results[index]?.ok === true)
+    cmd.ok = payload.ok === true
     cmd.error = payload.error ? String(payload.error).slice(0, 1000) : null
-    cmd.data = payload.data || null
+    cmd.data = data
     cmd.status = cmd.ok ? 'ok' : 'failed'
     cmd.updatedAt = nowIso()
     state.commands[id] = cmd
     this._save(userId)
     this._emit(userId, 'code.command', { command: this._commandSummary(cmd) })
-    const pushedOk = cmd.ok && (cmd.actions || []).includes('push')
+    const pushedOk = cmd.ok && actionsOk && (cmd.actions || []).includes('push') && pushResult?.ok === true && !!expectedCommit
     if (pushedOk && cmd.wantsDeploy) {
       cmd.status = 'deploying'
+      cmd.expectedCommit = expectedCommit
       this._save(userId)
-      this._triggerDeploy(userId, { commandId: id, taskId: cmd.taskId })
+      this._triggerDeploy(userId, { commandId: id, taskId: cmd.taskId, expectedCommit })
       return
+    }
+    if (cmd.wantsDeploy && !pushedOk) {
+      cmd.status = 'failed'
+      if (!cmd.error) cmd.error = 'push 未成功或缺少 expectedCommit，未触发部署'
+      this._save(userId)
     }
     if (this.config?.code?.wakeMain !== false) {
       const actionLabels = { interrupt: '打断', cancel: '取消', merge: '合并', push: '推送' }
@@ -543,10 +593,11 @@ export class CodeBridge {
 
   /* ---------------- 上线（云端执行） ---------------- */
 
-  async _triggerDeploy(userId, { commandId = null, taskId = null } = {}) {
+  async _triggerDeploy(userId, { commandId = null, taskId = null, expectedCommit = null } = {}) {
     const state = this._load(userId)
     if (state.deploying) return
-    state.deploying = { startedAt: nowIso(), commandId, taskId, pid: process.pid }
+    if (!expectedCommit) throw new Error('缺少成功 push 的 expectedCommit')
+    state.deploying = { startedAt: nowIso(), commandId, taskId, expectedCommit, pid: process.pid }
     this._save(userId)
     this._emit(userId, 'code.deploy', { status: 'deploying', at: nowIso() })
     try {
@@ -558,7 +609,14 @@ export class CodeBridge {
         by: userId,
       })
       if (res?.ok === false) throw new Error(res?.error || '部署失败')
-      state.deployedCommit = res?.commit || res?.release || state.deployedCommit
+      if (!res?.commit || res.commit !== expectedCommit) throw new Error(`self-update commit 不匹配：expected ${expectedCommit}，actual ${res?.commit || '(missing)'}`)
+      const health = res?.health
+      if (health?.ok !== true) throw new Error('部署 health 检查失败')
+      const healthCommit = this._extractHealthCommit(health)
+      if (!healthCommit || healthCommit !== expectedCommit) throw new Error(`部署 health commit 不匹配：expected ${expectedCommit}，actual ${healthCommit || '(missing)'}`)
+      const manifestCommit = this._manifestCommit()
+      if (!manifestCommit || manifestCommit !== expectedCommit) throw new Error(`部署 manifest commit 不匹配：expected ${expectedCommit}，actual ${manifestCommit || '(missing)'}`)
+      state.deployedCommit = manifestCommit
       state.deploying = null
       if (commandId && state.commands[commandId]) {
         state.commands[commandId].status = 'deployed'
@@ -661,6 +719,6 @@ export class CodeBridge {
   }
 
   _commandSummary(cmd) {
-    return { commandId: cmd.commandId, taskId: cmd.taskId || null, epicId: cmd.epicId || null, agentId: cmd.agentId || null, actions: cmd.actions || [], wantsDeploy: !!cmd.wantsDeploy, status: cmd.status, ok: cmd.ok, error: cmd.error || null, data: cmd.data || null, createdAt: cmd.createdAt, updatedAt: cmd.updatedAt }
+    return { commandId: cmd.commandId, taskId: cmd.taskId || null, epicId: cmd.epicId || null, agentId: cmd.agentId || null, actions: cmd.actions || [], wantsDeploy: !!cmd.wantsDeploy, expectedCommit: cmd.expectedCommit || null, status: cmd.status, ok: cmd.ok, error: cmd.error || null, data: cmd.data || null, createdAt: cmd.createdAt, updatedAt: cmd.updatedAt }
   }
 }

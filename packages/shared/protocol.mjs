@@ -12,6 +12,35 @@ export const PROTOCOL_VERSION = 1
 
 export const CODE_CAP = 'code.v1'
 
+export const CODE_MESSAGE_TYPES = Object.freeze([
+  'code.task.request',
+  'code.task.event',
+  'code.task.result',
+  'code.task.question',
+  'code.answer',
+  'code.command',
+  'code.command.result',
+  'code.snapshot.request',
+  'code.snapshot',
+  'code.heartbeat',
+  'code.heartbeat.ack',
+])
+
+export const CODE_COMMAND_ACTIONS = Object.freeze([
+  'interrupt',
+  'cancel',
+  'merge',
+  'push',
+  'deploy',
+])
+
+export const CODE_PC_COMMAND_ACTIONS = Object.freeze([
+  'interrupt',
+  'cancel',
+  'merge',
+  'push',
+])
+
 export const WS_PATHS = Object.freeze({
   client: '/ws/client',
   device: '/ws/device',
