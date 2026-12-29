@@ -1,5 +1,7 @@
 node_modules/
 data/
+!packages/tianquan/android/app/src/main/java/dev/polaris/tianquan/data/
+!packages/tianquan/android/app/src/main/java/dev/polaris/tianquan/data/**
 logs/
 releases/
 dist/
