@@ -89,9 +89,9 @@ try {
   check('摘要写入会话 meta 且 rotate Agent 会话', meta.handoff === '交接摘要：用户喜欢猫，明天要买猫粮' && meta.compactedSeq === comp.compactedUpto && meta.agentSessionId === null, JSON.stringify({ handoff: meta.handoff, compactedSeq: meta.compactedSeq }))
   check('压缩后上下文快照 pendingCompact', comp.context?.pendingCompact === true && contextStore.read('u1', 'default')?.pendingCompact === true)
   const compAgain = await conv.compactSession('u1', 'default')
-  const appendCompactPair = (suffix) => {
-    sessions.append('u1', 'default', { type: 'user', role: 'user', text: `压缩测试用户 ${suffix}` })
-    sessions.append('u1', 'default', { type: 'assistant', role: 'assistant', text: `压缩测试助手 ${suffix}` })
+  const appendCompactPair = (suffix, sessionId = 'default', userId = 'u1') => {
+    sessions.append(userId, sessionId, { type: 'user', role: 'user', text: `压缩测试用户 ${suffix}` })
+    sessions.append(userId, sessionId, { type: 'assistant', role: 'assistant', text: `压缩测试助手 ${suffix}` })
   }
   const compactCalls = () => calls.filter((call) => String(call.system || '').includes('对话压缩助手'))
 
@@ -142,7 +142,7 @@ try {
   console.warn = (...args) => { compactWarning = args.join(' ') }
   let emptyComp
   try { emptyComp = await conv.compactSession('u1', 'default') } finally { console.warn = originalWarn }
-  check('连续空摘要失败并记录诊断字段', emptyComp.ok === false && compactCalls().length === 4 && /stop_reason=end_turn/.test(compactWarning) && /content_types=text/.test(compactWarning) && /output_tokens=13/.test(compactWarning), compactWarning)
+  check('连续空摘要失败并记录诊断字段', emptyComp.ok === false && emptyComp.error === '模型没有返回摘要' && compactCalls().length === 4 && /userId=u1/.test(compactWarning) && /sessionId=default/.test(compactWarning) && /stop_reason=end_turn/.test(compactWarning) && /content_types=text/.test(compactWarning) && /output_tokens=13/.test(compactWarning), compactWarning)
 
   appendCompactPair('dedupe')
   calls.length = 0
@@ -153,6 +153,34 @@ try {
   const [dedupeOne, dedupeTwo] = await Promise.all([compactP1, compactP2])
   compactDelay = 0
   check('同一会话并发压缩复用 Promise 且模型只调用一次', compactP1 === compactP2 && dedupeOne.ok === true && dedupeTwo.ok === true && compactCalls().length === 1, JSON.stringify({ samePromise: compactP1 === compactP2, calls: compactCalls().length }))
+
+  appendCompactPair('default-session-isolation')
+  appendCompactPair('other-session', 'other')
+  calls.length = 0
+  compactDelay = 20
+  compactResponses = [
+    { text: '默认会话摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 5 } },
+    { text: '独立会话摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 6 } },
+  ]
+  const defaultSessionPromise = conv.compactSession('u1', 'default')
+  const otherSessionPromise = conv.compactSession('u1', 'other')
+  const [defaultSessionResult, otherSessionResult] = await Promise.all([defaultSessionPromise, otherSessionPromise])
+  compactDelay = 0
+  check('不同会话并发压缩互不共享结果', defaultSessionPromise !== otherSessionPromise && defaultSessionResult.ok && otherSessionResult.ok && compactCalls().length === 2, JSON.stringify({ calls: compactCalls().length, samePromise: defaultSessionPromise === otherSessionPromise }))
+
+  appendCompactPair('first-user-isolation', 'shared-name', 'u1')
+  appendCompactPair('second-user-isolation', 'shared-name', 'u2')
+  calls.length = 0
+  compactDelay = 20
+  compactResponses = [
+    { text: '用户一摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 5 } },
+    { text: '用户二摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 6 } },
+  ]
+  const firstUserPromise = conv.compactSession('u1', 'shared-name')
+  const secondUserPromise = conv.compactSession('u2', 'shared-name')
+  const [firstUserResult, secondUserResult] = await Promise.all([firstUserPromise, secondUserPromise])
+  compactDelay = 0
+  check('不同用户同名会话并发压缩互不共享结果', firstUserPromise !== secondUserPromise && firstUserResult.ok && secondUserResult.ok && compactCalls().length === 2, JSON.stringify({ calls: compactCalls().length, samePromise: firstUserPromise === secondUserPromise }))
 
   appendCompactPair('truncate')
   compactResponses = [{ text: 'x'.repeat(20001), raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 20 } }]
