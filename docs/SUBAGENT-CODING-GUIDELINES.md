@@ -43,3 +43,10 @@
 - 哪里没做适配（只兼容一种 provider/协议/平台）；
 - 哪里只对特殊情况做了考虑（单 case 补丁）。
 发现问题优先给出通用方案并修复；修不完的写进审计报告。
+
+## 5. 本机测试环境（天玑 PC）
+
+- 每个 worktree 会自动挂载主仓库的 `node_modules`（Windows junction，不占额外空间）；冒烟脚本在 worktree 根目录直接跑 `node scripts/smoke-*.mjs`。
+- Android 工具链环境变量已随天玑进程注入（`ANDROID_HOME` / `ANDROID_SDK_ROOT` 指向 `E:\bagu\env\android-sdk`，`JAVA_HOME` 指向 `E:\bagu\env\jdk-21`），`gradle` 也在 PATH 里。
+- 构建 APK：在 `packages/tianquan/android` 下执行 `gradle assembleDebug --console=plain`（不要用 `gradlew`，避免联网下载 wrapper 分发包）；产物在 `app/build/outputs/apk/debug/app-debug.apk`。
+- 排障需要看云端服务日志/会话数据时，可以用 `ssh polaris-cloud` 只读访问 `/opt/polaris/logs`、`/opt/polaris/src`、`/opt/polaris/data`；代码改动仍在本地仓库提交。

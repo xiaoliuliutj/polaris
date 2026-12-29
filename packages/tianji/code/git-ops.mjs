@@ -83,6 +83,14 @@ export class GitOps {
 
   _ensureWorktreesDir() { fs.mkdirSync(this.worktreesDir, { recursive: true }) }
 
+  /** 新 worktree 直接复用主仓库已装好的 node_modules（Windows junction / 其它平台 symlink），避免每个组重复安装依赖 */
+  linkSharedNodeModules(dir) {
+    const src = path.join(this.repoDir, 'node_modules')
+    const dst = path.join(dir, 'node_modules')
+    if (!fs.existsSync(src) || fs.existsSync(dst)) return
+    fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')
+  }
+
   pruneWorktrees() { try { this.git(['worktree', 'prune'], { allowFail: true }) } catch {} }
 
   groupPaths(agentId) {
@@ -105,11 +113,12 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir, branch } = this.groupPaths(agentId)
-    if (this.worktreeExists(dir)) return { dir, branch }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir, branch } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     if (this.branchExists(branch)) this.git(['worktree', 'add', dir, branch])
     else this.git(['worktree', 'add', '-b', branch, dir, base])
+    this.linkSharedNodeModules(dir)
     return { dir, branch }
   }
 
@@ -118,10 +127,11 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir } = this.testerPaths(agentId)
-    if (this.worktreeExists(dir)) return { dir }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     this.git(['worktree', 'add', '--detach', dir, 'origin/main'])
+    this.linkSharedNodeModules(dir)
     return { dir }
   }
 
@@ -129,6 +139,7 @@ export class GitOps {
     this.git(['reset', '--hard', 'HEAD'], { cwd: dir, allowFail: true })
     this.git(['clean', '-fd'], { cwd: dir, allowFail: true })
     this.git(['checkout', '--detach', '--force', commit], { cwd: dir })
+    this.linkSharedNodeModules(dir)
     return this.headSha(dir)
   }
 
@@ -137,11 +148,12 @@ export class GitOps {
     this.ensureRepo()
     this._ensureWorktreesDir()
     const { dir, branch } = this.epicPaths(epicId)
-    if (this.worktreeExists(dir)) return { dir, branch }
+    if (this.worktreeExists(dir)) { this.linkSharedNodeModules(dir); return { dir, branch } }
     this.pruneWorktrees()
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
     if (this.branchExists(branch)) this.git(['worktree', 'add', dir, branch])
     else this.git(['worktree', 'add', '-b', branch, dir, base])
+    this.linkSharedNodeModules(dir)
     return { dir, branch }
   }
 
