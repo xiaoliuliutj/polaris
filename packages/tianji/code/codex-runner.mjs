@@ -109,12 +109,13 @@ export function worktreeCacheEnv(worktree) {
 }
 
 export class CodexRunner {
-  constructor({ bin = 'codex', timeouts = {}, log = console, env = process.env, toolchain = {} } = {}) {
+  constructor({ bin = 'codex', timeouts = {}, log = console, env = process.env, toolchain = {}, model = {} } = {}) {
     this.bin = bin
     this.timeouts = { plannerMs: 600000, epicPlannerMs: 900000, devMs: 1800000, testerMs: 1200000, queryMs: 600000, conflictMs: 900000, ...(timeouts || {}) }
     this.log = log
     this.env = env
     this.toolchain = toolchain || {}
+    this.model = model || {}
     this.active = new Map() // runId -> { pid, startedAt, profile }
   }
 
@@ -153,7 +154,9 @@ export class CodexRunner {
     // 启用 codex 自带的 experimental_windows_sandbox 后 read-only / workspace-write 才能正常跑命令（实测：只读禁写、可写模式可写）。
     // 这里仍保持各 profile 的沙箱模式，不使用 danger-full-access。
     const winSandbox = process.platform === 'win32' ? ['--enable', 'experimental_windows_sandbox'] : []
-    const args = ['exec']
+    const modelId = typeof this.model.model === 'string' && this.model.model.trim() ? this.model.model.trim() : null
+    const reasoningEffort = typeof this.model.reasoningEffort === 'string' && this.model.reasoningEffort.trim() ? this.model.reasoningEffort.trim() : 'high'
+    const args = ['exec', ...(modelId ? ['-m', modelId] : []), '--effort', reasoningEffort]
     if (threadId) {
       args.push('resume', '--all', '--skip-git-repo-check', '--json', '-o', outFile, ...winSandbox, String(threadId), '-')
     } else {

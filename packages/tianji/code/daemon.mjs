@@ -59,7 +59,10 @@ export function loadWorkerConfig({ env = process.env } = {}) {
     watchdogMs: Number(raw.watchdogMs) > 0 ? Number(raw.watchdogMs) : 60000,
     providerRetryAttempts: Number(raw.providerRetryAttempts) > 0 ? Number(raw.providerRetryAttempts) : 2,
     providerRetryDelayMs: raw.providerRetryDelayMs !== undefined && Number(raw.providerRetryDelayMs) >= 0 && Number.isFinite(Number(raw.providerRetryDelayMs)) ? Number(raw.providerRetryDelayMs) : 3000,
-    model: raw.model || {},
+    model: (() => {
+      const model = raw.model && typeof raw.model === 'object' ? raw.model : {}
+      return { ...model, reasoningEffort: typeof model.reasoningEffort === 'string' && model.reasoningEffort.trim() ? model.reasoningEffort : 'high' }
+    })(),
     manager: { idleMs: Number(raw.manager?.idleMs) > 0 ? Number(raw.manager.idleMs) : 1800000 },
     computerUse: { idleMs: Number(raw.computerUse?.idleMs) > 0 ? Number(raw.computerUse.idleMs) : 1800000, maxTurns: Number(raw.computerUse?.maxTurns) || 30, timeoutMs: Number(raw.computerUse?.timeoutMs) || 600000 },
     agentIdleMs: Number(raw.agentIdleMs) > 0 ? Number(raw.agentIdleMs) : 3 * 3600 * 1000,
@@ -76,7 +79,7 @@ export class CodeDaemon {
     this.log = log
     this.store = new CodeStore(config.stateDir)
     this.git = new GitOps({ repoDir: config.repoDir, worktreesDir: config.worktreesDir, log })
-    this.runner = new CodexRunner({ bin: config.codex?.bin || 'codex', timeouts: config.codex?.timeouts || {}, log, toolchain: config.toolchain || {} })
+    this.runner = new CodexRunner({ bin: config.codex?.bin || 'codex', timeouts: config.codex?.timeouts || {}, log, toolchain: config.toolchain || {}, model: config.model || {} })
     this.manager = new ManagerAgent({ config, log })
     this.computerUse = new ComputerUseAgent({ config, log })
     this.maxCodex = Math.max(1, Number(config.maxCodex) || 3)

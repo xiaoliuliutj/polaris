@@ -51,7 +51,7 @@ fs.writeFileSync(cfgFile, JSON.stringify({
   codex: { bin: FAKE_CODEX, timeouts: { plannerMs: 15000, epicPlannerMs: 15000, devMs: 8000, testerMs: 15000, queryMs: 15000, conflictMs: 15000 } },
   toolchain: { androidHome: fakeAndroid, javaHome: fakeJdk, gradleHome: fakeGradle },
   providerRetryDelayMs: 20,
-  model: {},
+  model: { model: 'relay-verified-model-smoke' },
   checks: { nodeCheck: false, extraCommands: [] },
 }))
 const config = loadWorkerConfig({ env: { POLARIS_CODE_CONFIG: cfgFile } })
@@ -112,6 +112,7 @@ try {
   const cacheB = path.join(tmp, 'cache-b')
   fs.mkdirSync(cacheA); fs.mkdirSync(cacheB)
   const envRunner = new CodexRunner({ bin: envScript, env: { ...process.env, POLARIS_ENV_RECORD: envRecord }, timeouts: { devMs: 5000 } })
+  check('loadWorkerConfig 保留模型并默认 high 推理强度', config.model?.model === 'relay-verified-model-smoke' && config.model?.reasoningEffort === 'high', JSON.stringify(config.model))
   await envRunner.runTurn({ profile: 'dev', worktree: cacheA, prompt: 'env smoke', timeoutMs: 5000 })
   const childEnv = JSON.parse(fs.readFileSync(envRecord, 'utf8'))
   const envNames = ['GRADLE_USER_HOME', 'npm_config_cache', 'XDG_CACHE_HOME', 'TMPDIR', 'TMP', 'TEMP']
@@ -134,6 +135,25 @@ try {
   const toolPathParts = String(toolEnv[toolPathKey] || '').split(path.delimiter)
   check('Codex 子进程收到 Android/JDK/Gradle 工具链环境变量', toolEnv.ANDROID_HOME === fakeAndroid && toolEnv.ANDROID_SDK_ROOT === fakeAndroid && toolEnv.JAVA_HOME === fakeJdk && toolEnv.GRADLE_HOME === fakeGradle, JSON.stringify({ ANDROID_HOME: toolEnv.ANDROID_HOME, JAVA_HOME: toolEnv.JAVA_HOME, GRADLE_HOME: toolEnv.GRADLE_HOME }))
   check('PATH 前置 gradle/bin 与 jdk/bin（仍然保留原有 PATH）', toolPathParts[0] === path.join(fakeGradle, 'bin') && toolPathParts[1] === path.join(fakeJdk, 'bin') && toolPathParts.length > 2, JSON.stringify(toolPathParts.slice(0, 4)))
+
+  const invocationScript = path.join(tmp, 'record-codex-invocation.mjs')
+  const invocationRecord = path.join(tmp, 'codex-invocation.json')
+  fs.writeFileSync(invocationScript, "import fs from 'node:fs'; fs.writeFileSync(process.env.POLARIS_INVOCATION_RECORD, JSON.stringify({ argv: process.argv.slice(2), env: process.env })); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ok'}})); console.log(JSON.stringify({type:'turn.completed'}));\n")
+  const configuredRunner = new CodexRunner({ bin: invocationScript, model: config.model, env: { ...process.env, POLARIS_INVOCATION_RECORD: invocationRecord }, timeouts: { devMs: 5000 } })
+  await configuredRunner.runTurn({ profile: 'dev', worktree: cacheA, prompt: 'model args new', timeoutMs: 5000 })
+  const newInvocation = JSON.parse(fs.readFileSync(invocationRecord, 'utf8'))
+  await configuredRunner.runTurn({ profile: 'dev', worktree: cacheA, prompt: 'model args resume', threadId: 'thread-smoke', timeoutMs: 5000 })
+  const resumeInvocation = JSON.parse(fs.readFileSync(invocationRecord, 'utf8'))
+  const hasModelAndEffort = (record, effort = 'high') => record.argv.includes('exec') && record.argv.includes('-m') && record.argv.includes('relay-verified-model-smoke') && record.argv.includes('--effort') && record.argv.includes(effort)
+  check('新建和续接回合传递配置模型与默认 high 推理强度', hasModelAndEffort(newInvocation) && hasModelAndEffort(resumeInvocation) && resumeInvocation.argv.includes('resume') && resumeInvocation.argv.includes('thread-smoke'))
+  const customEffortRunner = new CodexRunner({ bin: invocationScript, model: { model: 'relay-verified-model-smoke', reasoningEffort: 'low' }, env: { ...process.env, POLARIS_INVOCATION_RECORD: invocationRecord }, timeouts: { devMs: 5000 } })
+  await customEffortRunner.runTurn({ profile: 'planner', worktree: cacheA, prompt: 'custom effort', threadId: 'thread-low', timeoutMs: 5000 })
+  const customInvocation = JSON.parse(fs.readFileSync(invocationRecord, 'utf8'))
+  check('自定义 reasoningEffort 同时作用于续接回合', hasModelAndEffort(customInvocation, 'low') && customInvocation.argv.includes('thread-low'))
+  const defaultModelRunner = new CodexRunner({ bin: invocationScript, model: {}, env: { ...process.env, POLARIS_INVOCATION_RECORD: invocationRecord }, timeouts: { devMs: 5000 } })
+  await defaultModelRunner.runTurn({ profile: 'query', worktree: cacheA, prompt: 'default model', timeoutMs: 5000 })
+  const defaultInvocation = JSON.parse(fs.readFileSync(invocationRecord, 'utf8'))
+  check('未配置模型时不传 -m 但保留 high', defaultInvocation.argv.includes('--effort') && defaultInvocation.argv.includes('high') && !defaultInvocation.argv.includes('-m') && !defaultInvocation.argv.includes('relay-verified-model-smoke'))
 
   const cacheErrorOps = new GitOps({ repoDir: repo, worktreesDir: path.join(tmp, 'error-wt') })
   cacheErrorOps.statusPorcelain = () => '?? .gradle/corrupt.lock'
