@@ -99,16 +99,21 @@ export class GitOps {
 
   ensureLocalExclude(dir) {
     const gitDir = this.git(['rev-parse', '--git-dir'], { cwd: dir }).stdout
-    const absolutePath = path.join(path.resolve(dir, gitDir), 'info', 'exclude')
-    fs.mkdirSync(path.dirname(absolutePath), { recursive: true })
-    const existing = fs.existsSync(absolutePath) ? fs.readFileSync(absolutePath, 'utf8') : ''
-    const lines = existing.split(/\r?\n/)
-    const missing = LOCAL_EXCLUDE_RULES.filter((rule) => !lines.includes(rule))
-    if (missing.length) {
-      const prefix = existing && !existing.endsWith('\n') ? '\n' : ''
-      fs.appendFileSync(absolutePath, `${prefix}# Polaris worker local build and cache files\n${missing.join('\n')}\n`, 'utf8')
+    const excludePaths = [
+      path.join(path.resolve(dir, gitDir), 'info', 'exclude'),
+      path.resolve(dir, this.git(['rev-parse', '--git-path', 'info/exclude'], { cwd: dir }).stdout),
+    ]
+    for (const absolutePath of new Set(excludePaths)) {
+      fs.mkdirSync(path.dirname(absolutePath), { recursive: true })
+      const existing = fs.existsSync(absolutePath) ? fs.readFileSync(absolutePath, 'utf8') : ''
+      const lines = existing.split(/\r?\n/)
+      const missing = LOCAL_EXCLUDE_RULES.filter((rule) => !lines.includes(rule))
+      if (missing.length) {
+        const prefix = existing && !existing.endsWith('\n') ? '\n' : ''
+        fs.appendFileSync(absolutePath, `${prefix}# Polaris worker local build and cache files\n${missing.join('\n')}\n`, 'utf8')
+      }
     }
-    return absolutePath
+    return excludePaths[0]
   }
 
   pruneWorktrees() { try { this.git(['worktree', 'prune'], { allowFail: true }) } catch {} }

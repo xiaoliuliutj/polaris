@@ -203,6 +203,17 @@ try {
   const epicDir = path.join(tmp, 'wt', '_epic', 'ct_epic1')
   const epicExclude = fs.readFileSync(excludeFile(epicDir), 'utf8')
   check('Epic worktree info/exclude 含通用缓存规则', cacheRules.every((rule) => epicExclude.split(/\r?\n/).includes(rule)))
+  const epicExcludeBeforeReuse = epicExclude
+  daemon.git.ensureEpicWorktree('ct_epic1')
+  const epicExcludeAfterReuse = fs.readFileSync(excludeFile(epicDir), 'utf8')
+  check('Epic worktree info/exclude 复用幂等', epicExcludeAfterReuse === epicExcludeBeforeReuse)
+  const cacheProbe = path.join(epicDir, '.gradle', 'smoke-lock')
+  fs.mkdirSync(path.dirname(cacheProbe), { recursive: true })
+  fs.writeFileSync(cacheProbe, 'cache\n')
+  let ignoredCache = false
+  try { git(['check-ignore', '-q', '--no-index', '.gradle/smoke-lock'], epicDir); ignoredCache = true } catch {}
+  check('代表性构建缓存路径被 git check-ignore 命中', ignoredCache)
+  fs.rmSync(path.join(epicDir, '.gradle'), { recursive: true, force: true })
   const iaIdx = epicLog.findIndex((x) => /work\/group-a/.test(x))
   const ibIdx = epicLog.findIndex((x) => /work\/group-b/.test(x))
   check('子任务依赖顺序（t1 先于 t2：group-a 先合入）', iaIdx >= 0 && ibIdx >= 0 && ibIdx < iaIdx, JSON.stringify(epicLog))
