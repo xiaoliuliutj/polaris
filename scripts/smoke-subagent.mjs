@@ -217,7 +217,9 @@ try {
   check('系统取消记录服务停止原因', systemCancelled.status === 'cancelled' && systemCancelled.cancellation?.source === 'system' && /部署重启/.test(systemCancelled.cancellation?.reason || '') && systemCancelled.outcome?.reason?.code === 'SYSTEM_CANCELLED', JSON.stringify(systemCancelled))
 
   // 6.5 Codex CLI 执行体（假 codex 脚本冒烟）
-  const fakeCodex = path.join(tmp, 'fake-codex.cjs')
+  // Run the fake CLI through Node itself so the same fixture works on Windows,
+  // where a .cjs file with a shebang is not a directly spawnable executable.
+  const fakeCodex = path.join(repo, 'exec')
   fs.writeFileSync(fakeCodex, `#!/usr/bin/env node
 const fs = require('node:fs')
 const path = require('node:path')
@@ -242,9 +244,10 @@ process.stdin.on('end', () => {
   process.exit(0)
 })
 `)
-  fs.chmodSync(fakeCodex, 0o755)
+  execFileSync('git', ['-C', repo, 'add', 'exec'])
+  execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@local', 'commit', '-q', '-m', 'add fake codex fixture'])
   const mkCodex = (extraEnv = {}) => new SubagentService({
-    config: { subagent: { executor: 'codex', codexBin: fakeCodex, timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false } },
+    config: { subagent: { executor: 'codex', codexBin: process.execPath, timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false } },
     dataDir,
     env: { ...env, ...extraEnv },
     logger: { error() {} },
@@ -274,7 +277,7 @@ process.stdin.on('end', () => {
   try { await xService.dispatch('u1', { goal: 'x', workdir: repo, profile: 'nope', waitSeconds: 0 }) } catch (err) { unknownProfileErr = String(err?.message || err) }
   check('未知子代理档位报错', /未知子代理档位/.test(unknownProfileErr), unknownProfileErr)
   const pService = new SubagentService({
-    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false, profiles: { alt: { executor: 'codex', codexBin: fakeCodex } } } },
+    config: { subagent: { executor: 'api', baseUrl, model: 'fake-gpt', apiKeyEnv: 'SUBAGENT_TEST_KEY', timeoutMs: 30000, autoReview: false, autoMerge: false, notify: false, profiles: { alt: { executor: 'codex', codexBin: process.execPath } } } },
     dataDir,
     env,
     logger: { error() {} },
@@ -290,9 +293,8 @@ process.stdin.on('end', () => {
   const xcd = await xc.dispatch('u1', { goal: 'codex 取消测试', workdir: repo, waitSeconds: 0 })
   await new Promise((r) => setTimeout(r, 100))
   const xcc = xc.cancel('u1', xcd.taskId)
-  await new Promise((r) => setTimeout(r, 300))
-  const xcs = xc.status('u1', xcd.taskId)
-  check('codex 任务可取消', xcc.status === 'cancelled' && xcs.status === 'cancelled', JSON.stringify({ cc: xcc.status, cs: xcs.status }))
+  const xcs = await waitTerminal(xc, 'u1', xcd.taskId)
+  check('codex 任务可取消', xcc.status === 'cancelled' && xcs === 'cancelled', JSON.stringify({ cc: xcc.status, cs: xcs }))
 
   // 8. 自动验收 + 验收通过自动合并 + 完成通知
   const mkRepo = (name) => {
