@@ -44,10 +44,12 @@ const fakeConversation = {
   runTurn(input) { wakes.push(input); return Promise.resolve({ ok: true }) },
 }
 const selfUpdateCalls = []
+let manifestCommit = 'abc1234'
+let selfUpdateCommit = 'abc1234'
 const selfUpdate = {
   async requestUpdate(req) {
     selfUpdateCalls.push(req)
-    return { ok: true, current: 'rel_test', commit: 'abc1234' }
+    return { ok: true, current: 'rel_test', commit: selfUpdateCommit }
   },
 }
 const sessionStore = { getCurrentId: () => 'default' }
@@ -62,6 +64,7 @@ const cb = new CodeBridge({
   selfUpdate,
   log: { error: (...a) => console.error('[cb]', ...a) },
 })
+cb._manifestCommit = () => manifestCommit
 
 // 1) 离线派单 → outbox → 设备上线补发
 const r1 = cb.requestTask(userId, { kind: 'change', requirement: '把首页标题改成 北极星', context: '上下文X' })
@@ -103,12 +106,53 @@ const c1 = cb.command(userId, { taskId: r1.taskId, actions: ['merge', 'push', 'd
 const cmdMsg = sentToPc.find((m) => m.type === 'code.command' && m.payload.commandId === c1.commandId)
 check('command 只下发 merge/push 给 PC（deploy 云端执行）', cmdMsg && JSON.stringify(cmdMsg.payload.actions) === JSON.stringify(['merge', 'push']))
 check('deploy 未提前触发', selfUpdateCalls.length === 0)
-cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: c1.commandId, ok: true, data: { commit: 'deadbeef', actions: [{ action: 'merge', ok: true }, { action: 'push', ok: true }] } } } })
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: c1.commandId, ok: true, data: { commit: 'abc1234', actions: [{ action: 'merge', ok: true }, { action: 'push', ok: true, commit: 'abc1234' }] } } } })
 await new Promise((r) => setTimeout(r, 20))
 check('push 成功后云端触发 self.update mode=git', selfUpdateCalls.length === 1 && selfUpdateCalls[0].mode === 'git' && selfUpdateCalls[0].ref === 'main', JSON.stringify(selfUpdateCalls))
 check('上线完成唤醒主会话', wakes.some((w) => /代码上线完成/.test(w.text) && /abc1234/.test(w.text)))
 const st = cb.status(userId)
 check('deployedCommit 更新', st.deployedCommit === 'abc1234')
+const deployCalls = selfUpdateCalls.length
+const wakeAfterDeploy = wakes.length
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: c1.commandId, ok: true, data: { commit: 'abc1234', actions: [{ action: 'merge', ok: true }, { action: 'push', ok: true, commit: 'abc1234' }] } } } })
+check('重复回执不重复部署或唤醒', selfUpdateCalls.length === deployCalls && wakes.length === wakeAfterDeploy)
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: 'cc_unknown', ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'unknown' }] } } } })
+check('未知回执不创建命令', !cb._load(userId).commands.cc_unknown && selfUpdateCalls.length === deployCalls)
+
+// 离线命令保留，hello 后按原 commandId 重投
+fakeDevice.online = false
+const offline = cb.command(userId, { taskId: r1.taskId, actions: ['interrupt'] })
+check('离线命令保留 pending', offline.sent === false && cb._load(userId).commands[offline.commandId]?.status === 'pending')
+fakeDevice.online = true
+const beforeOfflineResend = sentToPc.length
+cb.onDeviceHello(userId, 'dev_1', ['echo', CODE_CAP])
+const resent = sentToPc.slice(beforeOfflineResend).find((m) => m.type === 'code.command' && m.payload.commandId === offline.commandId)
+check('hello 重投使用原 commandId', !!resent && resent.payload.commandId === offline.commandId)
+
+// push 失败、旧 commit 均不能上线
+const pushFail = cb.command(userId, { taskId: r1.taskId, actions: ['merge', 'push', 'deploy'] })
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: pushFail.commandId, ok: true, data: { actions: [{ action: 'merge', ok: false, error: 'merge rejected' }, { action: 'push', ok: true, commit: 'newcommit' }] } } } })
+check('push 失败不部署', cb._load(userId).commands[pushFail.commandId]?.status === 'failed' && selfUpdateCalls.length === deployCalls)
+manifestCommit = 'f12f5d8'
+selfUpdateCommit = 'f12f5d8'
+const stale = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: stale.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('旧 commit 部署误报为失败', cb._load(userId).commands[stale.commandId]?.status === 'failed' && !emitted.some((e) => e.type === 'code.deploy' && e.data?.status === 'ok' && e.data?.commit === 'f12f5d8'))
+manifestCommit = 'newcommit'
+selfUpdateCommit = 'newcommit'
+const fresh = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: fresh.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('成功 commit 才部署完成', cb._load(userId).commands[fresh.commandId]?.status === 'deployed' && cb.status(userId).deployedCommit === 'newcommit')
+const bootState = cb._load(userId)
+bootState.commands.cc_boot = { commandId: 'cc_boot', status: 'deploying', expectedCommit: 'newcommit', createdAt: new Date().toISOString() }
+bootState.deploying = { commandId: 'cc_boot', expectedCommit: 'newcommit', pid: process.pid + 1, startedAt: new Date().toISOString() }
+cb._save(userId)
+const cbBoot = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, log: { error: (...a) => console.error('[cb-boot]', ...a) } })
+cbBoot._manifestCommit = () => 'oldcommit'
+cbBoot.notifyBootDeploy()
+check('重启收尾旧 manifest 恢复失败', cbBoot._load(userId).commands.cc_boot?.status === 'failed')
 
 // 5) 打断
 const r2 = cb.requestTask(userId, { kind: 'change', requirement: '第二个需求' })
@@ -127,7 +171,7 @@ check('heartbeat.ack 回发 deployedCommit', sentToPc.some((m) => m.type === 'co
 // 只 deploy 指令
 const c3 = cb.command(userId, { actions: ['deploy'] })
 await new Promise((r) => setTimeout(r, 20))
-check('仅 deploy 指令直接触发云端部署', c3.deployQueued === true && selfUpdateCalls.length === 2)
+check('仅 deploy 指令不触发上线', c3.deployQueued === true && selfUpdateCalls.length === 3 && cb._load(userId).commands[c3.commandId]?.status === 'failed')
 
 // 未知动作
 let bad = false

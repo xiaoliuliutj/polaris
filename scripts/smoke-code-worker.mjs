@@ -100,6 +100,12 @@ try {
   send('code.command', { commandId: 'cc_p1', taskId: 'ct_single1', actions: ['push'] })
   const cp1 = await waitFor(() => findMsg('code.command.result', (p) => p.commandId === 'cc_p1'), 20000, 'push result')
   check('push 指令推送到 origin/main', cp1.payload.ok === true && git(['rev-parse', 'main'], origin) === git(['rev-parse', 'main']), JSON.stringify(cp1.payload).slice(0, 200))
+  const commandResultCount = sent.filter((m) => m.type === 'code.command.result' && m.payload.commandId === 'cc_p1').length
+  send('code.command', { commandId: 'cc_p1', taskId: 'ct_single1', actions: ['push'] })
+  check('重复 commandId 回放缓存结果且不重复执行', sent.filter((m) => m.type === 'code.command.result' && m.payload.commandId === 'cc_p1').length === commandResultCount + 1 && daemon.store.getCommandResult('cc_p1')?.data?.actions?.[0]?.action === 'push')
+  send('code.command', { actions: ['push'] })
+  check('缺少 commandId 返回失败回执', sent.some((m) => m.type === 'code.command.result' && m.payload.commandId === null && m.payload.ok === false))
+  check('command.result 使用 code.v1 信封', sent.filter((m) => m.type === 'code.command.result').every((m) => m.v === 1 && m.payload?.commandId !== undefined))
 
   // ── S2 打断 ─────────────────────────────────────────────────────────────
   send('code.task.request', { taskId: 'ct_slow1', kind: 'change', requirement: 'SLOW_TASK 慢任务', source: 'manual' })

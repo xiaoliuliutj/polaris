@@ -1193,6 +1193,8 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ### 2026-12-29 PC 代码端与多子代理（docs/PC-CODE-WORKER-DESIGN.md）
 
 - **云端代码控制面**：`service/core/code-bridge.mjs` + `/ws/device` 的 `code.*` 消息（`code.task.request/command/answer/snapshot/task.event/task.result/task.question/command.result/heartbeat`）；主会话工具 `pc.code_task / pc.code_command / pc.code_answer / pc.code_status` 与路由提示词（`config.code.enabled=true` 时启用，隐藏旧 `subagent.*`；云端不再手改源码，`self.write` 隐藏、`self.update` 仅 git 模式、云端本地 local-exec 停用）。
+- **命令可靠投递与幂等**：PC 命令记录保存在 CodeBridge 的 `state.commands`，使用稳定 `commandId` 和 `code.v1` 信封；离线或重连时对 pending 命令重投，收到终态回执后停止。CodeDaemon 按动作顺序执行，并在 `data-pc/meta.json.commands` 中持久化完整 `command.result`，重复 commandId 回放缓存结果。
+- **上线判定**：只有整体成功且逐动作 push 成功、存在 expectedCommit 的命令才触发部署；self-update 返回 commit、当前 manifest.gitCommit 都必须与 expectedCommit 完全相等。缺失或不一致会进入 failed 路径，服务重启收尾 deploying 状态也执行同样校验。
 - **auto-evolve**：开关 `workspace/auto-evolve-config.json`（默认关；owner 工具 `auto_evolve` action=on/off/status，立即生效）；`code.enabled` 时 autopilot 经 CodeBridge 派 `source=auto-evolve` 任务，续派/冷却/自检闸门/额度停机沿用；到 ready 需主人明确指令合并/推送/上线。
 - **版本可追溯**：`core/build-release.mjs` manifest 写 `gitCommit/gitDirty`；`/health`、`/api/version` 返回 `commit/builtAt`；`self-update` 记录 commit。
 - **主会话 warm session**：`service/core/agent-session.mjs` + `agent-sdk.mjs` 常驻会话（`agent.warmSession.enabled`，空闲 TTL / 配置变化重建；DeepSeek 实测冷启 1.9s → 热 0.62s）。
