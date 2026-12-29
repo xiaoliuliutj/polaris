@@ -46,10 +46,16 @@ try {
   const contextStore = new ContextStore(tmp)
   const calls = []
   let forceSilent = false
+  let compactResponses = []
+  let compactDelay = 0
   const stubModel = {
     id: 'stub',
-    async complete({ system, messages }) {
-      calls.push({ system, messages })
+    async complete({ system, messages, maxTokens }) {
+      calls.push({ system, messages, maxTokens })
+      if (String(system).includes('对话压缩助手')) {
+        if (compactDelay) await new Promise((resolve) => setTimeout(resolve, compactDelay))
+        if (compactResponses.length) return compactResponses.shift()
+      }
       if (String(system).includes('对话压缩助手')) return { text: '交接摘要：用户喜欢猫，明天要买猫粮', toolCalls: [], usage: { input: 120, output: 20 } }
       if (forceSilent) return { text: '[SILENT]', toolCalls: [], usage: { input: 50, output: 5 } }
       return { text: '好的', toolCalls: [], usage: { input: 300, output: 25 } }
@@ -57,7 +63,7 @@ try {
   }
   const config = {
     agent: { engine: 'custom', maxToolCalls: 10, maxHistoryMessages: 20, maxContextChars: 20000, turnTimeoutMs: 5000, modelTimeoutMs: 5000, requireApprovalTools: [] },
-    model: { provider: 'mock', baseUrl: '', model: 'mock-echo', apiKeyEnv: 'POLARIS_MODEL_KEY', stream: false, contextWindow: 200000 },
+    model: { provider: 'mock', baseUrl: '', model: 'mock-echo', apiKeyEnv: 'POLARIS_MODEL_KEY', maxTokens: 2048, stream: false, contextWindow: 200000 },
   }
   const conv = new ConversationService({
     config,
@@ -83,6 +89,12 @@ try {
   check('摘要写入会话 meta 且 rotate Agent 会话', meta.handoff === '交接摘要：用户喜欢猫，明天要买猫粮' && meta.compactedSeq === comp.compactedUpto && meta.agentSessionId === null, JSON.stringify({ handoff: meta.handoff, compactedSeq: meta.compactedSeq }))
   check('压缩后上下文快照 pendingCompact', comp.context?.pendingCompact === true && contextStore.read('u1', 'default')?.pendingCompact === true)
   const compAgain = await conv.compactSession('u1', 'default')
+  const appendCompactPair = (suffix) => {
+    sessions.append('u1', 'default', { type: 'user', role: 'user', text: `压缩测试用户 ${suffix}` })
+    sessions.append('u1', 'default', { type: 'assistant', role: 'assistant', text: `压缩测试助手 ${suffix}` })
+  }
+  const compactCalls = () => calls.filter((call) => String(call.system || '').includes('对话压缩助手'))
+
   check('没有新消息再压缩明确报错', compAgain.ok === false && /没有可压缩/.test(compAgain.error))
 
   calls.length = 0
@@ -111,6 +123,41 @@ try {
   check('压缩换挡后记忆快照刷新（新记忆进入 system prompt）', comp2.ok === true && t4.ok === true && sys4.includes('MEM_SNAP_TEST'))
 
   // ---- 内部回合（device-event）静默：不写消息流、不返回 message（App 不会弹 [SILENT] 通知）----
+  calls.length = 0
+  appendCompactPair('retry')
+  compactResponses = [
+    { text: '', raw: { stop_reason: 'max_tokens', content: [{ type: 'thinking' }] }, usage: { output: 7 } },
+    { text: '重试摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 9 } },
+  ]
+  const retryComp = await conv.compactSession('u1', 'default')
+  check('空摘要只重试一次且压缩预算为 8192', retryComp.ok === true && compactCalls().length === 2 && compactCalls().every((call) => call.maxTokens === 8192), JSON.stringify(compactCalls().map((call) => call.maxTokens)))
+
+  appendCompactPair('empty')
+  compactResponses = [
+    { text: '', raw: { stop_reason: 'tool_use', content: [{ type: 'tool_use' }] }, usage: { output: 11 } },
+    { text: '', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 13 } },
+  ]
+  let compactWarning = ''
+  const originalWarn = console.warn
+  console.warn = (...args) => { compactWarning = args.join(' ') }
+  let emptyComp
+  try { emptyComp = await conv.compactSession('u1', 'default') } finally { console.warn = originalWarn }
+  check('连续空摘要失败并记录诊断字段', emptyComp.ok === false && compactCalls().length === 4 && /stop_reason=end_turn/.test(compactWarning) && /content_types=text/.test(compactWarning) && /output_tokens=13/.test(compactWarning), compactWarning)
+
+  appendCompactPair('dedupe')
+  calls.length = 0
+  compactDelay = 20
+  compactResponses = [{ text: '并发摘要', raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 5 } }]
+  const compactP1 = conv.compactSession('u1', 'default')
+  const compactP2 = conv.compactSession('u1', 'default')
+  const [dedupeOne, dedupeTwo] = await Promise.all([compactP1, compactP2])
+  compactDelay = 0
+  check('同一会话并发压缩复用 Promise 且模型只调用一次', compactP1 === compactP2 && dedupeOne.ok === true && dedupeTwo.ok === true && compactCalls().length === 1, JSON.stringify({ samePromise: compactP1 === compactP2, calls: compactCalls().length }))
+
+  appendCompactPair('truncate')
+  compactResponses = [{ text: 'x'.repeat(20001), raw: { stop_reason: 'end_turn', content: [{ type: 'text' }] }, usage: { output: 20 } }]
+  const truncationComp = await conv.compactSession('u1', 'default')
+  check('摘要截断后长度不超过字符上限', truncationComp.ok === true && sessions.get('u1', 'default').handoff.length === 20000, String(sessions.get('u1', 'default').handoff.length))
   forceSilent = true
   const histBefore = sessions.history('u1', 'default', { limit: 1000 }).length
   const silentRes = await conv.runTurn({ userId: 'u1', sessionId: 'default', text: '【短信监控】测试静默', channel: 'device-event' })
