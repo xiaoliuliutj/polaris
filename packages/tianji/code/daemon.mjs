@@ -20,6 +20,8 @@ import { loadGuidelines, extractJson, validatePlan, validateEpicPlan, buildPlann
 
 const HOT_FILES = ['service/index.mjs', 'package.json', 'package-lock.json', 'docs/ROADMAP.md', 'docs/IMPLEMENTATION.md', 'docs/CODE-MAP.md', 'README.md']
 const FORBIDDEN_PATH = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
+const EPIC_OK = new Set(['done', 'ready', 'merged'])
+const EPIC_ACTIVE = new Set(['triaging', 'planning', 'running', 'verifying', 'waiting_user'])
 
 class CancelledError extends Error {
   constructor(message = '任务已取消') { super(message); this.name = 'CancelledError' }
@@ -48,6 +50,15 @@ export function loadWorkerConfig({ env = process.env } = {}) {
     logDir: raw.logDir || path.join(path.dirname(file), 'logs'),
     maxCodex: Number(raw.maxCodex) > 0 ? Number(raw.maxCodex) : 3,
     codex: { bin: raw.codex?.bin || 'codex', timeouts: raw.codex?.timeouts || {} },
+    toolchain: {
+      androidHome: raw.toolchain?.androidHome || '',
+      javaHome: raw.toolchain?.javaHome || '',
+      gradleHome: raw.toolchain?.gradleHome || '',
+    },
+    epicTimeoutMs: Number(raw.epicTimeoutMs) > 0 ? Number(raw.epicTimeoutMs) : 60 * 60000,
+    watchdogMs: Number(raw.watchdogMs) > 0 ? Number(raw.watchdogMs) : 60000,
+    providerRetryAttempts: Number(raw.providerRetryAttempts) > 0 ? Number(raw.providerRetryAttempts) : 2,
+    providerRetryDelayMs: raw.providerRetryDelayMs !== undefined && Number(raw.providerRetryDelayMs) >= 0 && Number.isFinite(Number(raw.providerRetryDelayMs)) ? Number(raw.providerRetryDelayMs) : 3000,
     model: raw.model || {},
     manager: { idleMs: Number(raw.manager?.idleMs) > 0 ? Number(raw.manager.idleMs) : 1800000 },
     computerUse: { idleMs: Number(raw.computerUse?.idleMs) > 0 ? Number(raw.computerUse.idleMs) : 1800000, maxTurns: Number(raw.computerUse?.maxTurns) || 30, timeoutMs: Number(raw.computerUse?.timeoutMs) || 600000 },
@@ -65,7 +76,7 @@ export class CodeDaemon {
     this.log = log
     this.store = new CodeStore(config.stateDir)
     this.git = new GitOps({ repoDir: config.repoDir, worktreesDir: config.worktreesDir, log })
-    this.runner = new CodexRunner({ bin: config.codex?.bin || 'codex', timeouts: config.codex?.timeouts || {}, log })
+    this.runner = new CodexRunner({ bin: config.codex?.bin || 'codex', timeouts: config.codex?.timeouts || {}, log, toolchain: config.toolchain || {} })
     this.manager = new ManagerAgent({ config, log })
     this.computerUse = new ComputerUseAgent({ config, log })
     this.maxCodex = Math.max(1, Number(config.maxCodex) || 3)
@@ -111,6 +122,7 @@ export class CodeDaemon {
     this.started = true
     this._timers.push(setInterval(() => { try { this.sendHeartbeat() } catch {} }, 30000))
     this._timers.push(setInterval(() => { try { this._archiveIdleAgents() } catch {} }, 10 * 60000))
+    this._timers.push(setInterval(() => { try { this._watchdog() } catch {} }, this.config.watchdogMs || 60000))
     for (const t of this._timers) t.unref?.()
     this._pump()
   }
@@ -319,12 +331,39 @@ export class CodeDaemon {
     return null
   }
 
+  /** Epic 中止时取消其余未完成子任务（排队中的直接发取消结果，运行中的杀 codex 并 abort） */
+  _cancelEpicSiblings(epic, reason, exceptIds = []) {
+    const skip = new Set(exceptIds)
+    for (const sid of epic?.subtaskIds || []) {
+      if (skip.has(sid)) continue
+      const s = this.store.getTask(sid)
+      if (!s) continue
+      if (!['queued', ...EPIC_ACTIVE].includes(s.status)) continue
+      s.cancelled = true
+      s.cancelReason = reason
+      s.updatedAt = nowIso()
+      this.store.saveTask(s)
+      const ctx = this.running.get(s.taskId)
+      if (ctx) {
+        ctx.killedByInterrupt = true
+        try { if (ctx.codexRunKey) this.runner.kill(ctx.codexRunKey) } catch {}
+        try { ctx.abort.abort(new Error(reason)) } catch {}
+        if (ctx.pendingQuestion) { try { ctx.pendingQuestion.resolve('__INTERRUPTED__') } catch {} }
+      } else {
+        this._finalizeCancelled(s)
+      }
+    }
+  }
+
   _startTask(task) {
     const ctx = {
       task,
       abort: new AbortController(),
       killedByInterrupt: false,
+      watchdogTimeout: false,
       codexRunKey: null,
+      currentRun: null,
+      startedAt: Date.now(),
       usage: { turns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
       pendingQuestion: null,
     }
@@ -381,6 +420,15 @@ export class CodeDaemon {
     const errorKind = err?.errorKind || (err instanceof GitError ? 'git' : 'error')
     task.status = 'failed'
     task.updatedAt = nowIso()
+    if (task.epicId && task.epicId === task.taskId) {
+      const epic = this.store.getEpic(task.epicId)
+      if (epic && !EPIC_OK.has(epic.status)) {
+        epic.status = 'failed'
+        epic.error = message
+        epic.updatedAt = nowIso()
+        this.store.saveEpic(epic)
+      }
+    }
     this._emitEvent(task, 'status', { status: 'failed', error: message, errorKind })
     this._sendResult(task, { status: 'failed', summary: `任务失败：${message.slice(0, 300)}`, error: message, errorKind })
   }
@@ -419,31 +467,70 @@ export class CodeDaemon {
     }
   }
 
+  _sleepAbortable(ms, signal) {
+    if (!(ms > 0)) return Promise.resolve()
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve()
+      let timer = null
+      const onAbort = () => { if (timer) clearTimeout(timer); resolve() }
+      timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve() }, ms)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+    })
+  }
+
   async _codexTurn(ctx, task, { profile, worktree, prompt, threadId = null, timeoutMs = null, runKey = null }) {
     if (task.cancelled || ctx.abort.signal.aborted) throw new CancelledError()
     const got = await this._acquireSlot(ctx.abort.signal)
     if (!got) throw new CancelledError()
     try {
-      if (task.cancelled || ctx.abort.signal.aborted) throw new CancelledError()
-      const key = runKey || `${task.taskId}:${profile}:${Date.now()}`
-      ctx.codexRunKey = key
-      const res = await this.runner.runTurn({ profile, worktree, prompt, threadId, signal: ctx.abort.signal, timeoutMs, runKey: key })
-      ctx.usage.turns += 1
-      ctx.usage.inputTokens += Number(res.usage?.input_tokens) || 0
-      ctx.usage.outputTokens += Number(res.usage?.output_tokens) || 0
-      ctx.usage.cachedTokens += Number(res.usage?.cached_input_tokens) || 0
-      task.usage = { ...ctx.usage }
-      this.store.saveTask(task)
-      if (task.cancelled || res.aborted) throw new CancelledError()
-      if (res.errorKind) {
-        const err = new Error(`${profile} codex 失败（${res.errorKind}）：${(res.errorText || res.stderrTail || res.finalMessage || '').slice(0, 600) || `exit=${res.exitCode}`}`)
-        err.errorKind = res.errorKind
-        err.result = res
-        throw err
+      const maxAttempts = Math.max(1, Number(this.config.providerRetryAttempts) || 2)
+      const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : this.runner.timeoutFor(profile)
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (task.cancelled || ctx.abort.signal.aborted) throw new CancelledError()
+        const key = runKey && attempt === 1 ? runKey : `${task.taskId}:${profile}:${attempt}:${Date.now()}`
+        ctx.codexRunKey = key
+        ctx.currentRun = { key, profile, startedAt: Date.now(), timeoutMs: effectiveTimeout }
+        let res
+        try {
+          res = await this.runner.runTurn({ profile, worktree, prompt, threadId, signal: ctx.abort.signal, timeoutMs, runKey: key })
+        } finally {
+          ctx.currentRun = null
+        }
+        ctx.usage.turns += 1
+        ctx.usage.inputTokens += Number(res.usage?.input_tokens) || 0
+        ctx.usage.outputTokens += Number(res.usage?.output_tokens) || 0
+        ctx.usage.cachedTokens += Number(res.usage?.cached_input_tokens) || 0
+        task.usage = { ...ctx.usage }
+        this.store.saveTask(task)
+        if (task.cancelled) throw new CancelledError()
+        if (res.aborted) {
+          if (ctx.watchdogTimeout) {
+            ctx.watchdogTimeout = false
+            const err = new Error(`${profile} codex 被 watchdog 终止（超时或进程丢失）`)
+            err.errorKind = 'timeout'
+            throw err
+          }
+          throw new CancelledError()
+        }
+        if (res.errorKind) {
+          const detail = (res.errorText || res.stderrTail || res.finalMessage || '').replace(/\s+/g, ' ').trim().slice(0, 600) || `exit=${res.exitCode}`
+          const err = new Error(`${profile} codex 失败（${res.errorKind}）：${detail}`)
+          err.errorKind = res.errorKind
+          err.result = res
+          if (res.errorKind === 'provider_error' && attempt < maxAttempts && !task.cancelled && !ctx.abort.signal.aborted) {
+            this._step(task, profile, 'retry', { errorKind: res.errorKind, attempt, message: detail.slice(0, 240) })
+            this.log?.warn?.(`[code-daemon] ${task.taskId} ${profile} 中转站/上游错误，${this.config.providerRetryDelayMs ?? 3000}ms 后重试（${attempt}/${maxAttempts}）：${detail.slice(0, 200)}`)
+            await this._sleepAbortable(Number(this.config.providerRetryDelayMs ?? 3000) * attempt, ctx.abort.signal)
+            continue
+          }
+          throw err
+        }
+        return res
       }
-      return res
+      throw new Error(`${profile} codex 重试次数耗尽`)
     } finally {
       ctx.codexRunKey = null
+      ctx.currentRun = null
       this._releaseSlot()
     }
   }
@@ -707,9 +794,17 @@ export class CodeDaemon {
 
   async _rebaseWithCodexFix({ task, ctx, cwd, upstream, agentId, goal, acceptance, otherDiff = '', threadId }) {
     const runCtx = ctx || this._ephemeralCtx(task)
-    try { this.git.git(['fetch', 'origin', '--prune'], { cwd: this.git.repoDir, allowFail: true }) } catch {}
+    try { this.git.fetch() } catch (err) { this.log?.warn?.(`[code-daemon] fetch 失败（继续用本地 origin/main）：${String(err?.message || err).slice(0, 200)}`) }
+    let stashed = false
+    try {
+      const stash = this.git.stashDirty(cwd, `polaris: auto-stash before rebase ${upstream} (${task.taskId})`)
+      stashed = !!stash.stashed
+      if (stashed) this.log?.warn?.(`[code-daemon] ${task.taskId} 工作区不干净，rebase 前已自动 stash（${String(stash.ref).slice(0, 8)}）`)
+    } catch (err) {
+      throw new GitError(`自动暂存工作区失败：${err?.message || err}`)
+    }
     const first = this.git.git(['rebase', upstream], { cwd, allowFail: true })
-    if (first.ok) return { head: this.git.headSha(cwd), fixed: false }
+    if (first.ok) return { head: this.git.headSha(cwd), fixed: false, stashed }
     let conflicts = this.git._conflictFiles(cwd)
     if (!conflicts.length) {
       this.git.git(['rebase', '--abort'], { cwd, allowFail: true })
@@ -722,7 +817,7 @@ export class CodeDaemon {
       if (res.threadId && agent && agentId && !String(agentId).startsWith('_')) { th = res.threadId; this.store.updateAgent(agentId, { devThreadId: th }) }
       try { this.git.git(['add', '-A'], { cwd }) } catch {}
       const cont = this.git.git(['-c', 'core.editor=true', 'rebase', '--continue'], { cwd, allowFail: true })
-      if (cont.ok) return { head: this.git.headSha(cwd), fixed: true }
+      if (cont.ok) return { head: this.git.headSha(cwd), fixed: true, stashed }
       conflicts = this.git._conflictFiles(cwd)
       if (!conflicts.length) {
         this.git.git(['rebase', '--abort'], { cwd, allowFail: true })
@@ -778,6 +873,7 @@ export class CodeDaemon {
     let checkResult = null
     let commit = null
     let turned = 0
+    let devBase = null
     while (true) {
       if (task.cancelled) throw new CancelledError()
       // 同步基点：普通任务 rebase origin/main；Epic 子任务 rebase epic 分支（已在 epic 分支上）
@@ -794,6 +890,8 @@ export class CodeDaemon {
         taskId: task.taskId, agentId, goal, acceptance, plan, contract: task.contractText || '', decisions: this.store.listDecisions(),
         feedback, rework, isEpic, epicId: epic?.epicId || '', repoDir: this.git.repoDir,
       })
+      const beforeHead = this.git.headSha(wd)
+      devBase = beforeHead
       const res = await this._codexTurn(ctx, task, { profile: 'dev', worktree: wd, prompt: devPrompt, threadId: agentObj?.devThreadId || null })
       turned += 1
       if (res.threadId && agentObj && agentObj.devThreadId !== res.threadId) this.store.updateAgent(agentId, { devThreadId: res.threadId })
@@ -806,17 +904,29 @@ export class CodeDaemon {
       } catch (err) {
         throw new Error(`自动提交失败：${err?.message || err}`)
       }
+      let selfCommitted = false
+      if (!newCommit) {
+        // dev 自己执行了 git commit：commitAll 看到干净工作区返回 null，但 HEAD 已前进，同样算本轮产出
+        const afterHead = this.git.headSha(wd)
+        if (afterHead !== beforeHead) { newCommit = afterHead; selfCommitted = true }
+      }
       if (!newCommit) {
         rework += 1
-        if (rework > 2) throw new Error('dev 多轮没有产生任何改动')
-        feedback = '上一轮没有产生任何文件改动；请实际修改代码完成需求。'
+        if (rework > 2) {
+          const detail = [
+            commit ? `已有提交 ${String(commit).slice(0, 10)}` : '',
+            feedback ? `最近反馈：${String(feedback).replace(/\s+/g, ' ').slice(0, 300)}` : '',
+          ].filter(Boolean).join('；')
+          throw new Error(`dev 多轮没有产生任何改动${detail ? `（${detail}）` : ''}`)
+        }
+        feedback = [feedback, '上一轮没有产生任何文件改动；请实际修改代码完成需求。'].filter(Boolean).join('\n').slice(-2000)
         continue
       }
       commit = newCommit
       task.commit = commit
       task.rework = rework
       this.store.saveTask(task)
-      this._step(task, 'dev', 'done', { commit, rework })
+      this._step(task, 'dev', 'done', { commit, rework, ...(selfCommitted ? { selfCommitted: true } : {}) })
 
       // tester 独立验收
       this._setStatus(task, 'verifying', { phase: 'test' })
@@ -824,7 +934,8 @@ export class CodeDaemon {
       const testDir = this.git.ensureTesterWorktree(agentId).dir
       this.git.checkoutTester(testDir, commit)
       let diff = ''
-      try { diff = this.git.diffText(testDir, `${commit}~1`, commit, 30000) } catch { diff = this.git.showCommit(testDir, commit, 30000) }
+      const baseRef = devBase || `${commit}~1`
+      try { diff = this.git.diffText(testDir, baseRef, commit, 30000) } catch { diff = this.git.showCommit(testDir, commit, 30000) }
       const testerPrompt = buildTesterPrompt({ taskId: task.taskId, agentId, goal, acceptance, plan, diff, devSummary: devSummaryRaw, commit, isEpic })
       const tRes = await this._codexTurn(ctx, task, { profile: 'tester', worktree: testDir, prompt: testerPrompt, threadId: agentObj?.testerThreadId || null })
       if (tRes.threadId && agentObj && agentObj.testerThreadId !== tRes.threadId) this.store.updateAgent(agentId, { testerThreadId: tRes.threadId })
@@ -844,7 +955,7 @@ export class CodeDaemon {
       }
 
       // 程序化门禁
-      checkResult = this._runChecks(wd, commit)
+      checkResult = this._runChecks(wd, commit, devBase || `${commit}~1`)
       if (!checkResult.ok) {
         rework += 1
         task.rework = rework
@@ -861,7 +972,7 @@ export class CodeDaemon {
     return {
       agentId, agentObj, plan, goal, acceptance, commit, branch, wd,
       devSummary, devSummaryRaw, verdict, checkResult,
-      filesChanged: this.git.changedFiles(wd, `${commit}~1`, commit),
+      filesChanged: this.git.changedFiles(wd, devBase || `${commit}~1`, commit),
       tests: [...(verdict.testsRun || []), ...checkResult.checks],
       decisions: [...planDecisions, ...(Array.isArray(devSummary.decisions) ? devSummary.decisions : [])],
       assumptions: Array.isArray(devSummary.assumptions) ? devSummary.assumptions : [],
@@ -869,9 +980,9 @@ export class CodeDaemon {
     }
   }
 
-  _runChecks(wd, commit) {
+  _runChecks(wd, commit, base = `${commit}~1`) {
     const checks = []
-    const files = this.git.changedFiles(wd, `${commit}~1`, commit)
+    const files = this.git.changedFiles(wd, base, commit)
     for (const f of files) {
       if (FORBIDDEN_PATH.test(f)) { checks.push({ name: `forbidden:${f}`, cmd: '', status: 'fail', output: '包含禁止提交的敏感文件' }); continue }
       if (this.config.checks?.nodeCheck !== false && /\.(mjs|cjs|js)$/i.test(f) && !/node_modules\//.test(f)) {
@@ -1084,16 +1195,38 @@ export class CodeDaemon {
     this._step(task, 'epic-tasks', 'created', { subtasks: created.map((s) => ({ taskId: s.taskId, agentId: s.agentId, key: s.epicSubtaskKey })) })
     this._pump()
 
-    // 6) 等待所有子任务结束
+    // 6) 等待所有子任务结束（任一失败/取消立即失败并取消其余子任务；依赖死锁/超时同样中止）
+    const epicTimeoutMs = Number(this.config.epicTimeoutMs) > 0 ? Number(this.config.epicTimeoutMs) : 60 * 60000
+    const epicDeadline = (Number(ctx.startedAt) || Date.now()) + epicTimeoutMs
     for (;;) {
       if (task.cancelled) throw new CancelledError()
       const subs = epic.subtaskIds.map((id) => this.store.getTask(id)).filter(Boolean)
-      const busy = subs.some((s) => ['queued', 'triaging', 'planning', 'running', 'verifying', 'waiting_user'].includes(s.status))
-      if (!busy) break
+      const bad = subs.filter((s) => !EPIC_OK.has(s.status) && !EPIC_ACTIVE.has(s.status) && s.status !== 'queued')
+      if (bad.length) {
+        this._cancelEpicSiblings(epic, `Epic ${epicId} 子任务失败，已取消剩余子任务`, bad.map((s) => s.taskId))
+        throw new Error(`Epic 子任务未成功：${bad.map((s) => `${s.epicSubtaskKey || s.taskId}=${s.status}${(s.resultCard?.error || s.cancelReason) ? `（${String(s.resultCard?.error || s.cancelReason).slice(0, 200)}）` : ''}`).join(', ')}`)
+      }
+      const active = subs.filter((s) => EPIC_ACTIVE.has(s.status))
+      const queued = subs.filter((s) => s.status === 'queued')
+      if (!active.length && !queued.length) break
+      if (queued.length && !active.length) {
+        const startable = queued.some((s) => (s.dependsOnKeys || []).every((k) => {
+          const dep = this._epicSubtaskByKey(epic, k)
+          return !dep || EPIC_OK.has(dep.status)
+        }))
+        if (!startable) {
+          this._cancelEpicSiblings(epic, `Epic ${epicId} 子任务依赖死锁，已取消剩余子任务`)
+          throw new Error(`Epic 子任务依赖死锁：${queued.map((s) => `${s.epicSubtaskKey || s.taskId}(等待 ${(s.dependsOnKeys || []).join(',')})`).join(', ')}`)
+        }
+      }
+      if (Date.now() > epicDeadline) {
+        this._cancelEpicSiblings(epic, `Epic ${epicId} 超时，已取消剩余子任务`)
+        throw new Error(`Epic 超时（超过 ${Math.round(epicTimeoutMs / 60000)} 分钟）：${subs.filter((s) => !EPIC_OK.has(s.status)).map((s) => `${s.epicSubtaskKey || s.taskId}=${s.status}`).join(', ')}`)
+      }
       await new Promise((r) => setTimeout(r, 1500))
     }
     const subs = epic.subtaskIds.map((id) => this.store.getTask(id)).filter(Boolean)
-    const bad = subs.filter((s) => !['done', 'ready', 'merged'].includes(s.status))
+    const bad = subs.filter((s) => !EPIC_OK.has(s.status))
     if (bad.length) throw new Error(`Epic 子任务未成功：${bad.map((s) => `${s.epicSubtaskKey || s.taskId}=${s.status}`).join(', ')}`)
 
     // 7) 集成评审（独立 tester 线程）
@@ -1193,7 +1326,7 @@ export class CodeDaemon {
         decisions: out.decisions, assumptions: out.assumptions, openItems: out.openItems,
       })
       // 合入成功后把组分支同步到新的 epic head，便于下个子任务
-      try { this.git.git(['fetch', 'origin', '--prune'], { cwd: this.git.repoDir, allowFail: true }) } catch {}
+      try { this.git.fetch() } catch (err) { this.log?.warn?.(`[code-daemon] fetch 失败（忽略）：${String(err?.message || err).slice(0, 200)}`) }
     } finally {
       this._releaseLocks(task.taskId)
     }
@@ -1425,6 +1558,41 @@ export class CodeDaemon {
   }
 
   /* ---------------- 定时归档 ---------------- */
+
+  /** 看门狗：回收异常卡死的运行上下文（codex 进程丢失 / 超过硬超时 / 活跃状态无 ctx） */
+  _watchdog() {
+    const now = Date.now()
+    for (const [taskId, ctx] of [...this.running.entries()]) {
+      const task = ctx.task
+      if (!task || task.cancelled) continue
+      const run = ctx.currentRun
+      if (!run) continue
+      const elapsed = now - run.startedAt
+      const active = this.runner.active.has(run.key)
+      const hardLimit = Number(run.timeoutMs) > 0 ? Number(run.timeoutMs) : this.runner.timeoutFor(run.profile)
+      const lost = !active && elapsed > 60000
+      if (!lost && elapsed <= hardLimit + 180000) continue
+      this.log?.warn?.(`[code-daemon] watchdog: 任务 ${taskId} ${run.profile} ${lost ? 'codex 进程丢失' : '超过硬超时'}（已运行 ${Math.round(elapsed / 1000)}s），强制终止`)
+      ctx.watchdogTimeout = true
+      try { this.runner.kill(run.key) } catch {}
+      try { ctx.abort.abort(new Error('watchdog timeout')) } catch {}
+    }
+    // 活跃状态但没有任何运行上下文（Epic 主任务由 _runEpic 自己看截止时间）
+    for (const task of this.store.listTasks()) {
+      if (!['triaging', 'planning', 'running', 'verifying'].includes(task.status)) continue
+      if (task.epicId && task.epicId === task.taskId) continue
+      if (this.running.has(task.taskId)) continue
+      const updated = Date.parse(task.updatedAt || task.startedAt || 0) || 0
+      if (!updated || now - updated < 10 * 60000) continue
+      const message = '任务状态异常：没有运行上下文（watchdog 恢复）'
+      this.log?.warn?.(`[code-daemon] watchdog: 任务 ${task.taskId} 状态 ${task.status} 但无运行上下文，标记失败`)
+      task.status = 'failed'
+      task.updatedAt = nowIso()
+      this.store.saveTask(task)
+      this._emitEvent(task, 'status', { status: 'failed', error: message, errorKind: 'watchdog' })
+      this._sendResult(task, { status: 'failed', summary: `任务失败：${message}`, error: message, errorKind: 'watchdog' })
+    }
+  }
 
   _archiveIdleAgents() {
     const cutoff = Date.now() - (this.config.agentIdleMs || 3 * 3600 * 1000)
