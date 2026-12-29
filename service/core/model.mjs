@@ -54,6 +54,14 @@ function mapFetchError(err) {
   return makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, `模型请求失败：${err.message}`, { retryable: true, cause: err })
 }
 
+function resolveCompleteMaxTokens(config, maxTokens) {
+  if (maxTokens === undefined) return config.model.maxTokens
+  if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+    throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, 'maxTokens must be a positive integer')
+  }
+  return maxTokens
+}
+
 async function readJsonResponse(res) {
   const text = await res.text()
   let body = null
@@ -199,7 +207,7 @@ function createOpenAiAdapter(config) {
   const apiKey = resolveModelKey(config) || ''
   return {
     id: 'openai',
-    async complete({ system, messages, tools, signal }) {
+    async complete({ system, messages, tools, signal, maxTokens }) {
       const t = timeoutSignal(signal, config.model.timeoutMs)
       try {
         const res = await fetch(joinUrl(config.model.baseUrl, '/chat/completions'), {
@@ -216,7 +224,7 @@ function createOpenAiAdapter(config) {
               function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
             })),
             temperature: config.model.temperature,
-            max_tokens: config.model.maxTokens,
+            max_tokens: maxTokens,
           }),
           signal: t.signal,
         })
@@ -344,7 +352,7 @@ function createAnthropicAdapter(config) {
   const apiKey = resolveModelKey(config) || ''
   return {
     id: 'anthropic',
-    async complete({ system, messages, tools, signal }) {
+    async complete({ system, messages, tools, signal, maxTokens }) {
       const t = timeoutSignal(signal, config.model.timeoutMs)
       try {
         const res = await fetch(joinUrl(config.model.baseUrl, '/messages'), {
@@ -363,7 +371,7 @@ function createAnthropicAdapter(config) {
               description: tool.description,
               input_schema: tool.inputSchema,
             })),
-            max_tokens: config.model.maxTokens,
+            max_tokens: maxTokens,
             temperature: config.model.temperature,
           }),
           signal: t.signal,
@@ -479,5 +487,13 @@ export function createModelClient(config) {
   const provider = config.model?.provider || 'mock'
   const create = MODEL_ADAPTERS.get(provider)
   if (!create) throw makeError(ERROR_CODES.MODEL_PROVIDER_ERROR, `不支持的模型 provider：${provider}`)
-  return create(config)
+  const adapter = create(config)
+  const complete = adapter.complete
+  return {
+    ...adapter,
+    async complete(options) {
+      const maxTokens = resolveCompleteMaxTokens(config, options?.maxTokens)
+      return complete({ ...options, maxTokens })
+    },
+  }
 }

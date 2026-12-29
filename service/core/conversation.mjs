@@ -141,7 +141,19 @@ const COMPACT_SYSTEM_PROMPT = `你是对话压缩助手。把给出的对话压�
 - 直接输出摘要正文，不要加标题和客套`
 
 const COMPACT_TRANSCRIPT_MAX_CHARS = 30000
-const COMPACT_SUMMARY_MAX_CHARS = 20000
+
+function compactResponseDiagnostics(result) {
+  const raw = result?.raw || {}
+  const content = Array.isArray(raw.content)
+    ? raw.content
+    : raw.choices?.[0]?.message?.content
+  const contentTypes = Array.isArray(content)
+    ? content.map((block) => block?.type || typeof block).join(',')
+    : typeof content
+  const stopReason = raw.stop_reason ?? raw.choices?.[0]?.finish_reason ?? 'unknown'
+  const outputTokens = result?.usage?.output ?? raw.usage?.output_tokens ?? raw.usage?.completion_tokens ?? 0
+  return { stopReason, contentTypes, outputTokens }
+}
 
 function buildCompactTranscript(rows) {
   const lines = rows.map((m) => `${m.type === 'user' ? '用户' : 'AI'}：${String(m.text || '').trim()}`)
@@ -172,6 +184,7 @@ export class ConversationService {
     this.getUserRole = typeof getUserRole === 'function' ? getUserRole : () => 'user'
     this.scheduleStore = scheduleStore
     this.queues = new Map()
+    this.compactInFlight = new Map()
     this.activeRuns = new Map() // runId -> { controller, userId, sessionId }
   }
 
@@ -390,14 +403,13 @@ export class ConversationService {
   }
 
   compactSession(userId, sessionId = 'default') {
-    const key = `${userId}:${sessionId}`
-    const prev = this.queues.get(key) || Promise.resolve()
-    const current = prev
-      .catch(() => {})
-      .then(() => this._compactSession(userId, sessionId))
-    this.queues.set(key, current)
+    const key = JSON.stringify([userId, sessionId])
+    const inFlight = this.compactInFlight.get(key)
+    if (inFlight) return inFlight
+    const current = this._compactSession(userId, sessionId)
+    this.compactInFlight.set(key, current)
     current.finally(() => {
-      if (this.queues.get(key) === current) this.queues.delete(key)
+      if (this.compactInFlight.get(key) === current) this.compactInFlight.delete(key)
     }).catch(() => {})
     return current
   }
@@ -411,21 +423,34 @@ export class ConversationService {
     const runtime = this._resolveChatRuntime(userId)
     // SDK 引擎的 runtime 没有 client：压缩用统一模型客户端（anthropic 适配器）
     const client = runtime.client || createModelClient(runtime.config || this.config)
+    const compactMaxTokens = Math.max(8192, Number(runtime.config?.model?.maxTokens) || 0)
+    const summaryMaxChars = Math.min(20000, Math.floor(compactMaxTokens * 3))
     let summaryText = ''
+    let lastResult = null
     try {
-      const result = await client.complete({
-        system: COMPACT_SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: buildCompactTranscript(rows) }],
-        tools: [],
-        signal: AbortSignal.timeout(Math.max(5000, Number(this.config.agent.modelTimeoutMs) || 120000)),
-      })
-      summaryText = String(result?.text || '').trim()
+      for (let attempt = 0; attempt < 2; attempt++) {
+        lastResult = await client.complete({
+          system: COMPACT_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: buildCompactTranscript(rows) }],
+          tools: [],
+          signal: AbortSignal.timeout(Math.max(5000, Number(this.config.agent.modelTimeoutMs) || 120000)),
+          maxTokens: compactMaxTokens,
+        })
+        summaryText = String(lastResult?.text || '').trim()
+        if (summaryText) break
+      }
     } catch (err) {
+      const diagnostics = compactResponseDiagnostics(lastResult)
+      console.warn(`[compact] model call failed: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens} error=${err?.message || 'unknown'}`)
       return { ok: false, error: `压缩失败：${err?.message || '模型调用失败'}` }
     }
-    if (!summaryText) return { ok: false, error: '压缩失败：模型没有返回摘要' }
-    if (summaryText.length > COMPACT_SUMMARY_MAX_CHARS) {
-      summaryText = `${summaryText.slice(0, COMPACT_SUMMARY_MAX_CHARS)}…`
+    if (!summaryText) {
+      const diagnostics = compactResponseDiagnostics(lastResult)
+      console.warn(`[compact] empty summary after retry: userId=${userId} sessionId=${sessionId} stop_reason=${diagnostics.stopReason} content_types=${diagnostics.contentTypes} output_tokens=${diagnostics.outputTokens}`)
+      return { ok: false, error: '模型没有返回摘要' }
+    }
+    if (summaryText.length > summaryMaxChars) {
+      summaryText = `${summaryText.slice(0, summaryMaxChars - 1)}…`
     }
     const lastSeq = rows[rows.length - 1].seq
     this.sessions.updateMeta(userId, sessionId, {
