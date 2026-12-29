@@ -1193,6 +1193,8 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 ### 2026-12-29 PC 代码端与多子代理（docs/PC-CODE-WORKER-DESIGN.md）
 
 - **云端代码控制面**：`service/core/code-bridge.mjs` + `/ws/device` 的 `code.*` 消息（`code.task.request/command/answer/snapshot/task.event/task.result/task.question/command.result/heartbeat`）；主会话工具 `pc.code_task / pc.code_command / pc.code_answer / pc.code_status` 与路由提示词（`config.code.enabled=true` 时启用，隐藏旧 `subagent.*`；云端不再手改源码，`self.write` 隐藏、`self.update` 仅 git 模式、云端本地 local-exec 停用）。
+- **命令可靠投递与幂等**：PC 命令记录保存在 CodeBridge 的 `state.commands`，使用稳定 `commandId` 和 `code.v1` 信封；离线或重连时对 pending 命令重投，收到终态回执后停止。CodeDaemon 按动作顺序执行，并在 `data-pc/meta.json.commands` 中持久化完整 `command.result`，重复 commandId 回放缓存结果。
+- **上线判定**：只有整体成功且逐动作 push 成功、存在 expectedCommit 的命令才触发部署；self-update 返回 commit、健康响应 commit 和当前 manifest.gitCommit 都必须与 expectedCommit 完全相等。缺失或不一致会进入 failed 路径，服务重启收尾 deploying 状态也执行 manifest/health 双重校验。
 - **auto-evolve**：开关 `workspace/auto-evolve-config.json`（默认关；owner 工具 `auto_evolve` action=on/off/status，立即生效）；`code.enabled` 时 autopilot 经 CodeBridge 派 `source=auto-evolve` 任务，续派/冷却/自检闸门/额度停机沿用；到 ready 需主人明确指令合并/推送/上线。
 - **版本可追溯**：`core/build-release.mjs` manifest 写 `gitCommit/gitDirty`；`/health`、`/api/version` 返回 `commit/builtAt`；`self-update` 记录 commit。
 - **主会话 warm session**：`service/core/agent-session.mjs` + `agent-sdk.mjs` 常驻会话（`agent.warmSession.enabled`，空闲 TTL / 配置变化重建；DeepSeek 实测冷启 1.9s → 热 0.62s）。
@@ -1201,5 +1203,11 @@ node scripts/import-jarvis.mjs --src "E:/Jarvis/userdata/user_1efb13a1ec" --data
 - **Windows codex 沙箱**：`codex-runner` 在 win32 下 exec/resume 带 `--enable experimental_windows_sandbox`（否则 read-only/workspace-write 会拦截所有 shell 命令）；保持 planner 只读、dev/tester workspace-write，不使用 danger-full-access。
 - **部署重启后的上线通知**：`CodeBridge.notifyBootDeploy()` 在服务启动后补发“上线完成”唤醒（部署重启会中断 `_triggerDeploy` 的 await）。
 - **代码地图**：`scripts/build-code-map.mjs` 聚合 `docs/code-map/*.md` → `docs/CODE-MAP.md`。
-- **测试**：`scripts/smoke-code-bridge.mjs`（27）、`scripts/smoke-code-autoevolve.mjs`（16）、`scripts/smoke-code-worker.mjs`（21，fake codex + 本地 git）。
+- **测试**：`scripts/smoke-code-bridge.mjs`（38）、`scripts/smoke-code-autoevolve.mjs`（16）、`scripts/smoke-code-worker.mjs`（27，fake codex + 本地 git）。
 - **暂缓/不做**：App「代码/任务」页暂缓；TLS/域名/数据备份不做；多会话改造不做。
+
+### Complete overrides and compaction
+
+- `complete({ system, messages, tools, signal, maxTokens })` accepts an optional positive integer `maxTokens`. Omitted values use `config.model.maxTokens`; explicit values have no additional upper limit. OpenAI and Anthropic non streaming requests send the effective value in `max_tokens`; streaming requests retain their existing configuration behavior.
+- Compaction uses `max(8192, runtime.config.model.maxTokens)` for each summary request and limits the summary to `min(20000, floor(compactMaxTokens * 3))` characters. Empty text triggers one retry; a second empty result fails and logs `stop_reason`, content block types, and output tokens.
+- Concurrent `compactSession(userId, sessionId)` calls reuse one in flight Promise per user and session. Android HTTP timeouts are connect 30s and read/write/call 180s; the debug app version is 0.1.35 (versionCode 36).

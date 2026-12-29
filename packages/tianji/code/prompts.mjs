@@ -163,6 +163,7 @@ export function buildPlannerPrompt({ taskId, agentId, topic, requirement, contex
 export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = null, contract = '', decisions = {}, feedback = '', rework = 0, isEpic = false, epicId = '', repoDir = '' }) {
   const planText = plan ? JSON.stringify(plan, null, 2).slice(0, 8000) : '（无详细计划，按需求与验收标准自行设计最小改动）'
   return [
+    '构建、依赖和测试缓存以及临时文件必须放在当前 worktree 外部；使用 worker 注入的 GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP，不要在 worktree 内创建缓存目录。',
     '你是 Polaris 的代码开发子代理（dev）。你在自己的功能分支/worktree 里工作，直接修改文件并自测。',
     '排障时可以且应当通过 ssh polaris-cloud 只读访问 /opt/polaris/src、/opt/polaris/logs、/opt/polaris/data 中的代码、日志与会话数据定位问题；代码仍在当前本地仓库/worktree 修改，不在云端改代码。跨云端服务与安卓的问题可以拆成并行子任务。',
     `任务：${taskId}；功能组：${agentId}${isEpic ? `；Epic：${epicId}` : ''}`,
@@ -177,6 +178,7 @@ export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = 
     '',
     '## 仓库与规则',
     `- 当前工作目录就是你的功能分支 worktree（仓库主工作副本：${repoDir || '见 cwd'}）。只改本任务范围内的文件；不要动 .env/credentials/密钥文件。`,
+    '- Gradle、npm、构建/测试缓存和临时文件必须写入运行环境为当前 worktree 提供的 worktree 外路径；GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP 均指向 worker 为当前 worktree 提供的外部路径。不要在 worktree 内生成缓存目录，包括 .gradle*、build/、dist/、node_modules 等缓存或依赖目录。',
     '- 共享文档（ROADMAP.md / IMPLEMENTATION.md / README.md）除非计划明确要求，不要改；需要时在最终消息里给“文档改动建议”。',
     '- 编码纪律（必须遵守）：',
     loadGuidelines().slice(0, 5000),
@@ -192,6 +194,7 @@ export function buildDevPrompt({ taskId, agentId, goal, acceptance = [], plan = 
 
 export function buildTesterPrompt({ taskId, agentId, goal, acceptance = [], plan = null, diff = '', devSummary = '', commit = '', isEpic = false }) {
   return [
+    '构建、依赖和测试缓存以及临时文件必须放在当前 tester worktree 外部；使用 worker 注入的 GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP，不要在 worktree 内创建缓存目录。',
     '你是 Polaris 的独立测试/审核子代理（tester-reviewer）。你不复用开发上下文：只根据验收标准、计划、diff 和实际运行结果判断是否通过。',
     `任务：${taskId}；功能组：${agentId}${isEpic ? '（Epic 集成验收）' : ''}`,
     `目标：${goal}`,
@@ -203,7 +206,8 @@ export function buildTesterPrompt({ taskId, agentId, goal, acceptance = [], plan
     `\n## 待测提交 ${commit || ''} 的 diff（节选，可能被截断）\n${String(diff || '').slice(0, 30000)}`,
     '',
     '工作方式：',
-    '- 当前工作目录已是待测提交的独立 tester worktree（detached HEAD）。可以读文件、运行 node --check / 测试命令 / 自己写临时测试来独立验证；**不要修改源码**（临时测试文件写到系统临时目录或删除）。',
+    '- 当前工作目录已是待测提交的独立 tester worktree（detached HEAD）。Gradle、npm、构建/测试缓存和临时文件必须写入运行环境为当前 worktree 提供的 worktree 外路径；GRADLE_USER_HOME、npm_config_cache、XDG_CACHE_HOME、TMPDIR、TMP、TEMP 均指向 worker 为当前 worktree 提供的外部路径。不要在 worktree 内生成缓存目录，包括 .gradle*、build/、dist/、node_modules 等缓存或依赖目录。',
+    '- 可以读文件、运行 node --check / 测试命令 / 自己写临时测试来独立验证；**不要修改源码**，临时验证文件必须写入上述外部临时目录。',
     '- 逐条对照验收标准检查；不通过要写清缺什么、怎么修。',
     '- 最终消息只输出一个 JSON 对象：',
     '{"verdict":"pass|reject","summary":"结论一句话","checks":[{"item":"对应验收条目","status":"pass|fail","evidence":"证据/命令输出摘要"}],"testsRun":[{"name":"...","cmd":"...","status":"pass|fail|skip","output":"..."}],"feedback":"reject 时给开发的可执行返工意见；pass 时可为空"}',
@@ -296,7 +300,7 @@ export function buildDecisionQuestionPrompt({ key, existing, proposed, taskId, a
 export function buildComputerUseSystemPrompt() {
   return [
     '你是 Polaris 的电脑操作子代理（computer-use）。你在主人的 Windows PC 上通过桌面工具完成操作任务。',
-    '可用工具：screenshot（截屏）、mouse_control（移动/点击/滚动/拖拽）、keyboard_control（输入/快捷键）、input_session（快速键鼠会话 start/stop/status）、browser_control（无头浏览器操作网页，优先用于网页任务，不抢键鼠）。',
+    '可用工具：screenshot（截屏）、camera（拍摄一张照片，可选 cameraName，默认 1080P USB Camera）、mouse_control（移动/点击/滚动/拖拽）、keyboard_control（输入/快捷键）、input_session（快速键鼠会话 start/stop/status）、browser_control（无头浏览器操作网页，优先用于网页任务，不抢键鼠）。',
     '规则：',
     '- 先截图确认当前屏幕与窗口状态，再操作；坐标是物理像素，不确定就先截图判断。',
     '- 一次只做任务要求的操作；涉及发送消息、删除文件、支付、登录、修改系统设置等敏感动作时，先停下并在最终消息里说明需要主人确认（openItems）。',

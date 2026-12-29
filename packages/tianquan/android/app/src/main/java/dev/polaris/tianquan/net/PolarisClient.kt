@@ -35,6 +35,10 @@ class PolarisClient(private val prefs: AppPrefs) {
     data class ServerEvent(val type: String, val json: JSONObject)
 
     private val http = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -58,6 +58,16 @@ export class CodeStore {
   saveQuestions() { writeJson(path.join(this.dir, 'questions.json'), this.questions) }
   saveMeta() { writeJson(path.join(this.dir, 'meta.json'), this.meta) }
 
+  getCommandResult(commandId) { return this.meta.commands?.[commandId] || null }
+
+  saveCommandResult(commandId, result) {
+    if (!commandId) return result
+    this.meta.commands = this.meta.commands || {}
+    this.meta.commands[commandId] = result
+    this.saveMeta()
+    return result
+  }
+
   saveTask(task) {
     this.tasks.set(task.taskId, task)
     writeJson(path.join(this.dir, 'tasks', `${task.taskId}.json`), task)

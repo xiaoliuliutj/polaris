@@ -12,12 +12,12 @@ import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { screenshot, mouseControl, keyboardControl, inputSession, browserControl } from './desktop.mjs'
+import { screenshot, camera, mouseControl, keyboardControl, inputSession, browserControl } from './desktop.mjs'
 import { adminSetup, adminStatus, adminExec } from './admin.mjs'
 
 export const TIANJI_CAPS = [
   'echo', 'sys.info', 'fs.list', 'fs.read', 'fs.write', 'exec', 'exec.run',
-  'screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control',
+  'screenshot', 'camera', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control',
   'admin.exec', 'admin.setup', 'admin.status',
   // PC 代码 worker 能力（仅当本机配置了代码 worker 时由 index.mjs 追加到 hello.caps）
   'code.v1',
@@ -157,6 +157,7 @@ export function createTools({ workspace, limits }) {
     if (tool === 'fs.write') return writeFile(args)
     if (tool === 'exec.run') return execRun(args)
     if (tool === 'screenshot') return screenshot(args)
+    if (tool === 'camera') return camera(args)
     if (tool === 'mouse_control') return mouseControl(args)
     if (tool === 'keyboard_control') return keyboardControl(args)
     if (tool === 'input_session') return inputSession(args)

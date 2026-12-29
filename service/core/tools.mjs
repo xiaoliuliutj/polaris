@@ -123,6 +123,11 @@ export const DEVICE_TOOLS = Object.freeze([
     sendToUser: { type: 'boolean', description: '是否直接发给用户（默认 true）' },
     fileName: { type: 'string', description: '可选：发送给用户的文件名' },
   }, [], { ownerOnly: true }),
+  deviceTool('camera', '拍摄一张 JPEG 照片并保存；默认发送给主人。仅主人可用。', {
+    cameraName: { type: 'string', description: 'DirectShow 摄像头设备名，默认 1080P USB Camera' },
+    sendToUser: { type: 'boolean', description: '是否发送图片给主人，默认 true' },
+    fileName: { type: 'string', description: '可选图片文件名，自动使用 .jpg 扩展名' },
+  }, [], { ownerOnly: true }),
   deviceTool('mouse_control', '模拟鼠标操作（仅主人）：position 读取当前位置 / move 移动 / click 点击（可双击）/ scroll 滚轮 / drag 拖拽；坐标是物理屏幕像素。操作电脑前先确认目标窗口。', {
     action: { type: 'string', enum: ['position', 'move', 'click', 'scroll', 'drag'], description: '操作类型' },
     x: { type: 'number', description: 'move/click/drag：X 坐标' },
@@ -167,6 +172,7 @@ export const DEVICE_TOOLS = Object.freeze([
 // 这些设备工具需要更长超时（截屏 / 浏览器操作 / 键鼠模拟）
 const DEVICE_TOOL_TIMEOUTS = {
   screenshot: 30000,
+  camera: 60000,
   mouse_control: 30000,
   keyboard_control: 30000,
   input_session: 25000,
@@ -1001,7 +1007,11 @@ export class ToolRegistry {
       if (!buffer.length) return raw
       const { imageBase64, ...rest } = raw
       const send = rest.sendToUser !== false
-      const fileName = withExtension(rest.fileName, '.png') || `${toolName}_${fileStamp()}.png`
+      const extension = rest.mime === 'image/jpeg' ? '.jpg' : '.png'
+      const requestedName = rest.mime === 'image/jpeg' && String(rest.fileName || '').toLowerCase().endsWith('.jpeg')
+        ? `${String(rest.fileName).slice(0, -5)}.jpg`
+        : rest.fileName
+      const fileName = withExtension(requestedName, extension) || `${toolName}_${fileStamp()}${extension}`
       if (!send) {
         const entry = this.files.saveInbound(ctx.userId, { name: fileName, buffer, kind: 'generated_image', mime: rest.mime || 'image/png' })
         return { ...rest, fileId: entry.id, fileName: entry.name, size: entry.size, note: '截图已保存（未发送给用户）；可调用 image_understand(fileId) 查看内容。' }

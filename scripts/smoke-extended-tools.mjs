@@ -2,7 +2,7 @@
  * 批次 3 冒烟（不启动服务）：扩展系统工具
  *   天气 / 日历节日 / 高德 / 笔记 / file_builder（txt·md·docx·xlsx·pdf）/ read_word / unzip_file
  *   / abstract_image + 表情库 / image_understand / video_understand / email 配置
- *   / 天玑桌面设备工具（screenshot·mouse·keyboard·input_session·browser_control）权限与媒体回传
+ *   / 天玑桌面设备工具（screenshot·camera·mouse·keyboard·input_session·browser_control）权限与媒体回传
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -96,6 +96,10 @@ const devices = {
     if (tool === 'screenshot' || tool === 'browser_control') {
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
       return { width: 1, height: 1, sizeBytes: png.length, fileName: 'shot.png', mime: 'image/png', imageBase64: png.toString('base64'), sendToUser: true }
+    }
+    if (tool === 'camera') {
+      const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+      return { width: 1920, height: 1080, fileName: args.fileName || 'camera.jpg', mime: 'image/jpeg', imageBase64: jpg.toString('base64'), sendToUser: args.sendToUser !== false }
     }
     return { ok: true, tool, args }
   },
@@ -283,6 +287,27 @@ try {
   if (unzipDir) walk(path.join(unzipBase, unzipDir))
   const extractedOk = allFiles.includes('a.txt') && allFiles.includes('b.txt')
   check('unzip_file 解压 zip 并统计文件数', /解压成功/.test(unzipRes.data) && /文件数：2 个/.test(unzipRes.data) && !!extractedOk, unzipRes.data)
+  check('camera capability is advertised', TIANJI_CAPS.includes('camera'))
+  const cameraSchema = registry.schemas({ userId: ownerCtx.userId, role: ownerCtx.role }).find((t) => t.name === 'camera')
+  check('camera schema 仅 owner 可见并暴露约定参数', !!cameraSchema && !schemaNames(userCtx).includes('camera')
+    && ['device', 'cameraName', 'sendToUser', 'fileName'].every((key) => cameraSchema.inputSchema.properties[key])
+    && cameraSchema.inputSchema.properties.cameraName.description.includes('1080P USB Camera'))
+  check('普通用户执行 camera 被拒绝', await rejects(() => registry.execute('camera', {}, userCtx), /仅 owner/))
+  const cameraBefore = ownerCtx.media.length
+  const cameraResult = await registry.execute('camera', { device: 'pc-camera-1', cameraName: '1080P USB Camera', fileName: 'front.jpeg' }, ownerCtx)
+  const cameraCall = deviceCalls.findLast((c) => c.tool === 'camera')
+  const cameraFile = files.get('u1', cameraResult.data.fileId)
+  check('camera 经设备路由并转存为 JPEG 图片消息', cameraCall?.options.target === 'pc-camera-1'
+    && cameraCall?.args.cameraName === '1080P USB Camera' && cameraCall?.options.timeoutMs === 60000
+    && cameraResult.data.mime === 'image/jpeg' && cameraResult.data.fileName === 'front.jpg'
+    && /^file_/.test(cameraResult.data.fileId || '') && ownerCtx.media.length === cameraBefore + 1
+    && cameraFile?.mime === 'image/jpeg', JSON.stringify(cameraResult.data))
+  const noSendBefore = ownerCtx.media.length
+  const noSendResult = await registry.execute('camera', { sendToUser: false }, ownerCtx)
+  const noSendFile = files.get('u1', noSendResult.data.fileId)
+  check('camera sendToUser=false 仍保存且不发送', !!noSendFile && noSendFile.mime === 'image/jpeg'
+    && noSendResult.data.fileName.endsWith('.jpg') && ownerCtx.media.length === noSendBefore
+    && /未发送/.test(noSendResult.data.note || ''), JSON.stringify(noSendResult.data))
   const symlinkTarget = path.join(unzipBase, 'symlink-count-check')
   fs.mkdirSync(symlinkTarget, { recursive: true })
   fs.symlinkSync('.', path.join(symlinkTarget, 'self'), 'dir')
@@ -367,17 +392,19 @@ try {
   const cat = listCatalog({ dataDir, tools: registry, userId: 'u1', role: 'owner' })
   const ids = cat.map((t) => t.id)
   check('目录含全部扩展工具', ['weather_query', 'amap', 'cn_calendar', 'festival_query', 'notes.add', 'notes.read', 'notes.task_done',
-    'file_builder', 'read_word', 'unzip_file', 'abstract_image', 'image_understand', 'video_understand', 'email'].every((id) => ids.includes(id)), ids.join(','))
+    'file_builder', 'read_word', 'unzip_file', 'abstract_image', 'image_understand', 'video_understand', 'email', 'camera'].every((id) => ids.includes(id)), ids.join(','))
   check('amap / email 在设置页可配置（configFields 含密钥字段）', cat.find((t) => t.id === 'amap')?.configEditable === true
     && cat.find((t) => t.id === 'amap')?.configFields?.some((f) => f.key === 'key' && f.secret)
     && cat.find((t) => t.id === 'email')?.configFields?.some((f) => f.key === 'password' && f.secret))
+  check('camera 出现在工具目录并标记为主人权限', cat.find((t) => t.id === 'camera')?.access === 'owner'
+    && /摄像头/.test(cat.find((t) => t.id === 'camera')?.summary || ''))
   const amapDetail = getCatalogTool({ dataDir, tools: registry, userId: 'u1', role: 'owner', id: 'amap' })
   check('amap 详情 hasSecrets 不回显密钥值', amapDetail.hasSecrets?.key === true && amapDetail.config?.key === undefined)
   const saved = updateCatalogTool({ dataDir, tools: registry, userId: 'u1', role: 'owner', id: 'amap', body: { config: {}, secrets: { key: 'from-settings' } } })
   check('设置页保存 amap 密钥', saved.hasSecrets?.key === true && readToolSettings(dataDir, 'u1').secrets?.amap?.key === 'from-settings')
 
   // ── 设备工具（天玑桌面）：owner 限定 + 截图回传媒体 ─────────────────────────────
-  check('天玑能力表含桌面工具', ['screenshot', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control'].every((c) => TIANJI_CAPS.includes(c)))
+  check('天玑能力表含桌面工具', ['screenshot', 'camera', 'mouse_control', 'keyboard_control', 'input_session', 'browser_control'].every((c) => TIANJI_CAPS.includes(c)))
   check('键鼠模拟工具仅 owner 可见', schemaNames(ownerCtx).includes('screenshot') && schemaNames(ownerCtx).includes('mouse_control')
     && schemaNames(ownerCtx).includes('browser_control') && !schemaNames(userCtx).includes('screenshot') && !schemaNames(userCtx).includes('mouse_control'))
   check('普通用户执行桌面设备工具被拒绝', await rejects(() => registry.execute('mouse_control', { action: 'position' }, userCtx), /仅 owner/))
