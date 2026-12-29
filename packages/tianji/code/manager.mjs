@@ -220,6 +220,9 @@ function desktopToolDefs() {
       x: opt(z.number()), y: opt(z.number()), width: opt(z.number()), height: opt(z.number()),
       window: opt(z.string()), bringToFront: opt(z.boolean()),
     }, async (args) => withImage(desktop.screenshot({ ...args, sendToUser: false }))),
+    tool('camera', '用摄像头拍摄一张 JPEG 照片（默认设备名：1080P USB Camera）。', {
+      cameraName: opt(z.string()), fileName: opt(z.string()),
+    }, async (args) => withImage(desktop.camera(args))),
     tool('mouse_control', '模拟鼠标：position/move/click/scroll/drag（物理像素坐标）。', {
       action: z.enum(['position', 'move', 'click', 'scroll', 'drag']),
       x: opt(z.number()), y: opt(z.number()), button: opt(z.enum(['left', 'right', 'middle'])),

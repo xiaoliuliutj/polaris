@@ -2,7 +2,7 @@
  * 批次 3 冒烟（不启动服务）：扩展系统工具
  *   天气 / 日历节日 / 高德 / 笔记 / file_builder（txt·md·docx·xlsx·pdf）/ read_word / unzip_file
  *   / abstract_image + 表情库 / image_understand / video_understand / email 配置
- *   / 天玑桌面设备工具（screenshot·mouse·keyboard·input_session·browser_control）权限与媒体回传
+ *   / 天玑桌面设备工具（screenshot·camera·mouse·keyboard·input_session·browser_control）权限与媒体回传
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -392,10 +392,12 @@ try {
   const cat = listCatalog({ dataDir, tools: registry, userId: 'u1', role: 'owner' })
   const ids = cat.map((t) => t.id)
   check('目录含全部扩展工具', ['weather_query', 'amap', 'cn_calendar', 'festival_query', 'notes.add', 'notes.read', 'notes.task_done',
-    'file_builder', 'read_word', 'unzip_file', 'abstract_image', 'image_understand', 'video_understand', 'email'].every((id) => ids.includes(id)), ids.join(','))
+    'file_builder', 'read_word', 'unzip_file', 'abstract_image', 'image_understand', 'video_understand', 'email', 'camera'].every((id) => ids.includes(id)), ids.join(','))
   check('amap / email 在设置页可配置（configFields 含密钥字段）', cat.find((t) => t.id === 'amap')?.configEditable === true
     && cat.find((t) => t.id === 'amap')?.configFields?.some((f) => f.key === 'key' && f.secret)
     && cat.find((t) => t.id === 'email')?.configFields?.some((f) => f.key === 'password' && f.secret))
+  check('camera 出现在工具目录并标记为主人权限', cat.find((t) => t.id === 'camera')?.access === 'owner'
+    && /摄像头/.test(cat.find((t) => t.id === 'camera')?.summary || ''))
   const amapDetail = getCatalogTool({ dataDir, tools: registry, userId: 'u1', role: 'owner', id: 'amap' })
   check('amap 详情 hasSecrets 不回显密钥值', amapDetail.hasSecrets?.key === true && amapDetail.config?.key === undefined)
   const saved = updateCatalogTool({ dataDir, tools: registry, userId: 'u1', role: 'owner', id: 'amap', body: { config: {}, secrets: { key: 'from-settings' } } })

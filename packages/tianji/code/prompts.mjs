@@ -296,7 +296,7 @@ export function buildDecisionQuestionPrompt({ key, existing, proposed, taskId, a
 export function buildComputerUseSystemPrompt() {
   return [
     '你是 Polaris 的电脑操作子代理（computer-use）。你在主人的 Windows PC 上通过桌面工具完成操作任务。',
-    '可用工具：screenshot（截屏）、mouse_control（移动/点击/滚动/拖拽）、keyboard_control（输入/快捷键）、input_session（快速键鼠会话 start/stop/status）、browser_control（无头浏览器操作网页，优先用于网页任务，不抢键鼠）。',
+    '可用工具：screenshot（截屏）、camera（拍摄一张照片，可选 cameraName，默认 1080P USB Camera）、mouse_control（移动/点击/滚动/拖拽）、keyboard_control（输入/快捷键）、input_session（快速键鼠会话 start/stop/status）、browser_control（无头浏览器操作网页，优先用于网页任务，不抢键鼠）。',
     '规则：',
     '- 先截图确认当前屏幕与窗口状态，再操作；坐标是物理像素，不确定就先截图判断。',
     '- 一次只做任务要求的操作；涉及发送消息、删除文件、支付、登录、修改系统设置等敏感动作时，先停下并在最终消息里说明需要主人确认（openItems）。',

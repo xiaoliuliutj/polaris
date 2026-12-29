@@ -199,6 +199,25 @@ function jpegDimensions(buffer) {
   return {}
 }
 
+function cameraCaptureError(cameraName, err) {
+  const detail = String(err?.stderr || err?.message || err || '').trim()
+  const text = detail.toLowerCase()
+  let reason = 'ffmpeg 抓取失败'
+  if (text.includes('no devices found') || text.includes('could not find video device')
+    || text.includes('does not exist') || text.includes('cannot find')) {
+    reason = '摄像头设备不存在或无法访问'
+  } else if (text.includes('busy') || text.includes('in use') || text.includes('already in use')
+    || text.includes('could not start graph') || text.includes('failed to start')) {
+    reason = '摄像头设备可能已被其他程序占用或无法启动'
+  } else if (text.includes('permission') || text.includes('access is denied') || text.includes('not permitted')) {
+    reason = '摄像头权限失败'
+  } else if (['ENOENT', 'EACCES', 'EPERM'].includes(err?.code)
+    && String(err?.syscall || '').toLowerCase().includes('spawn')) {
+    reason = 'ffmpeg 不可用'
+  }
+  return new Error(`摄像头“${cameraName}”${reason}：${detail || '未返回 ffmpeg 诊断信息'}`)
+}
+
 export function camera(args = {}) {
   if (process.platform !== 'win32') throw new Error('camera 仅支持 Windows 天玑 PC 执行器')
   const cameraName = String(args.cameraName || '1080P USB Camera')
@@ -213,8 +232,7 @@ export function camera(args = {}) {
     if (!fs.existsSync(FFMPEG_PATH)) throw new Error(`找不到 ffmpeg：${FFMPEG_PATH}`)
     try { run(true) } catch {
       try { run(false) } catch (err) {
-        const detail = String(err.stderr || err.message || '').trim()
-        throw new Error(`摄像头“${cameraName}”拍摄失败：${detail || 'ffmpeg 未能抓取画面'}`)
+        throw cameraCaptureError(cameraName, err)
       }
     }
     const buffer = fs.readFileSync(out)
@@ -229,9 +247,9 @@ export function camera(args = {}) {
       ...jpegDimensions(buffer),
     }
   } catch (err) {
-    if (err.message.startsWith('找不到 ffmpeg：') || err.message.startsWith('摄像头“')) throw err
-    const detail = String(err.stderr || err.message || err).trim()
-    throw new Error(`摄像头“${cameraName}”拍摄失败：${detail || '未知 ffmpeg 错误'}`)
+    const message = String(err?.message || '')
+    if (message.startsWith('找不到 ffmpeg：') || message.startsWith('摄像头“')) throw err
+    throw cameraCaptureError(cameraName, err)
   } finally {
     fs.rmSync(out, { force: true })
   }
