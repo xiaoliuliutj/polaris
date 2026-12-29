@@ -18,6 +18,8 @@ config/*.secret.json
 
 # Android
 packages/tianquan/android/.gradle/
+.gradle-task-home/
+.kotlin/
 packages/tianquan/android/build/
 packages/tianquan/android/app/build/
 packages/tianquan/android/local.properties

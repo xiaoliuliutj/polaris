@@ -29,17 +29,25 @@ export class ConflictError extends Error {
 
 const FORBIDDEN_FILE = /(^|\/)(\.env(\..*)?|credentials?\.json|id_rsa|id_ed25519|.*\.pem|.*\.key)$/i
 const LOCAL_EXCLUDE_RULES = [
-  'node_modules/', '.gradle*', 'build/', 'dist/', '.cache/', '.npm/',
+  'node_modules/', '.gradle*', '.gradle-task-home/', 'build/', 'dist/', '.cache/', '.npm/',
   '.yarn/cache/', '.pnpm-store/', '.parcel-cache/', '.turbo/', '.vite/',
-  '.next/', 'coverage/', '.pytest_cache/', '__pycache__/', 'tmp/', '.tmp/',
+  '.next/', 'coverage/', '.pytest_cache/', '__pycache__/', 'tmp/', '.tmp/', '.kotlin/',
 ]
 const CACHE_READ_ERROR = /permission denied|access is denied|operation not permitted|permission error|cannot (?:open|read|stat)|could not (?:open|read|stat)|unable to (?:open|read|stat)|failed to (?:open|read|stat)|error (?:reading|opening|stat)|input\/output error|拒绝访问|权限错误|无法(?:读取|打开|访问)|读取失败|打开失败/i
 
+function sleepSync(ms) {
+  if (!(ms > 0)) return
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch {}
+}
+
 export class GitOps {
-  constructor({ repoDir, worktreesDir, log = console } = {}) {
+  constructor({ repoDir, worktreesDir, log = console, networkRetries = 3, retryDelayMs = 1000 } = {}) {
     this.repoDir = path.resolve(String(repoDir || ''))
     this.worktreesDir = path.resolve(String(worktreesDir || path.join(path.dirname(this.repoDir), 'polaris-wt')))
     this.log = log
+    this.networkRetries = Number(networkRetries) > 0 ? Number(networkRetries) : 3
+    const delay = Number(retryDelayMs)
+    this.retryDelayMs = Number.isFinite(delay) && delay >= 0 ? delay : 1000
   }
 
   git(args, { cwd = this.repoDir, allowFail = false, timeout = 180000 } = {}) {
@@ -65,7 +73,31 @@ export class GitOps {
     }
   }
 
-  fetch() { this.ensureRepo(); this.git(['fetch', 'origin', '--prune']) }
+  _isNetworkError(err) {
+    const text = [err?.message, err?.stderr, err?.stdout].filter(Boolean).join('\n')
+    return /ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|timed out|timeout|Recv failure|Send failure|Connection was reset|Connection reset|Failed to connect|Could not resolve host|unable to access|remote end hung up|early EOF|RPC failed|proxy CONNECT|unexpected disconnect|Empty reply|SSL|TLS|HTTP 5\d\d/i.test(text)
+  }
+
+  /** 网络类 git 操作：失败重试；重试时绕过代理（-c http.proxy= -c https.proxy=） */
+  _netGit(args, { cwd = this.repoDir, timeout = 180000, label = 'git' } = {}) {
+    const total = Math.max(1, this.networkRetries || 3)
+    let lastErr = null
+    for (let attempt = 1; attempt <= total; attempt++) {
+      const bypassProxy = attempt > 1
+      const finalArgs = bypassProxy ? ['-c', 'http.proxy=', '-c', 'https.proxy=', ...args] : args
+      try {
+        return this.git(finalArgs, { cwd, timeout })
+      } catch (err) {
+        lastErr = err
+        if (!this._isNetworkError(err) || attempt >= total) throw err
+        this.log?.warn?.(`[git-ops] ${label} 网络失败（第 ${attempt}/${total} 次）${bypassProxy ? '（已绕过代理）' : ''}：${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 240)}`)
+        sleepSync(this.retryDelayMs * attempt)
+      }
+    }
+    throw lastErr
+  }
+
+  fetch() { this.ensureRepo(); return this._netGit(['fetch', 'origin', '--prune'], { label: 'git fetch' }) }
 
   revParse(ref, opts = {}) { return this.git(['rev-parse', ref], opts).stdout }
 
@@ -228,14 +260,27 @@ export class GitOps {
     }
   }
 
-  /** 把功能组分支切到 Epic 分支（要求组空闲且分支与 origin/main 同步） */
+  /** 工作区有未提交改动时自动 stash（含未跟踪文件，保留可恢复），返回 { stashed, ref } */
+  stashDirty(cwd, label = 'polaris-auto-stash') {
+    if (!this.isDirty(cwd)) return { stashed: false, ref: null }
+    const prevRaw = this.revParse('refs/stash', { cwd, allowFail: true })
+    const prev = prevRaw && prevRaw !== 'refs/stash' ? prevRaw : null
+    this.git(['stash', 'push', '--include-untracked', '-m', String(label).slice(0, 200)], { cwd })
+    const refRaw = this.revParse('refs/stash', { cwd, allowFail: true })
+    const ref = refRaw && refRaw !== 'refs/stash' ? refRaw : null
+    if (!ref || ref === prev) return { stashed: false, ref: null }
+    return { stashed: true, ref }
+  }
+
+  /** 把功能组分支切到 Epic 分支（工作区脏时自动 stash；要求组空闲且分支与 origin/main 同步） */
   checkoutEpicBase(agentId, epicBranch) {
     const { dir, branch } = this.groupPaths(agentId)
     if (!this.worktreeExists(dir)) this.ensureGroupWorktree(agentId)
-    if (this.isDirty(dir)) throw new GitError(`功能组 ${agentId} 工作区不干净，不能开始 Epic 子任务`)
+    const stash = this.stashDirty(dir, `polaris: auto-stash before epic ${epicBranch}`)
+    if (stash.stashed) this.log?.warn?.(`[git-ops] 功能组 ${agentId} 工作区不干净，已自动 stash（${String(stash.ref).slice(0, 8)}）`)
     const cur = this.headSha(this.repoDir)
     this.git(['checkout', '-B', branch, epicBranch], { cwd: dir })
-    return { dir, branch, head: this.headSha(dir), prevMain: cur }
+    return { dir, branch, head: this.headSha(dir), prevMain: cur, stashed: stash.stashed, stashRef: stash.ref || null }
   }
 
   /** 自动 commit：返回 commit sha；无改动返回 null；含敏感文件抛错 */
@@ -312,7 +357,7 @@ export class GitOps {
 
   pushMain() {
     this.ensureRepo()
-    this.git(['push', 'origin', 'main'], { cwd: this.repoDir, timeout: 180000 })
+    this._netGit(['push', 'origin', 'main'], { cwd: this.repoDir, timeout: 180000, label: 'git push main' })
     return this.git(['rev-parse', 'HEAD'], { cwd: this.repoDir }).stdout
   }
 
