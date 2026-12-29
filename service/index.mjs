@@ -158,6 +158,7 @@ const codeBridge = new CodeBridge({
   getConversation: () => conversation,
   devices: null,
   selfUpdate,
+  healthCheck: () => ({ ok: true, body: { commit: releaseInfo.commit } }),
 })
 const devices = new DeviceManager({
   locks,

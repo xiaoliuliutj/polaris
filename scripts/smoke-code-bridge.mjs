@@ -47,10 +47,11 @@ const selfUpdateCalls = []
 let manifestCommit = 'abc1234'
 let selfUpdateCommit = 'abc1234'
 let healthCommit = 'abc1234'
+let healthOk = true
 const selfUpdate = {
   async requestUpdate(req) {
     selfUpdateCalls.push(req)
-    return { ok: true, current: 'rel_test', commit: selfUpdateCommit, health: healthCommit === null ? undefined : { ok: true, body: { commit: healthCommit } } }
+    return { ok: true, current: 'rel_test', commit: selfUpdateCommit, health: healthCommit === null ? undefined : { ok: healthOk, body: { commit: healthCommit } } }
   },
 }
 const sessionStore = { getCurrentId: () => 'default' }
@@ -63,6 +64,7 @@ const cb = new CodeBridge({
   getConversation: () => fakeConversation,
   devices,
   selfUpdate,
+  healthCheck: () => ({ ok: healthOk, body: { commit: healthCommit } }),
   log: { error: (...a) => console.error('[cb]', ...a) },
 })
 cb._manifestCommit = () => manifestCommit
@@ -142,6 +144,14 @@ const wakeBeforeHealthMismatch = wakes.length
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: healthMismatch.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
 await new Promise((r) => setTimeout(r, 20))
 check('health commit 不一致失败且唤醒失败', cb._load(userId).commands[healthMismatch.commandId]?.status === 'failed' && wakes.length === wakeBeforeHealthMismatch + 1 && emitted.some((e) => e.type === 'code.deploy' && e.status === 'failed'))
+healthCommit = 'newcommit'
+healthOk = false
+const healthNotOk = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
+const wakeBeforeHealthNotOk = wakes.length
+cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: healthNotOk.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
+await new Promise((r) => setTimeout(r, 20))
+check('health ok=false 即使 commit 相等也失败', cb._load(userId).commands[healthNotOk.commandId]?.status === 'failed' && wakes.length === wakeBeforeHealthNotOk + 1)
+healthOk = true
 healthCommit = null
 const healthMissing = cb.command(userId, { taskId: r1.taskId, actions: ['push', 'deploy'] })
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.command.result', payload: { commandId: healthMissing.commandId, ok: true, data: { actions: [{ action: 'push', ok: true, commit: 'newcommit' }] } } } })
@@ -165,18 +175,16 @@ const bootState = cb._load(userId)
 bootState.commands.cc_boot = { commandId: 'cc_boot', status: 'deploying', expectedCommit: 'newcommit', createdAt: new Date().toISOString() }
 bootState.deploying = { commandId: 'cc_boot', expectedCommit: 'newcommit', pid: process.pid + 1, startedAt: new Date().toISOString() }
 cb._save(userId)
-const cbBoot = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, log: { error: (...a) => console.error('[cb-boot]', ...a) } })
+const cbBoot = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, healthCheck: () => ({ ok: false, body: { commit: 'oldhealth' } }), log: { error: (...a) => console.error('[cb-boot]', ...a) } })
 cbBoot._manifestCommit = () => 'newcommit'
-cbBoot._healthCommit = () => 'oldhealth'
 cbBoot.notifyBootDeploy()
 check('重启收尾 health commit 不一致恢复失败', cbBoot._load(userId).commands.cc_boot?.status === 'failed')
 const bootStateOk = cbBoot._load(userId)
 bootStateOk.commands.cc_boot_ok = { commandId: 'cc_boot_ok', status: 'deploying', expectedCommit: 'newcommit', createdAt: new Date().toISOString() }
 bootStateOk.deploying = { commandId: 'cc_boot_ok', expectedCommit: 'newcommit', pid: process.pid + 1, startedAt: new Date().toISOString() }
 cbBoot._save(userId)
-const cbBootOk = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, log: { error: (...a) => console.error('[cb-boot-ok]', ...a) } })
+const cbBootOk = new CodeBridge({ config: { code: { enabled: true, wakeMain: true } }, dataDir, events, sessionStore, getConversation: () => fakeConversation, devices, selfUpdate, healthCheck: () => ({ ok: true, body: { commit: 'newcommit' } }), log: { error: (...a) => console.error('[cb-boot-ok]', ...a) } })
 cbBootOk._manifestCommit = () => 'newcommit'
-cbBootOk._healthCommit = () => 'newcommit'
 cbBootOk.notifyBootDeploy()
 check('重启收尾 manifest 与 health commit 一致成功', cbBootOk._load(userId).commands.cc_boot_ok?.status === 'deployed')
 
@@ -197,7 +205,7 @@ check('heartbeat.ack 回发 deployedCommit', sentToPc.some((m) => m.type === 'co
 // 只 deploy 指令
 const c3 = cb.command(userId, { actions: ['deploy'] })
 await new Promise((r) => setTimeout(r, 20))
-check('仅 deploy 指令不触发上线', c3.deployQueued === true && selfUpdateCalls.length === 5 && cb._load(userId).commands[c3.commandId]?.status === 'failed')
+check('仅 deploy 指令不触发上线', c3.deployQueued === true && selfUpdateCalls.length === 6 && cb._load(userId).commands[c3.commandId]?.status === 'failed')
 
 // 未知动作
 let bad = false

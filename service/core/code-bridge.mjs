@@ -48,7 +48,7 @@ function emptyState(userId) {
 }
 
 export class CodeBridge {
-  constructor({ config, dataDir, events = null, deliveryStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, log = console } = {}) {
+  constructor({ config, dataDir, events = null, deliveryStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, healthCheck = null, log = console } = {}) {
     this.config = config
     this.dataDir = dataDir
     this.events = events
@@ -57,6 +57,7 @@ export class CodeBridge {
     this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
     this.devices = devices
     this.selfUpdate = selfUpdate
+    this.healthCheck = typeof healthCheck === 'function' ? healthCheck : null
     this.log = log
     this.cache = new Map()
     this.onTaskResult = null
@@ -84,9 +85,10 @@ export class CodeBridge {
       const deploying = state.deploying
       const cur = state.commands?.[deploying.commandId]
       const commit = this._manifestCommit()
-      const healthCommit = this._healthCommit()
+      const health = this._healthStatus()
+      const healthCommit = this._extractHealthCommit(health)
       const ok = !!deploying.expectedCommit && !!commit && commit === deploying.expectedCommit
-        && !!healthCommit && healthCommit === deploying.expectedCommit
+        && health?.ok === true && !!healthCommit && healthCommit === deploying.expectedCommit
       if (cur) {
         cur.status = ok ? 'deployed' : 'failed'
         cur.error = ok ? null : `deploy commit mismatch: expected ${deploying.expectedCommit || '(missing)'}, manifest ${commit || '(missing)'}, health ${healthCommit || '(missing)'}`
@@ -120,8 +122,10 @@ export class CodeBridge {
     return typeof commit === 'string' && commit.trim() ? commit.trim() : null
   }
 
-  _healthCommit() {
-    return this._manifestCommit()
+  _healthStatus() {
+    if (!this.healthCheck) return null
+    const health = this.healthCheck()
+    return health && typeof health === 'object' ? health : null
   }
 
   /** 服务启动后调用：补发“上线完成”唤醒（部署重启会中断 _triggerDeploy 的 await） */
@@ -606,7 +610,9 @@ export class CodeBridge {
       })
       if (res?.ok === false) throw new Error(res?.error || '部署失败')
       if (!res?.commit || res.commit !== expectedCommit) throw new Error(`self-update commit 不匹配：expected ${expectedCommit}，actual ${res?.commit || '(missing)'}`)
-      const healthCommit = this._extractHealthCommit(res?.health)
+      const health = res?.health
+      if (health?.ok !== true) throw new Error('部署 health 检查失败')
+      const healthCommit = this._extractHealthCommit(health)
       if (!healthCommit || healthCommit !== expectedCommit) throw new Error(`部署 health commit 不匹配：expected ${expectedCommit}，actual ${healthCommit || '(missing)'}`)
       const manifestCommit = this._manifestCommit()
       if (!manifestCommit || manifestCommit !== expectedCommit) throw new Error(`部署 manifest commit 不匹配：expected ${expectedCommit}，actual ${manifestCommit || '(missing)'}`)
