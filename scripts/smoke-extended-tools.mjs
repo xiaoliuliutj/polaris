@@ -287,6 +287,27 @@ try {
   if (unzipDir) walk(path.join(unzipBase, unzipDir))
   const extractedOk = allFiles.includes('a.txt') && allFiles.includes('b.txt')
   check('unzip_file 解压 zip 并统计文件数', /解压成功/.test(unzipRes.data) && /文件数：2 个/.test(unzipRes.data) && !!extractedOk, unzipRes.data)
+  check('camera capability is advertised', TIANJI_CAPS.includes('camera'))
+  const cameraSchema = registry.schemas({ userId: ownerCtx.userId, role: ownerCtx.role }).find((t) => t.name === 'camera')
+  check('camera schema 仅 owner 可见并暴露约定参数', !!cameraSchema && !schemaNames(userCtx).includes('camera')
+    && ['device', 'cameraName', 'sendToUser', 'fileName'].every((key) => cameraSchema.inputSchema.properties[key])
+    && cameraSchema.inputSchema.properties.cameraName.description.includes('1080P USB Camera'))
+  check('普通用户执行 camera 被拒绝', await rejects(() => registry.execute('camera', {}, userCtx), /仅 owner/))
+  const cameraBefore = ownerCtx.media.length
+  const cameraResult = await registry.execute('camera', { device: 'pc-camera-1', cameraName: '1080P USB Camera', fileName: 'front.jpeg' }, ownerCtx)
+  const cameraCall = deviceCalls.findLast((c) => c.tool === 'camera')
+  const cameraFile = files.get('u1', cameraResult.data.fileId)
+  check('camera 经设备路由并转存为 JPEG 图片消息', cameraCall?.options.target === 'pc-camera-1'
+    && cameraCall?.args.cameraName === '1080P USB Camera' && cameraCall?.options.timeoutMs === 60000
+    && cameraResult.data.mime === 'image/jpeg' && cameraResult.data.fileName === 'front.jpg'
+    && /^file_/.test(cameraResult.data.fileId || '') && ownerCtx.media.length === cameraBefore + 1
+    && cameraFile?.mime === 'image/jpeg', JSON.stringify(cameraResult.data))
+  const noSendBefore = ownerCtx.media.length
+  const noSendResult = await registry.execute('camera', { sendToUser: false }, ownerCtx)
+  const noSendFile = files.get('u1', noSendResult.data.fileId)
+  check('camera sendToUser=false 仍保存且不发送', !!noSendFile && noSendFile.mime === 'image/jpeg'
+    && noSendResult.data.fileName.endsWith('.jpg') && ownerCtx.media.length === noSendBefore
+    && /未发送/.test(noSendResult.data.note || ''), JSON.stringify(noSendResult.data))
   const symlinkTarget = path.join(unzipBase, 'symlink-count-check')
   fs.mkdirSync(symlinkTarget, { recursive: true })
   fs.symlinkSync('.', path.join(symlinkTarget, 'self'), 'dir')
@@ -385,26 +406,6 @@ try {
   check('键鼠模拟工具仅 owner 可见', schemaNames(ownerCtx).includes('screenshot') && schemaNames(ownerCtx).includes('mouse_control')
     && schemaNames(ownerCtx).includes('browser_control') && !schemaNames(userCtx).includes('screenshot') && !schemaNames(userCtx).includes('mouse_control'))
   check('普通用户执行桌面设备工具被拒绝', await rejects(() => registry.execute('mouse_control', { action: 'position' }, userCtx), /仅 owner/))
-  const cameraSchema = registry.schemas({ userId: ownerCtx.userId, role: ownerCtx.role }).find((t) => t.name === 'camera')
-  check('camera schema 仅 owner 可见并暴露约定参数', !!cameraSchema && !schemaNames(userCtx).includes('camera')
-    && ['device', 'cameraName', 'sendToUser', 'fileName'].every((key) => cameraSchema.inputSchema.properties[key])
-    && cameraSchema.inputSchema.properties.cameraName.description.includes('1080P USB Camera'))
-  check('普通用户执行 camera 被拒绝', await rejects(() => registry.execute('camera', {}, userCtx), /仅 owner/))
-  const cameraBefore = ownerCtx.media.length
-  const cameraResult = await registry.execute('camera', { device: 'pc-camera-1', cameraName: '1080P USB Camera', fileName: 'front.jpeg' }, ownerCtx)
-  const cameraCall = deviceCalls.findLast((c) => c.tool === 'camera')
-  const cameraFile = files.get('u1', cameraResult.data.fileId)
-  check('camera 经设备路由并转存为 JPEG 图片消息', cameraCall?.options.target === 'pc-camera-1'
-    && cameraCall?.args.cameraName === '1080P USB Camera' && cameraCall?.options.timeoutMs === 60000
-    && cameraResult.data.mime === 'image/jpeg' && cameraResult.data.fileName === 'front.jpg'
-    && /^file_/.test(cameraResult.data.fileId || '') && ownerCtx.media.length === cameraBefore + 1
-    && cameraFile?.mime === 'image/jpeg', JSON.stringify(cameraResult.data))
-  const noSendBefore = ownerCtx.media.length
-  const noSendResult = await registry.execute('camera', { sendToUser: false }, ownerCtx)
-  const noSendFile = files.get('u1', noSendResult.data.fileId)
-  check('camera sendToUser=false 仍保存且不发送', !!noSendFile && noSendFile.mime === 'image/jpeg'
-    && noSendResult.data.fileName.endsWith('.jpg') && ownerCtx.media.length === noSendBefore
-    && /未发送/.test(noSendResult.data.note || ''), JSON.stringify(noSendResult.data))
   const shotBefore = ownerCtx.media.length
   const shotRes = await registry.execute('screenshot', { mode: 'screen' }, ownerCtx)
   check('screenshot 返回 fileId 并进入媒体队列（去掉 imageBase64）', /^file_/.test(shotRes.data.fileId || '') && shotRes.data.imageBase64 === undefined
