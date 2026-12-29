@@ -435,13 +435,13 @@ export function createV1Handler(deps) {
       if (req.method === 'GET' && p === '/api/v1/session/current') {
         const user = requireUser(req)
         const sessionId = sessions.getCurrentId(user.id)
-        sessions.get(user.id, sessionId)
+        const meta = sessions.get(user.id, sessionId)
         const all = sessions.history(user.id, sessionId, { limit: 0 })
         const visible = visibleMessages(user.id, all)
         const page = visible.slice(-SESSION_PAGE)
         const active = typeof conversation.activeRun === 'function' ? conversation.activeRun(user.id) : null
         return reply(200, {
-          session: { sessionId },
+          session: { sessionId, compactedSeq: Number(meta.compactedSeq) || 0, handoffAt: meta.handoffAt || null },
           sessionId,
           cursor: all.length ? all[all.length - 1].seq : 0,
           messages: page,
@@ -537,8 +537,23 @@ export function createV1Handler(deps) {
 
       if (req.method === 'POST' && p === '/api/v1/session/compact') {
         const user = requireUser(req)
-        const result = await conversation.compactSession(user.id, sessions.getCurrentId(user.id))
-        if (!result.ok) return reply(400, { ok: false, error: result.error || '压缩失败' })
+        const sessionId = sessions.getCurrentId(user.id)
+        const startedAt = Date.now()
+        let requestAborted = false
+        const onAborted = () => {
+          requestAborted = true
+          console.warn(`[compact-http] request aborted: userId=${user.id} sessionId=${sessionId} elapsed_ms=${Date.now() - startedAt} layer=http_client_or_intermediary`)
+        }
+        req.once('aborted', onAborted)
+        const result = await conversation.compactSession(user.id, sessionId)
+        const elapsed = Date.now() - startedAt
+        if (!result.ok) {
+          console.warn(`[compact-http] failed: userId=${user.id} sessionId=${sessionId} elapsed_ms=${elapsed} request_aborted=${requestAborted} layer=service error=${result.error || '压缩失败'}`)
+          if (requestAborted) return true
+          return reply(400, { ok: false, error: result.error || '压缩失败' })
+        }
+        console.info(`[compact-http] persisted: userId=${user.id} sessionId=${sessionId} compacted_upto=${result.compactedUpto} elapsed_ms=${elapsed} request_aborted=${requestAborted}`)
+        if (requestAborted) return true
         const { ok: _ok, ...rest } = result
         return reply(200, { ok: true, ...rest })
       }
