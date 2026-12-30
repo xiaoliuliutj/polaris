@@ -44,6 +44,27 @@ const fakeConversation = {
   runTurn(input) { wakes.push(input); return Promise.resolve({ ok: true }) },
 }
 const selfUpdateCalls = []
+const deliveryBytes = Buffer.from([0, 255, 1, 2, 127])
+const deliveryFile = path.join(tmp, 'generated.bin')
+fs.writeFileSync(deliveryFile, deliveryBytes)
+let archivedDelivery = false
+let archivedFailedCandidate = false
+let failDeliveryWrite = false
+let deviceWrittenBytes = null
+const fileStore = {
+  get(owner, fileId) {
+    if (owner !== userId) return null
+    if (fileId === 'out_1') return { id: fileId, name: 'generated.bin', box: archivedDelivery ? 'sent' : 'outbox', path: deliveryFile }
+    if (fileId === 'out_2') return { id: fileId, name: 'retry.bin', box: archivedFailedCandidate ? 'sent' : 'outbox', path: deliveryFile }
+    return null
+  },
+  archiveOutbound(owner, fileId) {
+    if (owner !== userId) return false
+    if (fileId === 'out_1' && !archivedDelivery) { archivedDelivery = true; return true }
+    if (fileId === 'out_2' && !archivedFailedCandidate) { archivedFailedCandidate = true; return true }
+    return false
+  },
+}
 let manifestCommit = 'abc1234'
 let selfUpdateCommit = 'abc1234'
 let healthCommit = 'abc1234'
@@ -59,6 +80,7 @@ const sessionStore = { getCurrentId: () => 'default' }
 const cb = new CodeBridge({
   config: { code: { enabled: true, wakeMain: true, deployRef: 'main' } },
   dataDir,
+  fileStore,
   events,
   sessionStore,
   getConversation: () => fakeConversation,
@@ -68,6 +90,12 @@ const cb = new CodeBridge({
   log: { error: (...a) => console.error('[cb]', ...a) },
 })
 cb._manifestCommit = () => manifestCommit
+devices.call = async (_owner, tool, args) => {
+  if (failDeliveryWrite) throw new Error('PC fs.write denied')
+  const bytes = args.encoding === 'base64' ? Buffer.from(args.content, 'base64') : Buffer.from(args.content)
+  deviceWrittenBytes = bytes
+  return { path: args.path, bytes: bytes.length, hash: (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex'), tool }
+}
 
 // 1) 离线派单 → outbox → 设备上线补发
 const r1 = cb.requestTask(userId, { kind: 'change', requirement: '把首页标题改成 北极星', context: '上下文X' })
@@ -81,6 +109,18 @@ check('设备 hello 后补发 code.task.request', !!reqMsg && reqMsg.payload.tas
 check('原始需求原样透传', reqMsg?.payload?.requirement === '把首页标题改成 北极星' && reqMsg?.payload?.context === '上下文X')
 check('设备 hello 后请求快照', sentToPc.some((m) => m.type === 'code.snapshot.request'))
 
+const delivery = await cb.requestTask(userId, { kind: 'computer', requirement: '把生成文件放桌面', fileId: 'out_1', targetPath: 'C:\\Users\\owner\\Desktop\\generated.bin' })
+check('computer 任务通过 fs.write 投送并归档 sent', delivery.status === 'done' && archivedDelivery && delivery.delivery.bytes === deliveryBytes.length && delivery.delivery.targetPath.endsWith('generated.bin'))
+check('PC fs.write 收到完整二进制字节', delivery.delivery.bytes === deliveryBytes.length && deviceWrittenBytes.equals(deliveryBytes))
+failDeliveryWrite = true
+let writeFailed = false
+try { await cb.requestTask(userId, { kind: 'computer', requirement: '投送失败样例', fileId: 'out_2', targetPath: 'C:\\Users\\owner\\Desktop\\failed.bin' }) } catch (err) { writeFailed = /denied/.test(err.message) }
+check('写入失败返回原因且 outbox 文件保留', writeFailed && !archivedFailedCandidate)
+let invalidDeliveryFailed = false
+try { await cb.requestTask('other_user', { kind: 'computer', requirement: '投送', fileId: 'out_1', targetPath: 'C:\\Desktop\\x' }) } catch (err) { invalidDeliveryFailed = /outbox/.test(err.message) }
+check('非当前用户 outbox 文件拒绝', invalidDeliveryFailed)
+failDeliveryWrite = false
+
 // 2) 事件 + 结果 → 投影/账本/唤醒
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.event', payload: { taskId: r1.taskId, agentId: 'web', seq: 2, event: 'status', data: { status: 'running', step: 'dev' } } } })
 let t = cb._load(userId).tasks[r1.taskId]
@@ -91,15 +131,15 @@ cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.resu
 t = cb._load(userId).tasks[r1.taskId]
 check('task.result 写回结果卡', t.status === 'ready' && t.resultCard.commit === 'deadbeef' && t.commit === 'deadbeef')
 check('task.result 进账本', cb._load(userId).ledger.some((x) => x.taskId === r1.taskId && x.status === 'ready'))
-check('ready 唤醒主会话', wakes.length === 1 && /是否要合并\/推送\/上线/.test(wakes[0].text) && /已改标题/.test(wakes[0].text), JSON.stringify(wakes.map((w) => w.text.slice(0, 80))))
+check('ready 唤醒主会话', wakes.length === 2 && /是否要合并\/推送\/上线/.test(wakes[1].text) && /已改标题/.test(wakes[1].text), JSON.stringify(wakes.map((w) => w.text.slice(0, 80))))
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.result', payload: { taskId: r1.taskId, resultCard: card } } })
-check('重复 result 不重复唤醒', wakes.length === 1)
+check('重复 result 不重复唤醒', wakes.length === 2)
 check('pc.code_status 列出 ready 任务', cb.status(userId).activeTasks.some((x) => x.taskId === r1.taskId && x.status === 'ready'))
 
 // 3) 问题 / 回答
 cb.handleDeviceMessage({ userId, deviceId: 'dev_1', msg: { type: 'code.task.question', payload: { questionId: 'q1', taskId: r1.taskId, kind: 'requirement_conflict', question: '参数 maxConcurrent 取 2 还是 4？', options: ['2', '4'] } } })
 check('question 存储并置任务 waiting_user', cb._load(userId).questions.q1?.status === 'pending' && cb._load(userId).tasks[r1.taskId].status === 'waiting_user')
-check('question 唤醒主会话提问', wakes.length === 2 && /需要主人拍板/.test(wakes[1].text) && /q1/.test(wakes[1].text))
+check('question 唤醒主会话提问', wakes.length === 3 && /需要主人拍板/.test(wakes[2].text) && /q1/.test(wakes[2].text))
 const a1 = cb.answer(userId, { questionId: 'q1', answer: '取 4' })
 check('pc.code_answer 下发 code.answer', a1.ok && a1.sent && sentToPc.some((m) => m.type === 'code.answer' && m.payload.answer === '取 4' && m.payload.questionId === 'q1'))
 check('question 标记 answered', cb._load(userId).questions.q1.status === 'answered' && cb._load(userId).questions.q1.answer === '取 4')

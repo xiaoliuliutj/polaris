@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { newId } from '../../packages/shared/ids.mjs'
 import { CODE_CAP } from '../../packages/shared/protocol.mjs'
@@ -48,11 +49,12 @@ function emptyState(userId) {
 }
 
 export class CodeBridge {
-  constructor({ config, dataDir, events = null, deliveryStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, healthCheck = null, log = console } = {}) {
+  constructor({ config, dataDir, events = null, deliveryStore = null, fileStore = null, sessionStore = null, getConversation = null, devices = null, selfUpdate = null, healthCheck = null, log = console } = {}) {
     this.config = config
     this.dataDir = dataDir
     this.events = events
     this.deliveryStore = deliveryStore
+    this.fileStore = fileStore
     this.sessionStore = sessionStore
     this.getConversation = typeof getConversation === 'function' ? getConversation : () => null
     this.devices = devices
@@ -209,10 +211,32 @@ export class CodeBridge {
 
   /* ---------------- 主会话/工具入口 ---------------- */
 
-  requestTask(userId, { kind = 'change', requirement = '', context = '', source = 'manual', priority = 0 } = {}) {
+  requestTask(userId, { kind = 'change', requirement = '', context = '', source = 'manual', priority = 0, fileId = null, targetPath = null } = {}) {
     const k = ['change', 'query', 'computer'].includes(kind) ? kind : 'change'
     const text = String(requirement || '').trim()
     if (!text) throw new Error('requirement 不能为空')
+    if (fileId || targetPath) {
+      if (k !== 'computer') throw new Error('文件投送仅支持 computer 任务')
+      if (typeof fileId !== 'string' || !fileId || typeof targetPath !== 'string' || !targetPath.trim()) throw new Error('文件投送需要 fileId 和明确的 targetPath')
+      const entry = this.fileStore?.get(userId, fileId)
+      if (!entry || entry.box !== 'outbox') throw new Error('outbox 文件不存在或无权访问')
+      if (!this.online(userId)) throw new Error('PC 设备离线')
+      return (async () => {
+        const buffer = fs.readFileSync(entry.path)
+        const device = this._codeDevice(userId)
+        const result = await this.devices.call(userId, 'fs.write', { path: targetPath, content: buffer.toString('base64'), encoding: 'base64' }, { target: device.id, timeoutMs: 120000 })
+        const expectedHash = crypto.createHash('sha256').update(buffer).digest('hex')
+        if (result?.bytes !== buffer.length || result?.hash !== expectedHash || !result?.path) throw new Error('PC fs.write 未确认完整写入')
+        if (!this.fileStore.archiveOutbound(userId, fileId)) throw new Error('PC 写入成功，但 outbox 文件归档失败')
+        const taskId = newId('ct')
+        const card = { taskId, kind: 'computer', status: 'done', summary: `已投送 ${entry.name} 至 ${result.path}`, answer: `目标路径：${result.path}\n写入字节：${result.bytes}\nSHA-256：${result.hash}`, fileId, targetPath: result.path, bytes: result.bytes, hash: result.hash }
+        const state = this._load(userId)
+        state.tasks[taskId] = { taskId, kind: 'computer', requirement: text.slice(0, 8000), context: String(context || '').slice(0, 8000), source, priority: Number(priority) || 0, status: 'done', agentId: null, epicId: null, createdAt: nowIso(), updatedAt: nowIso(), timeline: [], resultCard: card, commit: null, branch: null }
+        this._save(userId)
+        this._applyTaskResult(userId, { taskId, resultCard: card })
+        return { taskId, sent: true, status: 'done', pcOnline: true, delivery: card }
+      })()
+    }
     const state = this._load(userId)
     const taskId = newId('ct')
     const now = nowIso()
@@ -240,6 +264,8 @@ export class CodeBridge {
       kind: k,
       requirement: task.requirement,
       context: task.context,
+      fileId: null,
+      targetPath: null,
       source: task.source,
       priority: task.priority,
       baseCommit: this.deployedCommit(userId),
