@@ -291,7 +291,7 @@ PC（代码执行面）
 - 复用**之前构建好的天玑桌面工具**：`screenshot`、`mouse_control`、`keyboard_control`、`input_session`、`browser_control`（`packages/tianji/desktop.mjs`，仅 owner）。
 - 形态：PC 本地 Claude Agent SDK + DeepSeek 常驻 warm 会话，独立于 manager、不占 codex 3 槽；把桌面工具作为会话工具（本地直接调用，不经云端往返）。
 - 任务来源：manager 收到“电脑使用”类任务（如云端主会话转来的桌面操作请求）后派给它；结果卡回报给 manager/云端。
-- 权限：仅 owner 设备；操作受 `input_session` 现有中止机制（Esc/浮标）保护；敏感操作（发送消息、删除文件、支付/登录）先问用户。
+- 权限：仅 owner 设备；computer-use 会话保持 `permissionMode: 'default'`，仅显式允许 `mcp__desktop__screenshot`、`mcp__desktop__mouse_control`、`mcp__desktop__keyboard_control`、`mcp__desktop__input_session`、`mcp__desktop__browser_control`；允许名单不应用于 manager 或其他会话。操作受 `input_session` 现有中止机制（Esc/浮标）保护；敏感操作（发送消息、删除文件、支付/登录）先问用户。
 - 不与 Skydive/第三方桥接集成；不做额外电脑操作能力，先把现有桌面工具跑通。
 - **优先级提前**（2026-12-29）：排在 P1，与 manager 并行实现（不依赖 codex/合并队列），先跑通。
 - 配置：复用云端主会话现有的 Claude+DeepSeek key/配置（用户后续要改再改）。
@@ -524,7 +524,7 @@ PC planner/manager 发现与决策登记表/他组冲突 → code.task.question(
 - **云 ↔ PC**：复用现有 `/ws/device` 设备 token 鉴权 + 能力声明；`code.*` 消息有严格 schema，未知 type 拒绝；**天玑现有工具（fs/exec/desktop 等）全部保留**，用哪个是 Agent 的决定。**接受不做 TLS 的风险**（用户决定）：token 走公网明文连接，靠账号/邀请码与设备 token 保护；不在 App/日志暴露 token。
 - **codex 权限**：planner/epic planner 只读 sandbox；dev/tester/conflict-fix 用 `workspace-write`（只写 worktree 与临时目录）；`approval_policy = never`；`--no-subagents`；**Windows 实测（codex 0.180）**：默认的 read-only / workspace-write 会拦截所有 shell 命令（`CreateProcess ... rejected by policy`）；调用时带 `--enable experimental_windows_sandbox` 后沙箱生效（只读禁写、workspace-write 可在 worktree 写），仍不使用 `danger-full-access`。若未来版本移除该 feature 再评估受限兜底（worktree cwd + prompt 禁越界 + 回合后 git 审计）。
 - **manager（Claude）工具权限**：Bash 白名单（git、node、npm、gradle/gradlew、目录查看等）经 canUseTool 拦截；Read 限 repo/`data-pc`；Edit 只允许共享文档与决策登记表、代码地图分片（热文件）；不得直接改业务源码；合并/推送/上线只按用户指令执行。
-- **computer-use**：仅 owner 设备；桌面工具沿用 `input_session` 的 Esc/浮标中止；敏感动作先问用户。
+- **computer-use**：仅 owner 设备；保持默认权限模式，仅允许五个指定桌面 MCP 工具（screenshot、mouse_control、keyboard_control、input_session、browser_control），名单只作用于 computer-use 会话；桌面工具沿用 `input_session` 的 Esc/浮标中止；敏感动作先问用户。
 - **审批/问题**：敏感操作、需求冲突、澄清走 `code.task.question` → 主会话问用户 → `code.answer`。
 - **审计**：每次 codex 回合保留 stderr/stdout 事件日志与结果卡（PC `data-pc/logs/` + 云端账本摘要）；Git 历史即代码变更审计。
 

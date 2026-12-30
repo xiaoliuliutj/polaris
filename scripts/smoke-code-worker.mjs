@@ -13,6 +13,7 @@ import { CodeDaemon, loadWorkerConfig } from '../packages/tianji/code/daemon.mjs
 import { CodexRunner } from '../packages/tianji/code/codex-runner.mjs'
 import { GitError, GitOps } from '../packages/tianji/code/git-ops.mjs'
 import { buildDevPrompt, buildEpicPlannerPrompt, buildPlannerPrompt, buildQueryPrompt, buildTesterPrompt } from '../packages/tianji/code/prompts.mjs'
+import { COMPUTER_USE_ALLOWED_TOOLS, ComputerUseAgent, ManagerAgent } from '../packages/tianji/code/manager.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const FAKE_CODEX = path.join(ROOT, 'scripts', 'fixtures', 'code-worker-fake-codex.mjs')
@@ -83,6 +84,20 @@ const excludeFile = (dir) => path.join(path.resolve(dir, git(['rev-parse', '--gi
 const cacheRules = ['node_modules/', '.gradle*', '.gradle-task-home/', 'build/', 'dist/', '.kotlin/']
 
 try {
+  const expectedDesktopTools = [
+    'mcp__desktop__screenshot',
+    'mcp__desktop__mouse_control',
+    'mcp__desktop__keyboard_control',
+    'mcp__desktop__input_session',
+    'mcp__desktop__browser_control',
+  ]
+  const computerUse = new ComputerUseAgent({ config: {} })
+  const manager = new ManagerAgent({ config: {} })
+  check('computer-use 会话仅允许五个指定桌面工具', JSON.stringify(computerUse.agent.allowedTools) === JSON.stringify(expectedDesktopTools) && JSON.stringify(COMPUTER_USE_ALLOWED_TOOLS) === JSON.stringify(expectedDesktopTools))
+  check('manager 会话不应用桌面工具允许名单', manager.agent.allowedTools === undefined)
+  computerUse.dispose()
+  manager.dispose()
+
   const cloudPromptContract = (prompt) => prompt.includes('ssh polaris-cloud')
     && ['/opt/polaris/src', '/opt/polaris/logs', '/opt/polaris/data'].every((p) => prompt.includes(p))
     && prompt.includes('只读访问')

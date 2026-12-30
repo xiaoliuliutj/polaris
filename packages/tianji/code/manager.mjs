@@ -34,11 +34,12 @@ export function slugifyTopic(text) {
 
 /** 通用常驻文本会话（streaming-input 保活 + 串行 + 超时） */
 class WarmSession {
-  constructor({ config, systemPrompt, mcpServers = {}, tools = [], maxTurns = 1, idleMs = 1800000, log = console }) {
+  constructor({ config, systemPrompt, mcpServers = {}, tools = [], allowedTools, maxTurns = 1, idleMs = 1800000, log = console }) {
     this.config = config
     this.systemPrompt = systemPrompt
     this.mcpServers = mcpServers
     this.tools = tools
+    this.allowedTools = allowedTools
     this.maxTurns = maxTurns
     this.idleMs = idleMs
     this.log = log
@@ -57,6 +58,7 @@ class WarmSession {
       permissionMode: 'default',
       systemPrompt: { type: 'custom', prompt: this.systemPrompt, snapshot: false },
       tools: this.tools,
+      ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}),
       mcpServers: this.mcpServers,
       includePartialMessages: false,
       settingSources: [],
@@ -245,6 +247,14 @@ function desktopToolDefs() {
   ]
 }
 
+export const COMPUTER_USE_ALLOWED_TOOLS = [
+  'mcp__desktop__screenshot',
+  'mcp__desktop__mouse_control',
+  'mcp__desktop__keyboard_control',
+  'mcp__desktop__input_session',
+  'mcp__desktop__browser_control',
+]
+
 export class ComputerUseAgent {
   constructor({ config, log = console }) {
     this.config = config
@@ -254,6 +264,7 @@ export class ComputerUseAgent {
       config,
       systemPrompt: buildComputerUseSystemPrompt(),
       tools: [],
+      allowedTools: COMPUTER_USE_ALLOWED_TOOLS,
       mcpServers: { desktop: server },
       maxTurns: Number(config?.computerUse?.maxTurns) || 30,
       idleMs: Number(config?.computerUse?.idleMs) || 1800000,
