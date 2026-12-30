@@ -104,6 +104,7 @@ export const DEVICE_TOOLS = Object.freeze([
   deviceTool('fs.write', '写入文本文件（相对默认工作区，也可传绝对路径）', {
     path: { type: 'string', description: '路径：相对默认工作区，或绝对路径' },
     content: { type: 'string', description: '文件内容' },
+    encoding: { type: 'string', enum: ['utf8', 'base64'], description: '内容编码，默认 utf8' },
     expectedHash: { type: 'string', description: '可选：乐观锁哈希' },
   }, ['path', 'content']),
   deviceTool('exec.run', '执行命令并等待结果（默认在默认工作区运行；cwd 可传绝对路径；有超时与输出上限）', {
@@ -1821,8 +1822,10 @@ export class ToolRegistry {
       kind: { type: 'string', enum: ['change', 'query', 'computer'], description: 'change=代码修改；query=只读代码查询（某功能现在怎么实现的）；computer=操作电脑桌面' },
       text: { type: 'string', description: '主人的原始需求原文（尽量保留原话）' },
       context: { type: 'string', description: '可选：相关对话上下文/账本引用' },
+      fileId: { type: 'string', description: 'computer 文件投送：当前用户 outbox 文件 ID' },
+      targetPath: { type: 'string', description: 'computer 文件投送：PC 上明确的目标路径' },
     }, ['kind', 'text'], async (args, ctx) => {
-      try { return JSON.stringify(cb.requestTask(ctx.userId, { kind: args.kind || 'change', requirement: args.text, context: args.context || '', source: 'manual' }), null, 2) } catch (err) { throw fail(err) }
+      try { return JSON.stringify(await cb.requestTask(ctx.userId, { kind: args.kind || 'change', requirement: args.text, context: args.context || '', source: 'manual', fileId: args.fileId || null, targetPath: args.targetPath || null }), null, 2) } catch (err) { throw fail(err) }
     }, { ownerOnly: true })
 
     add('pc.code_command', '向 PC 代码代理发指令。actions 只能是：interrupt(打断运行中的子代理)、cancel(取消任务)、merge(合并到本地 main)、push(推送到 origin main)、deploy(上线)。merge/push/deploy 必须主人明确说出才可以调用，不得擅自调用；主人说“合并推送上线”可传 ["merge","push","deploy"]，只说一部分就只传那部分。打断前先用 pc.code_status 找到目标 taskId/agentId；多个在跑或对不上先问主人。', {

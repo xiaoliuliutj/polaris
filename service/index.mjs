@@ -154,6 +154,7 @@ const codeBridge = new CodeBridge({
   dataDir: DATA,
   events,
   deliveryStore,
+  fileStore: files,
   sessionStore: sessions,
   getConversation: () => conversation,
   devices: null,

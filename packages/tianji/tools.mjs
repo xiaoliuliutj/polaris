@@ -82,7 +82,7 @@ export function createTools({ workspace, limits }) {
   function writeFile(args) {
     const abs = safePath(args.path)
     const content = String(args.content ?? '')
-    const buf = Buffer.from(content, 'utf8')
+    const buf = args.encoding === 'base64' ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8')
     if (args.expectedHash) {
       let currentHash = null
       try { currentHash = hashOf(fs.readFileSync(abs)) } catch {}
